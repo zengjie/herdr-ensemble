@@ -1,0 +1,145 @@
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+@pytest.fixture(autouse=True)
+def isolated_git_and_home(monkeypatch, tmp_path_factory):
+    """Git 运行钩子时会设置 GIT_DIR 等变量；测试里的 git init、git worktree 会因此打到真仓库上。
+    清掉它们，并把 HOME 指到临时目录，测试不会在真实的 ~ 下留东西。"""
+    for name in subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True).stdout.split():
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def chinese_output(monkeypatch):
+    monkeypatch.setenv("ENSEMBLE_LANG", "zh")
+
+
+FAKE_HC = Path(__file__).parent / "fake_hc.py"
+
+
+class World:
+    """一个测试用的小环境：独立的状态根目录、一个假 hc、以及以某个终端身份运行 ens 的办法。"""
+
+    def __init__(self, tmp_path, monkeypatch, capsys):
+        self.tmp = tmp_path
+        self.monkeypatch = monkeypatch
+        self.capsys = capsys
+        self.root = tmp_path / "state"
+        self.hc_state = tmp_path / "hc.json"
+        self.hc_state.write_text(json.dumps({"terminals": {
+            "t1": {"address": "t1", "state": "live", "status": {"app": "claude-code", "state": "working"},
+                   "turn": 3, "records": {}, "labels": {}},
+        }, "calls": [], "next": 100, "initial_status": None}))
+        self.hc_bin = tmp_path / "hc"
+        self.hc_bin.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE_HC} \"$@\"\n")
+        self.hc_bin.chmod(self.hc_bin.stat().st_mode | stat.S_IEXEC)
+        self.workdir = tmp_path / "work"
+        self.workdir.mkdir()
+        monkeypatch.setenv("ENSEMBLE_STATE_DIR", str(self.root))
+        monkeypatch.setenv("ENSEMBLE_HC", str(self.hc_bin))
+        monkeypatch.setenv("FAKE_HC_STATE", str(self.hc_state))
+        monkeypatch.setenv("ENSEMBLE_NO_DELIVERY", "1")
+        monkeypatch.setenv("ENSEMBLE_TRUST_WAIT", "0")
+        monkeypatch.delenv("ENSEMBLE_ID", raising=False)
+        monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+        monkeypatch.chdir(self.workdir)
+
+    # 运行 ens ------------------------------------------------------------
+    def ens(self, *argv, term="t1", stdin=None, env=None):
+        """以终端 term 的身份在进程内运行 ens，返回 (退出码, 标准输出, 标准错误)。"""
+        from ensemble import cli
+
+        with self.monkeypatch.context() as m:
+            if term is None:
+                m.delenv("HC_TERMINAL_ID", raising=False)
+            else:
+                m.setenv("HC_TERMINAL_ID", term)
+            for k, v in (env or {}).items():
+                m.setenv(k, v)
+            if stdin is not None:
+                m.setattr(sys, "stdin", io.StringIO(stdin))
+            self.capsys.readouterr()
+            try:
+                code = cli.main([str(a) for a in argv])
+            except SystemExit as e:  # argparse 的用法错误
+                code = e.code
+            out = self.capsys.readouterr()
+        return code or 0, out.out, out.err
+
+    def ok(self, *argv, **kw):
+        code, out, err = self.ens(*argv, **kw)
+        assert code == 0, f"ens {' '.join(map(str, argv))} 失败: {err}"
+        return out
+
+    # 状态目录 ------------------------------------------------------------
+    @property
+    def dir(self):
+        dirs = [d for d in self.root.iterdir() if (d / "ensemble.json").exists()]
+        assert len(dirs) == 1, dirs
+        return dirs[0]
+
+    def board(self):
+        p = self.dir / "board.jsonl"
+        return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+
+    def members(self):
+        return json.loads((self.dir / "members.json").read_text())["members"]
+
+    def tasks(self):
+        return {t["id"]: t for t in json.loads((self.dir / "tasks.json").read_text())["tasks"]}
+
+    # 假 hc --------------------------------------------------------------
+    def hc(self):
+        return json.loads(self.hc_state.read_text())
+
+    def hc_edit(self, fn):
+        st = self.hc()
+        fn(st)
+        self.hc_state.write_text(json.dumps(st))
+
+    def calls(self, cmd):
+        return [c for c in self.hc()["calls"] if c["argv"][0] == cmd]
+
+    def set_status(self, term, state, turn=None):
+        def edit(st):
+            st["terminals"][term]["status"] = None if state is None else {"app": "x", "state": state}
+            if turn is not None:
+                st["terminals"][term]["turn"] = turn
+        self.hc_edit(edit)
+
+    # 常用开场 ------------------------------------------------------------
+    def start(self, title="测试合奏"):
+        self.ok("new", title)
+        return self
+
+    def add(self, name, agent="claude", brief="实现 x", **kw):
+        """请一位成员入场，返回它的终端地址。"""
+        args = ["add", name, "--agent", agent]
+        for k, v in kw.items():
+            args += [f"--{k.replace('_', '-')}", v]
+        self.ok(*args, brief)
+        return self.members()[name]["terminal"]
+
+
+@pytest.fixture
+def w(tmp_path, monkeypatch, capsys):
+    return World(tmp_path, monkeypatch, capsys)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """在 pytest 创建临时目录工厂前，为本轮测试分配独立目录，只清理自己建的目录。"""
+    if config.option.basetemp is None:
+        root = tempfile.mkdtemp(prefix="ensemble-pytest-")
+        config.option.basetemp = root
+        config.add_cleanup(lambda: shutil.rmtree(root))

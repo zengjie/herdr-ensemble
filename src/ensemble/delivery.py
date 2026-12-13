@@ -1,0 +1,354 @@
+"""投递进程：每场合奏一个，常驻。
+
+看板上出现点名时，通常等被点名的成员空闲，再用 hc send 给它送一行通知。
+它不送帖子全文，成员自己用 ens read 读，游标才准。
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from . import context, limits, ops, rules, stall, wait
+from .messages import msg, using_language
+from .hc import Hc, HcError
+from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
+
+AVAILABLE = ("idle", "done")
+
+
+def log(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+class Delivery:
+    def __init__(self, ens: Ensemble, hc: Hc, recheck: float = 3.0):
+        self.ens, self.hc = ens, hc
+        self.lang = ens.meta().get("lang", "zh")
+        self.recheck = recheck          # 成员没空时，隔多久再问一次 hc（收到它的状态事件会提前问）
+        self._offset = 0                # 看板已经读到的字节位置
+        self._mentions: list[dict] = []  # 只留带点名的帖子的 seq、agent、mentions、urgent
+        self._next_check: dict[str, float] = {}
+
+        self._stall_after = float(os.environ.get("ENSEMBLE_STALL_AFTER", stall.INTERVAL))
+        self._next_stall = None
+        self._history = stall.History()
+        self._sleep_size = 0
+        self._next_context = None
+        self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
+
+    def check_stall(self, now: float) -> None:
+        """每隔一个周期检查一轮；休眠后只有新帖能唤醒场记。"""
+        if self._history.dormant:
+            if self.ens.board_path.stat().st_size == self._sleep_size:
+                return
+        elif self._next_stall is None:
+            self._next_stall = now + self._stall_after
+            return
+        elif now < self._next_stall:
+            return
+        self._next_stall = now + self._stall_after
+        members = self.ens.members()
+        present = {n: m for n, m in members.items() if not m["dismissed"]}
+        states = {}
+        for name, m in present.items():
+            info = self.hc.get(m["terminal"]) if m["terminal"] else None
+            if not info or info.get("state") != "live":
+                states[name] = (info or {}).get("state", msg("missing_terminal"))
+            else:
+                states[name] = (info.get("status") or {}).get("state") or msg("silent")
+        # 不在锁里等 hc。发帖前重新核对名册，避免点到已离场的人。
+        with self.ens.lock(), using_language(self.lang):
+            if members != self.ens.members() or self.ens.meta().get("ended"):
+                return
+            history, text = stall.check(self._history, self.ens.posts(), present,
+                                        self.ens.tasks()["tasks"], states)
+            if text:
+                ops._append(self.ens, members, msg("scribe"), text)
+            self._history = history
+            if history.dormant:
+                self._sleep_size = self.ens.board_path.stat().st_size
+
+    def check_context(self, now: float) -> None:
+        """每个场记周期量一次每位成员的对话有多长，结果写进 context.json。
+
+        两道线，各自每次越线只提醒一次，点指挥的名。第二道线（窗口的 85%）越过就发；第一道线越过后
+        等这位成员发 [done] 或 [checkpoint]（任务边界）再发，所以成员发这两种帖子时马上量一次，不等周期。
+        只提醒，不让任何人离场。
+        """
+        boundary, self._boundary = self._boundary, set()
+        if self._next_context is not None and now < self._next_context and not boundary:
+            return
+        self._next_context = now + self._stall_after
+        if self.ens.meta().get("ended"):
+            return
+        present = {n: m for n, m in self.ens.members().items() if n != CONDUCTOR and not m["dismissed"]}
+        infos = {}
+        for name, m in present.items():
+            try:
+                infos[name] = self.hc.get(m["terminal"]) if m["terminal"] else None
+            except HcError:
+                infos[name] = None
+        data = context.snapshot(self.ens, present, infos, deep=True)  # 读文件和 lsof 都不在锁里做
+        with using_language(self.lang):
+            changes = limits.track({
+                f"{limits.program_of(present[n]['agent'])}:{e.get('model') or present[n].get('model') or '-'}":
+                    {"specs": e["limit_specs"], "source": e["limit_source"]}
+                for n, e in data["members"].items() if e.get("limit_specs")})
+        with self.ens.lock(), using_language(self.lang):
+            members = self.ens.members()
+            for note in changes:  # 生效的线变了：让用户知道，ens 不悄悄改
+                ops._append(self.ens, members, msg("scribe"), f"@{CONDUCTOR} [limits] {note}", kind="limits")
+            for name, entry, which in context.due_reminders(data, boundary):
+                if name in members and not members[name]["dismissed"]:
+                    text = f"@{CONDUCTOR} [context] " + context.reminder_text(name, entry, members[name]["task"], which)
+                    ops._append(self.ens, members, msg("scribe"), text)
+            context.save(self.ens, data)
+
+    def _read_new_posts(self) -> None:
+        """只读看板新增的部分，所以每一轮的开销和看板总长度无关。"""
+        try:
+            size = os.path.getsize(self.ens.board_path)
+        except FileNotFoundError:
+            return
+        if size <= self._offset:
+            return
+        with open(self.ens.board_path, "rb") as f:
+            f.seek(self._offset)
+            data = f.read(size - self._offset)
+        end = data.rfind(b"\n") + 1  # 最后一行可能还没写完
+        for line in data[:end].splitlines():
+            if not line.strip():
+                continue
+            p = json.loads(line)
+            # 换终端后，已通知但没读的点名可能已被清掉。只在增量里看到切换记录时重读一次。
+            if self._offset and p.get("kind") == "model":
+                self._offset = 0
+                self._mentions.clear()
+                self._next_check.clear()
+                return self._read_new_posts()
+            if p.get("agent") != CONDUCTOR and leading_tag(p.get("text", "")) in ("done", "checkpoint"):
+                self._boundary.add(p["agent"])
+            if p.get("mentions"):
+                urgent = p.get("urgent", False)
+                if urgent:
+                    for name in p["mentions"]:
+                        self._next_check.pop(name, None)
+                self._mentions.append({"seq": p["seq"], "agent": p["agent"], "mentions": p["mentions"],
+                                       "urgent": urgent})
+        self._offset += end
+
+    def poke(self, terminal: str | None = None) -> None:
+        """某个终端的状态变了：下一轮不必等 recheck，立刻重新问。"""
+        self._next_check.clear()
+
+    def deliver_once(self) -> int:
+        """检查一轮，返回送出的通知条数。"""
+        self._read_new_posts()
+        if not self._mentions:
+            return 0
+        members = self.ens.members()
+        sent = 0
+        floors = []
+        for name, m in members.items():
+            if m["dismissed"] or not m["terminal"]:
+                continue
+            floor = max(m["last_nudged_seq"], m["last_read_seq"])
+            floors.append(floor)
+            pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name]
+            if not pending:
+                continue
+            if wait.waiter_alive(m):  # 它自己在 ens wait，通知会作为那条命令的输出到达，不再往终端里推
+                continue
+            if time.monotonic() < self._next_check.get(name, 0):
+                continue
+            if self._notify(name, m, pending):
+                sent += 1
+            else:
+                self._next_check[name] = time.monotonic() + self.recheck
+        if floors:
+            low = min(floors)
+            self._mentions = [p for p in self._mentions if p["seq"] > low]
+        return sent
+
+    def _notify(self, name: str, m: dict, pending: list[dict]) -> bool:
+        try:
+            info = self.hc.get(m["terminal"])
+        except HcError as err:
+            log(msg("delivery_lookup", name, m['terminal'], err.message))
+            return False
+        if not self._available(m, info, urgent=any(p["urgent"] for p in pending)):
+            return False
+        with using_language(self.lang):
+            text = rules.notice(pending)
+        try:
+            self.hc.send(m["terminal"], text)
+        except HcError as err:
+            log(msg("delivery_failed", name, m['terminal'], err.kind, err.message))
+            return False
+        top = pending[-1]["seq"]
+        with self.ens.lock():
+            members = self.ens.members()
+            if name in members and members[name]["terminal"] == m["terminal"]:
+                members[name]["last_nudged_seq"] = max(members[name]["last_nudged_seq"], top)
+                self.ens.save_members(members)
+        log(msg("notified", name, m['terminal'], msg("separator").join('#' + str(p['seq']) for p in pending)))
+        return True
+
+    @staticmethod
+    def _available(m: dict, info: dict | None, *, urgent: bool = False) -> bool:
+        """普通点名等 idle 或 done。支持紧急点名的程序从首回合 working 起就能收紧急通知。
+
+        ens add 起的成员还要求至少结束过一个回合：codex 启动后、处理首条任务前会先报 idle。
+        blocked（在等人批准）、error、没有上报状态的都不送。
+        """
+        if not info or info.get("state") != "live":
+            return False
+        state = (info.get("status") or {}).get("state")
+        if state == "working":
+            return urgent and m["agent"] in ops.URGENT_AGENTS
+        if state not in AVAILABLE:
+            return False
+        return not m.get("launched") or (info.get("turn") or 0) >= 1
+
+
+def _watch_events(hc: Hc, args: list[str], wake: queue.Queue, stop: threading.Event, procs: list) -> None:
+    """订阅 hc events，终端的状态或回合有变化时叫醒主循环。订阅断了就重连。"""
+    while not stop.is_set():
+        try:
+            proc = hc.events(args)
+        except OSError:
+            stop.wait(5)
+            continue
+        procs.append(proc)
+        for line in proc.stdout:
+            if '"status"' in line or '"turn"' in line:  # 标题变化之类的事件很多，不关心
+                wake.put(1)
+        proc.wait()
+        stop.wait(2)
+
+
+def _process(pid: int) -> tuple[str, str] | None:
+    """ps 看到的（状态, 命令行）；进程不存在时 None。"""
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True).stdout.strip()
+    if not out:
+        return None
+    stat, _, command = out.partition(" ")
+    return stat, command.strip()
+
+
+def _is_delivery(command: str) -> bool:
+    """这条命令行是不是 ens deliver：前几个词里有 ens 或 ensemble（直接运行，或 python -m ensemble），并且带 deliver。"""
+    words = command.split()
+    return "deliver" in words and any(w.endswith(("/ens", "/ensemble")) or w in ("ens", "ensemble") for w in words[:4])
+
+
+def restart(ens: Ensemble, spawn, timeout: float = 10.0) -> tuple[int | None, int, str | None]:
+    """结束这场合奏正在运行的投递进程，再起一个新的。返回（旧进程号，新进程号，说明）。
+
+    只认 delivery.pid 里的进程号，并核对它的命令行确实是 ens deliver；不是（进程号被别的程序占了）
+    就不动那个进程，只清掉过期的 pid 文件。
+    """
+    if ens.meta().get("ended"):
+        raise EnsembleError(msg("restart_ended", ens.id))
+    pid_file = ens.path / "delivery.pid"
+    old, note = None, None
+    try:
+        recorded = int(pid_file.read_text())
+    except (FileNotFoundError, ValueError):
+        recorded = None
+    info = _process(recorded) if recorded else None
+    if info and not info[0].startswith("Z"):
+        if not _is_delivery(info[1]):
+            note = msg("restart_foreign", recorded, info[1])
+            pid_file.unlink(missing_ok=True)
+        else:
+            old = recorded
+            os.kill(old, signal.SIGTERM)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                info = _process(old)
+                if info is None or info[0].startswith("Z"):
+                    break
+                time.sleep(0.05)
+            else:
+                os.kill(old, signal.SIGKILL)
+                note = msg("restart_killed", old)
+            pid_file.unlink(missing_ok=True)
+    elif recorded:
+        pid_file.unlink(missing_ok=True)  # 记着的进程已经不在了
+    return old, spawn(ens), note
+
+
+def run(ens: Ensemble) -> int:
+    hc = Hc()
+    tick = float(os.environ.get("ENSEMBLE_TICK", "1.0"))
+    conductor_check = float(os.environ.get("ENSEMBLE_CONDUCTOR_CHECK", "10"))
+    pid_file = ens.path / "delivery.pid"
+    try:
+        other = int(pid_file.read_text())
+        if other != os.getpid():
+            os.kill(other, 0)
+            log(msg("already_running", ens.id, other))
+            return 0
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        pass
+    pid_file.write_text(str(os.getpid()))
+
+    def on_term(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, on_term)
+
+    conductor = ens.members()[CONDUCTOR]["terminal"]
+    wake: queue.Queue = queue.Queue()
+    stop = threading.Event()
+    procs: list = []
+    # 成员的终端都带 ensemble=<id> 标签；指挥的终端不是 ens 起的，没有这个标签，单独订阅
+    for args in (["--label", f"ensemble={ens.id}"], ["--terminal", conductor]):
+        threading.Thread(target=_watch_events, args=(hc, args, wake, stop, procs), daemon=True).start()
+
+    d = Delivery(ens, hc)
+    log(msg("delivery_started", ens.id, conductor))
+    next_conductor_check = time.monotonic() + conductor_check
+    try:
+        while True:
+            try:
+                wake.get(timeout=tick)
+                while not wake.empty():
+                    wake.get_nowait()
+                d.poke()
+            except queue.Empty:
+                pass
+            if ens.meta().get("ended", True):
+                log(msg("delivery_ended"))
+                return 0
+            if time.monotonic() >= next_conductor_check:
+                next_conductor_check = time.monotonic() + conductor_check
+                try:
+                    info = hc.get(conductor)
+                    if info is None or info.get("state") != "live":
+                        log(msg("conductor_gone", conductor))
+                        return 0
+                except HcError as err:
+                    log(msg("conductor_error", err.message))
+            try:
+                d.deliver_once()
+                d.check_stall(time.monotonic())
+                d.check_context(time.monotonic())
+            except Exception as err:  # 一轮出错不该让常驻进程死掉
+                log(msg("delivery_error", type(err).__name__, err))
+    finally:
+        stop.set()
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+        try:
+            if int(pid_file.read_text()) == os.getpid():
+                pid_file.unlink()
+        except (FileNotFoundError, ValueError):
+            pass

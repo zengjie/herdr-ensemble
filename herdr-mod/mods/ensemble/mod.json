@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Ensemble board · 合奏看板",
+  "palette": [
+    { "title": "Ensemble board · 合奏看板", "command": "tab.new", "args": { "name": "Ensemble board · 合奏看板", "mod": "ensemble", "focus": true }, "group": "Ensemble", "words": "ensemble board 合奏 看板 conductor swarm" }
+  ]
+}

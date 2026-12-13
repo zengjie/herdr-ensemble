@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs before every commit: the test suite, plus `herdr-app check` when the
+# board mod changed. Enable with: git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+# Read what is being committed first, while git's own variables still point
+# at the right index.
+mod_changed=$(git diff --cached --name-only | grep -c '^herdr-mod/mods/ensemble/' || true)
+
+# git sets GIT_DIR, GIT_INDEX_FILE and friends while a hook runs. Tests that
+# make their own repositories would inherit them and commit into this one.
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
+
+uv run pytest -q
+
+if [ "$mod_changed" -gt 0 ]; then
+  if command -v herdr-app >/dev/null 2>&1; then
+    herdr-app check herdr-mod/mods/ensemble
+  else
+    echo "pre-commit: herdr-app not found, skipping the mod check"
+  fi
+fi

@@ -1,0 +1,503 @@
+"""每位成员的对话有多长。只读会话文件，不调模型。
+
+量的是「下一次请求会带上多少内容」：
+
+    claude  会话文件里最后一条 assistant 消息的 usage：
+            input_tokens + cache_read_input_tokens + cache_creation_input_tokens
+    codex   rollout 文件里最后一个 token_count 事件的 last_token_usage.input_tokens
+            （codex 的 input_tokens 已经包含缓存命中的部分）
+
+    agy     conversations/<编号>.db（SQLite）里 gen_metadata 表最后一行的 protobuf：
+            字段 1 里的字段 9 里的字段 10，它的字段 1 是已用 token 数，字段 4 是窗口大小
+    pi      会话 jsonl 里最后一条带 usage 的 assistant 消息的 usage.totalTokens
+    grok    会话目录里 signals.json 的 contextTokensUsed
+
+claude 刚压缩完、还没有新的 assistant 消息时，用压缩记录里的 postTokens。
+别的程序（任意命令行启动的 agent）读不到，一律显示「-」，不报错。
+
+上下文窗口（提醒线按它的比例算）从这里读：
+
+    codex   最后一个 token_count 事件的 model_context_window
+    agy     和已用 token 数在同一处（字段 4）
+    grok    signals.json 的 contextWindowTokens
+    pi      会话文件里没有窗口大小。窗口取自 pi 的 models.json（~/.pi/agent，或环境变量 PI_CODING_AGENT_DIR）里
+            这个模型的 contextWindow；模型不在里面（pi 自带的服务商）时读不到，按默认规则就不提醒
+    claude  会话文件里没有窗口大小，只有模型名（最后一条 assistant 消息的 model）。窗口大小取自
+            Claude Code 自己缓存的模型目录 ~/.claude/cache/model-catalog/*-cc.json 里这个模型的
+            runtime.max_input_tokens。这是 Claude Code 的内部缓存，不是公开接口；文件没有、
+            模型不在目录里时窗口读不到，按默认规则就不提醒（不猜一个数字）。
+
+提醒线怎么定、基础值是多少、来源是什么，都在 limits.py。这里只管量，以及「越过哪道线、该不该发」。
+
+context.json（状态目录里，投递进程每个场记周期写一次，看板 mod 读它）：
+
+    {"limit": 200000, "measured_at": "...",
+     "members": {名字: {"tokens": 数字或 null, "calls": ..., "compactions": ..., "measured_at": "...",
+                        "window": 窗口大小或 null, "limit": 这位成员的第一道线或 null, "limit2": 第二道线或 null,
+                        "limit_source": "env"、"file" 或 "base"（线是谁定的）, "limit_specs": 两道线的写法,
+                        以及内部用的 path、terminal、offset、recent、model、reminded、reminded2}}}
+
+顶层的 limit 只是给不认识成员自己的 limit 的旧读者：取各成员第一道线里最小的一个，没有就是 0。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+from uuid import UUID
+
+from . import limits as lines
+from .messages import msg
+from .store import CONDUCTOR, Ensemble
+
+READERS = ("claude", "codex", "agy", "pi", "grok")
+CHUNK = 8 << 20
+RECENT = 64  # 记住最近这么多个消息 id，用来把同一次调用写成的几行算成一次
+HEAD = 600  # 判断一行是什么只看开头这么多字节，不解析整行
+
+# 真正的 assistant 消息才有这一段；api-request-blob 之类的调试记录里也带 "role":"assistant"，不能算
+_MESSAGE_ID = re.compile(rb'"id":"([^"]{1,100})","type":"message","role":"assistant"')
+_MODEL = re.compile(rb'"model":"([^"]{1,100})"')
+_WINDOW = re.compile(rb'"model_context_window":(\d+)')
+_POST_TOKENS = re.compile(rb'"postTokens":(\d+)')
+_USAGE = re.compile(rb'"usage":\{"input_tokens":(\d+),"cache_creation_input_tokens":(\d+),"cache_read_input_tokens":(\d+)')
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# 找会话文件 ---------------------------------------------------------------
+
+
+def _uuid(value) -> str | None:
+    try:
+        return str(UUID(str(value)))
+    except ValueError:
+        return None
+
+
+def claude_file(sid: str, cwd: str) -> Path | None:
+    base = Path.home() / ".claude" / "projects"
+    guess = base / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{sid}.jsonl"
+    if guess.is_file():
+        return guess
+    return next(base.glob(f"*/{sid}.jsonl"), None)
+
+
+def codex_file(sid: str) -> Path | None:
+    return next((Path.home() / ".codex" / "sessions").glob(f"*/*/*/rollout-*-{sid}.jsonl"), None)
+
+
+def _open_rollouts(pid: int) -> list[str]:
+    import subprocess
+
+    try:
+        out = subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line[1:] for line in out.splitlines() if line.startswith("n") and "/rollout-" in line
+            and line.endswith(".jsonl")]
+
+
+def _main_thread(path: str) -> bool:
+    """codex 会同时打开子线程的 rollout；成员自己的那份没有 parent_thread_id，source 也不是字典。"""
+    try:
+        with open(path, "rb") as f:
+            header = json.loads(f.readline())
+    except (OSError, ValueError):
+        return False
+    meta = header.get("payload") or {}
+    return (header.get("type") == "session_meta" and not meta.get("parent_thread_id")
+            and not isinstance(meta.get("source"), dict))
+
+
+def pi_home() -> Path:
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
+
+
+def session_file(m: dict, info: dict | None, *, deep: bool = False) -> Path | None:
+    """这位成员现在这段对话的会话文件；不认识的程序、找不到时返回 None。
+
+    deep 允许用 lsof 看 codex 进程打开了哪个文件（约 100 毫秒），只在投递进程里用，结果记进 context.json。
+    """
+    fg = (info or {}).get("foreground") or {}
+    agent = m.get("agent")
+    if agent == "claude":
+        sid = _uuid(m.get("session_id"))
+        if not sid and fg.get("pid"):
+            try:
+                path = Path.home() / ".claude" / "sessions" / f"{int(fg['pid'])}.json"
+                sid = _uuid(json.loads(path.read_text())["sessionId"])
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        return claude_file(sid, m["workspace"]) if sid else None
+    if agent == "codex":
+        sid = _uuid(m.get("session_id"))
+        argv = fg.get("argv") or []
+        if not sid and "resume" in argv[:-1]:
+            sid = _uuid(argv[argv.index("resume") + 1])
+        if sid:
+            return codex_file(sid)
+        if deep and fg.get("pid"):
+            mine = [p for p in _open_rollouts(int(fg["pid"])) if _main_thread(p)]
+            return Path(mine[0]) if len(mine) == 1 else None
+    sid = _uuid(m.get("session_id"))
+    if agent == "pi" and sid:
+        return next((pi_home() / "sessions").glob(f"*/*_{sid}.jsonl"), None)
+    if agent == "grok" and sid:
+        return next((Path.home() / ".grok" / "sessions").glob(f"*/{sid}/signals.json"), None)
+    if agent == "agy":
+        if not sid and deep and fg.get("pid"):  # agy 不能指定会话编号，只能从运行中的进程找
+            from . import agents
+
+            sid = _uuid(agents._agy_conversation(fg["pid"]))
+        path = Path.home() / ".gemini" / "antigravity-cli" / "conversations" / f"{sid}.db" if sid else None
+        return path if path and path.is_file() else None
+    return None
+
+
+# 读会话文件 ---------------------------------------------------------------
+
+
+def _tokens_claude(line: bytes) -> int | None:
+    try:
+        u = json.loads(line)["message"]["usage"]
+        return (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (
+            u.get("cache_creation_input_tokens") or 0)
+    except (ValueError, KeyError, TypeError):
+        found = _USAGE.search(line)
+        return sum(map(int, found.groups())) if found else None
+
+
+def _tokens_codex(line: bytes) -> int | None:
+    try:
+        return json.loads(line)["payload"]["info"]["last_token_usage"]["input_tokens"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _lines(f, start: int, end: int, state: dict):
+    """按行产出 [start, end) 里完整的行；最后没写完的半行不产出。读完后 state["consumed"] 是已处理到的位置。"""
+    f.seek(start)
+    pos, carry = start, b""
+    while pos < end:
+        chunk = f.read(min(CHUNK, end - pos))
+        if not chunk:
+            break
+        pos += len(chunk)
+        data = carry + chunk
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            carry = data
+            continue
+        carry = data[cut + 1:]
+        yield from data[:cut].split(b"\n")
+    state["consumed"] = pos - len(carry)
+
+
+def _varint(data: bytes, i: int) -> tuple[int, int]:
+    n = shift = 0
+    while True:
+        byte = data[i]
+        i += 1
+        n |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            return n, i
+
+
+def _proto(data: bytes):
+    """protobuf 一层里的 (字段号, 线型, 值)；值是整数或字节串。碰到读不了的线型就停。"""
+    i = 0
+    while i < len(data):
+        key, i = _varint(data, i)
+        number, kind = key >> 3, key & 7
+        if kind == 0:
+            value, i = _varint(data, i)
+        elif kind == 2:
+            size, i = _varint(data, i)
+            value, i = data[i:i + size], i + size
+        elif kind in (1, 5):
+            size = 8 if kind == 1 else 4
+            value, i = data[i:i + size], i + size
+        else:
+            return
+        yield number, kind, value
+
+
+def agy_usage(blob: bytes) -> tuple[int, int | None] | None:
+    """gen_metadata 一行里的（已用 token，窗口大小）：字段 1 里的字段 9 里的字段 10。没有这一段返回 None。"""
+    try:
+        for n1, k1, v1 in _proto(blob):
+            if n1 == 1 and k1 == 2:
+                for n2, k2, v2 in _proto(v1):
+                    if n2 == 9 and k2 == 2:
+                        for n3, k3, v3 in _proto(v2):
+                            if n3 == 10 and k3 == 2:
+                                nums = {n: v for n, k, v in _proto(v3) if k == 0}
+                                if 1 in nums:
+                                    return nums[1], nums.get(4)
+    except (IndexError, ValueError):
+        pass
+    return None
+
+
+def _scan_agy(path: Path, prev: dict) -> dict:
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    try:
+        calls = db.execute("SELECT count(*) FROM gen_metadata").fetchone()[0]
+        got = None
+        for (blob,) in db.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 5"):
+            got = agy_usage(blob or b"")
+            if got:
+                break
+    finally:
+        db.close()
+    return {"tokens": got[0] if got else prev.get("tokens"), "calls": calls, "compactions": prev.get("compactions") or 0,
+            "offset": 0, "recent": [], "model": None, "window": (got[1] if got else None) or prev.get("window")}
+
+
+def _scan_grok(path: Path, prev: dict) -> dict:
+    data = json.loads(path.read_text())
+    used = data.get("contextTokensUsed")
+    window = data.get("contextWindowTokens")
+    return {"tokens": used if isinstance(used, int) else prev.get("tokens"), "calls": data.get("assistantMessageCount") or 0,
+            "compactions": data.get("compactionCount") or 0, "offset": 0, "recent": [], "model": None,
+            "window": window if isinstance(window, int) and window > 0 else prev.get("window")}
+
+
+def pi_window(provider: str | None, model: str | None) -> int | None:
+    """pi 的 models.json 里这个模型的 contextWindow；pi 自带服务商的模型不在里面，读不到。"""
+    try:
+        models = json.loads((pi_home() / "models.json").read_text())["providers"][provider]["models"]
+        size = next(x["contextWindow"] for x in models if x.get("id") == model)
+        return size if isinstance(size, int) and size > 0 else None
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
+def scan(agent: str, path: Path, prev: dict | None) -> dict:
+    """读新增的部分，返回 tokens、calls、compactions，以及下次从哪里接着读。"""
+    if agent in ("agy", "grok"):  # 不是按行追加的文件，每次整份读（都很小，或者只取最后几行）
+        prev = prev if prev and prev.get("path") == str(path) else {}
+        try:
+            return (_scan_agy if agent == "agy" else _scan_grok)(path, prev)
+        except (ValueError, sqlite3.Error) as err:  # 文件正在写、格式不认识：当作读不到，沿用上次的数
+            raise OSError(str(err)) from err
+    size = os.stat(path).st_size
+    prev = prev if prev and prev.get("path") == str(path) and 0 <= (prev.get("offset") or 0) <= size else {}
+    tokens, calls, comps = prev.get("tokens"), prev.get("calls") or 0, prev.get("compactions") or 0
+    model, window = prev.get("model"), prev.get("window")
+    provider = prev.get("provider")
+    recent, newest, state = list(prev.get("recent") or []), None, {"consumed": prev.get("offset") or 0}
+    with open(path, "rb") as f:
+        for line in _lines(f, state["consumed"], size, state):
+            head = line[:HEAD]
+            if agent == "claude":
+                found = _MESSAGE_ID.search(head)
+                if found:
+                    if b'"isSidechain":true' in head or b'"<synthetic>"' in head:
+                        continue
+                    named = _MODEL.search(head)
+                    if named:
+                        model = named.group(1).decode()
+                    mid = found.group(1).decode()
+                    if mid not in recent:  # 一次调用的几块内容分成几行写，id 相同，中间可能夹着工具结果
+                        calls += 1
+                        recent = (recent + [mid])[-RECENT:]
+                    newest = ("usage", line)
+                elif b'"subtype":"compact_boundary"' in head:
+                    comps += 1
+                    post = _POST_TOKENS.search(line[:4000])
+                    newest = ("post", int(post.group(1))) if post else None
+            elif agent == "pi":
+                if b'"role":"assistant"' in head:
+                    try:
+                        message = json.loads(line)["message"]
+                        total = message["usage"]["totalTokens"]
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if isinstance(total, int):
+                        calls += 1
+                        newest = ("post", total)
+                        model, provider = message.get("model"), message.get("provider")
+            else:
+                if b'"type":"token_count"' in head:
+                    if b'"last_token_usage"' in line:
+                        calls += 1
+                        newest = ("usage", line)
+                    sized = _WINDOW.search(line)
+                    if sized:
+                        window = int(sized.group(1))
+                elif b'"type":"compacted"' in head:
+                    comps += 1
+    if newest:
+        kind, value = newest
+        got = (_tokens_claude if agent == "claude" else _tokens_codex)(value) if kind == "usage" else value
+        if got is not None:
+            tokens = got
+    if agent == "pi":
+        window = pi_window(provider, model) or window
+    return {"tokens": tokens, "calls": calls, "compactions": comps, "offset": state["consumed"], "recent": recent,
+            "model": model, "window": window, "provider": provider}
+
+
+def claude_windows() -> dict[str, int]:
+    """Claude Code 缓存的模型目录里每个模型的输入窗口：{模型名: runtime.max_input_tokens}。读不到就是空的。"""
+    found: dict[str, int] = {}
+    for path in sorted((Path.home() / ".claude" / "cache" / "model-catalog").glob("*-cc.json")):
+        try:
+            models = json.loads(path.read_text())["catalog"]["config"]["models"]
+            for m in models:
+                size = m["runtime"]["max_input_tokens"]
+                if isinstance(size, int) and size > 0:
+                    found[m["id"]] = size
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+# context.json -------------------------------------------------------------
+
+
+def load(e: Ensemble) -> dict:
+    try:
+        data = json.loads((e.path / "context.json").read_text())
+        return data if isinstance(data.get("members"), dict) else {"members": {}}
+    except (OSError, ValueError, AttributeError):
+        return {"members": {}}
+
+
+def save(e: Ensemble, data: dict) -> None:
+    e._write("context.json", data)
+
+
+def snapshot(e: Ensemble, members: dict, infos: dict, *, deep: bool = False) -> dict:
+    """现在每位在场成员的对话有多长。不写文件。
+
+    infos 是 {名字: hc get 的结果}，有就用，没有也行（只是 claude 找不到会话编号、codex 找不到文件）。
+    读不到的成员也留一条，数字是 null。
+    """
+    old = load(e)["members"]
+    catalog = claude_windows()
+    out = {}
+    for name, m in members.items():
+        if name == CONDUCTOR or m["dismissed"]:
+            continue
+        before = old.get(name) or {}
+        path = None
+        if before.get("terminal") == m["terminal"] and before.get("path") and os.path.isfile(before["path"]):
+            path = Path(before["path"])
+        else:
+            path = session_file(m, infos.get(name), deep=deep)
+        entry = {"tokens": None, "calls": None, "compactions": None, "measured_at": _now()}
+        if path is not None and m.get("agent") in READERS:
+            try:
+                entry.update(scan(m["agent"], path, before))
+            except OSError:
+                path = None
+        if path is None:
+            if before.get("terminal") == m["terminal"]:  # 这次没找到，沿用上次的数字，时间也保持上次的
+                entry = dict(before)
+        else:
+            reuse = before.get("path") == str(path)
+            entry.update(path=str(path), terminal=m["terminal"], reminded=bool(reuse and before.get("reminded")),
+                         reminded2=bool(reuse and before.get("reminded2")))
+        window = catalog.get(entry.get("model") or "") if m.get("agent") == "claude" else entry.get("window")
+        entry["window"] = window
+        got = lines.resolve(m.get("agent"), [m.get("model"), entry.get("model")], window)
+        entry["limit"], entry["limit2"] = got["first"], got["second"]
+        entry["limit_source"], entry["limit_specs"] = got["source"], got["specs"]
+        out[name] = entry
+    firsts = [x["limit"] for x in out.values() if x.get("limit")]
+    return {"limit": min(firsts, default=0), "measured_at": _now(), "members": out}
+
+
+def measure(e: Ensemble, name: str, m: dict) -> dict | None:
+    """这位成员此刻的对话长度，不写文件；读不到返回 None。交付任务那一刻用它记数。"""
+    try:
+        before = load(e)["members"].get(name) or {}
+        path = Path(before["path"]) if before.get("terminal") == m["terminal"] and os.path.isfile(before.get("path") or "") \
+            else session_file(m, None)
+        if path is None or m.get("agent") not in READERS:
+            return None
+        got = scan(m["agent"], path, before)
+        if got["tokens"] is None:
+            return None
+        window = claude_windows().get(got.get("model") or "") if m["agent"] == "claude" else got.get("window")
+        return {"tokens": got["tokens"], "window": window, "model": got.get("model")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def due_reminders(data: dict, boundary: set[str] = frozenset()) -> list[tuple[str, dict, int]]:
+    """该发的提醒：（名字，这位成员的记录，第几道线）。顺手更新 data 里的 reminded、reminded2。
+
+    第二道线一越过就发。第一道线越过后要等任务边界：只有这位成员在 boundary 里（刚发过 [done] 或
+    [checkpoint]）才发。每道线每次越过只发一次，对话回到线以下后清掉标记，下次越线可以再发。
+    第二道线发过之后，第一道线的提醒就不用再发了。
+    """
+    due = []
+    for name, entry in data["members"].items():
+        tokens, first, second = entry.get("tokens"), entry.get("limit"), entry.get("limit2")
+        if tokens is None:
+            continue
+        if second and tokens > second:
+            if not entry.get("reminded2"):
+                entry["reminded2"] = entry["reminded"] = True
+                due.append((name, entry, 2))
+        else:
+            entry["reminded2"] = False
+        if first and tokens > first:
+            if not entry.get("reminded") and name in boundary:
+                entry["reminded"] = True
+                due.append((name, entry, 1))
+        else:
+            entry["reminded"] = False
+    return due
+
+
+def kilo(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
+def cell(entry: dict | None) -> str:
+    """ens status 里「上下文」一列的内容。越过第一道线加 !，越过第二道线加 !!。"""
+    if not entry or entry.get("tokens") is None:
+        return "-"
+    text = msg("ctx_cell", kilo(entry["tokens"]), entry.get("calls") or 0)
+    if entry.get("compactions"):
+        text += msg("ctx_compacted", entry["compactions"])
+    if entry.get("limit2") and entry["tokens"] > entry["limit2"]:
+        return text + " !!"
+    return text + (" !" if entry.get("limit") and entry["tokens"] > entry["limit"] else "")
+
+
+def _basis(entry: dict, which: int) -> str:
+    """提醒里写明这条线的数值、写法和来源。"""
+    specs = entry.get("limit_specs") or [None, None]
+    source = entry.get("limit_source") or "base"
+    return msg("ctx_basis", spec_line(specs[which - 1]), lines.source_text(source),
+               msg("ctx_basis_default") if source == "base" else "")
+
+
+def spec_line(spec) -> str:
+    return lines.spec_text(spec)
+
+
+def reminder_text(name: str, entry: dict, task: str | None, which: int = 1) -> str:
+    tokens, window = entry["tokens"], entry.get("window")
+    line = entry["limit2"] if which == 2 else entry["limit"]
+    share = msg("ctx_share", round(tokens * 100 / window)) if window else ""
+    if which == 2:
+        return msg("ctx_reminder2", name, tokens, share, entry.get("calls") or 0, entry.get("compactions") or 0, line,
+                   task or "-", _basis(entry, 2))
+    return msg("ctx_reminder", name, tokens, share, entry.get("calls") or 0, entry.get("compactions") or 0, line,
+               task or "-", _basis(entry, 1))

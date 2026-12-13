@@ -1,0 +1,713 @@
+"""ens 各个命令背后的动作。这里不打印、不解析参数，只读写状态目录和调用 hc。"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import time
+from contextlib import nullcontext
+
+from . import agents, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
+from .messages import agent_msg, environment_language, language, msg
+from .hc import Hc, HcError
+from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, leading_tag, parse_mentions, state_root
+
+MAX_MEMBERS = 5
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+UNFINISHED = ("claimed", "returned")
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# 开场和收场 -----------------------------------------------------------------
+
+
+def create(title: str, terminal: str, cwd: str, check: str | None = None, *, trust_workspace: bool = False) -> Ensemble:
+    import secrets
+
+    root = state_root()
+    root.mkdir(parents=True, exist_ok=True)
+    while True:
+        ens_id = time.strftime("%m%d-%H%M-") + secrets.token_hex(2)
+        path = root / ens_id
+        try:
+            path.mkdir()
+            break
+        except FileExistsError:
+            continue
+    e = Ensemble(path)
+    with e.lock():
+        e.save_meta({"id": ens_id, "title": title, "created": now(), "cwd": cwd, "check": check,
+                     "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False})
+        e.save_members({CONDUCTOR: _member_record(role="conductor", terminal=terminal, agent=None, model=None,
+                                                  workspace=cwd, task=None, seq=0, launched=False)})
+        e.save_tasks({"next": 1, "tasks": []})
+        e.board_path.touch()
+    _write_shims(e)
+    return e
+
+
+def _write_shims(e: Ensemble) -> None:
+    """成员用的 ens 启动脚本。单独放一个目录，免得把整个虚拟环境的 bin（里面有 python）塞进成员的 PATH。"""
+    import shlex
+
+    bin_dir = e.path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("ens", "ensemble"):
+        shim = bin_dir / name
+        shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m ensemble "$@"\n')
+        shim.chmod(0o755)
+
+
+def _member_record(*, role, terminal, agent, model, workspace, task, seq, launched, effort=None) -> dict:
+    return {"role": role, "terminal": terminal, "agent": agent, "model": model, "effort": effort, "workspace": workspace,
+            "task": task, "last_read_seq": seq, "last_nudged_seq": seq, "launched": launched, "dismissed": False}
+
+
+def end(e: Ensemble) -> list[str]:
+    """把合奏标为结束，返回还在场的成员名字。不替指挥让成员离场。"""
+    with e.lock():
+        meta = e.meta()
+        meta["ended"] = True
+        meta["ended_at"] = now()
+        e.save_meta(meta)
+        return [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
+
+
+# 身份 ---------------------------------------------------------------------
+
+
+def who_is(e: Ensemble, terminal: str | None) -> str | None:
+    """当前终端在名册里的名字；不是在场成员时返回 None。"""
+    if not terminal:
+        return None
+    for name, m in e.members().items():
+        if m["terminal"] == terminal and not m["dismissed"]:
+            return name
+    return None
+
+
+def require_member(e: Ensemble, terminal: str | None) -> str:
+    who = who_is(e, terminal)
+    if who is None:
+        raise EnsembleError(msg("invalid_member", terminal or msg("outside_hc"), e.id))
+    return who
+
+
+def require_conductor(e: Ensemble, terminal: str | None, action: str) -> None:
+    if require_member(e, terminal) != CONDUCTOR:
+        raise EnsembleError(msg("only_conductor", action))
+
+
+# 任务清单 -------------------------------------------------------------------
+
+
+def _find_task(tasks: dict, task_id: str) -> dict:
+    for t in tasks["tasks"]:
+        if t["id"] == task_id:
+            return t
+    raise EnsembleError(msg("no_task", task_id))
+
+
+def _open_task(tasks: dict, task_id: str) -> dict:
+    task = _find_task(tasks, task_id)
+    if task["state"] != "open":
+        raise EnsembleError(msg("not_open", task_id, task["state"], task["owner"]))
+    return task
+
+
+def _new_task(tasks: dict, title: str, blocked_by: list[str]) -> dict:
+    for b in blocked_by:
+        _find_task(tasks, b)
+    task = {"id": f"E-{tasks['next']}", "title": title, "owner": None, "state": "open",
+            "brief_seq": None, "result_seq": None, "blocked_by": list(blocked_by)}
+    tasks["next"] += 1
+    tasks["tasks"].append(task)
+    return task
+
+
+def add_task(e: Ensemble, title: str, blocked_by: list[str]) -> dict:
+    with e.lock():
+        tasks = e.tasks()
+        task = _new_task(tasks, title, blocked_by)
+        e.save_tasks(tasks)
+        return task
+
+
+def accept(e: Ensemble, task_id: str) -> dict:
+    from . import stats
+
+    with e.lock():
+        tasks, members = e.tasks(), e.members()
+        task = _find_task(tasks, task_id)
+        _require_reported(task)
+        task["state"] = "accepted"
+        stats.record(task, "accepted")
+        _append(e, members, CONDUCTOR, f"[accepted] {task_id}", task=task_id, kind="accept")
+        e.save_tasks(tasks)
+        return task
+
+
+def return_task(e: Ensemble, task_id: str, reason: str) -> dict:
+    """打回一个已报告完成的任务，并在看板上点负责人的名，让它知道原因。"""
+    from . import stats
+
+    with e.lock():
+        tasks, members = e.tasks(), e.members()
+        task = _find_task(tasks, task_id)
+        _require_reported(task)
+        owner = members.get(task["owner"] or "")
+        mention = f"@{task['owner']} " if owner and not owner["dismissed"] else ""
+        task["state"] = "returned"
+        stats.record(task, "returned")
+        post = _append(e, members, CONDUCTOR, f"{mention}[returned] {task_id} {reason}", task=task_id, kind="return")
+        e.save_tasks(tasks)
+        return post
+
+
+def drop_task(e: Ensemble, task_id: str, reason: str) -> dict:
+    """作废一个任务（状态记为 dropped）。已验收的不能作废；有负责人时在看板上点它的名，让它停手。"""
+    with e.lock():
+        tasks, members = e.tasks(), e.members()
+        task = _find_task(tasks, task_id)
+        if task["state"] == "accepted":
+            raise EnsembleError(msg("drop_accepted", task_id))
+        if task["state"] == "dropped":
+            raise EnsembleError(msg("drop_again", task_id))
+        owner = members.get(task["owner"] or "")
+        present = bool(owner) and not owner["dismissed"]
+        text = (f"@{task['owner']} " if present else "") + f"[dropped] {task_id}" + (f" {reason}" if reason else "")
+        task["state"] = "dropped"
+        post = _append(e, members, CONDUCTOR, text, task=task_id, kind="drop")
+        if present and owner["task"] == task_id:
+            owner["task"] = None
+            e.save_members(members)
+        e.save_tasks(tasks)
+        return post
+
+
+def _require_reported(task: dict) -> None:
+    if task["state"] != "reported":
+        raise EnsembleError(msg("not_reported", task['id'], task['state']))
+
+
+# 看板 ---------------------------------------------------------------------
+
+
+def _append(e: Ensemble, members: dict, who: str, text: str, *, task: str | None = None, kind: str | None = None,
+            notify: list[str] | None = None, **fields) -> dict:
+    """校验点名、取下一个序号、追加一行。调用者必须持有锁。"""
+    mentions: list[str] = []
+    names = parse_mentions(text) if notify is None else notify
+    for name in names:
+        if name == "user":
+            continue
+        if name == "all":
+            targets = [n for n, m in members.items() if not m["dismissed"]]
+        elif name not in members:
+            raise EnsembleError(msg("unknown_mention", name, _present(members)))
+        elif members[name]["dismissed"]:
+            raise EnsembleError(msg("left_mention", name, _present(members)))
+        else:
+            targets = [name]
+        for t in targets:
+            if t != who and t not in mentions:
+                mentions.append(t)
+    post = {"seq": e.last_seq() + 1, "agent": who, "text": text, "time": now(), "mentions": mentions, **fields}
+    if kind:
+        post["kind"] = kind
+    if task:
+        post["task"] = task
+    e.append_post(post)
+    return post
+
+
+def _present(members: dict) -> str:
+    return msg("separator").join(n for n, m in members.items() if not m["dismissed"])
+
+
+URGENT_AGENTS = ("claude", "codex")
+
+
+def unread_hint(e: Ensemble, who: str, member: dict) -> str:
+    """收到通知不算已读，只看 ens read 记下的位置。"""
+    ids = [f"#{p['seq']}" for p in e.posts(member["last_read_seq"]) if who in p.get("mentions", [])]
+    return msg("unread_hint", len(ids), " ".join(ids)) if ids else ""
+
+
+def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
+         force: bool = False, urgent: bool = False) -> dict:
+    """发一条帖子。成员发 [done] 时顺手把它的任务设为 reported。"""
+    if urgent and who != CONDUCTOR:
+        raise EnsembleError(msg("urgent_conductor"))
+    text = text.strip()
+    if not text:
+        raise EnsembleError(msg("empty_post"))
+    if re.match(r"^(?:@[a-z0-9_-]+\s+)?(?:\[[a-z]+\]\s+)?--task(?:=|\s+)E-\d+\b", text):
+        raise EnsembleError(msg("task_outside"))
+    # 成员报告完成那一刻它的对话有多长，给 ens stats 用；读会话文件可能慢，不在锁里做
+    delivered = None
+    if who != CONDUCTOR and leading_tag(text) == "done":
+        from . import stats
+
+        delivered = stats.delivery(e, who)
+    with e.lock():
+        members, tasks = e.members(), e.tasks()
+        reporting = None
+        if task_id:
+            _find_task(tasks, task_id)
+        if who != CONDUCTOR and leading_tag(text) == "done":
+            if not force and (hint := unread_hint(e, who, members[who])):
+                raise EnsembleError(msg("done_unread") + "\n" + hint)
+            mine = [t for t in tasks["tasks"] if t["owner"] == who]
+            if task_id:
+                reporting = _find_task(tasks, task_id)
+                if reporting["owner"] != who:
+                    raise EnsembleError(msg("not_owner", task_id, reporting['owner'] or msg("nobody")))
+            else:
+                open_ones = [t for t in mine if t["state"] in UNFINISHED] or [t for t in mine if t["state"] == "reported"]
+                if len(open_ones) > 1:
+                    ids = msg("separator").join(t["id"] for t in open_ones)
+                    raise EnsembleError(msg("many_tasks", ids))
+                reporting = open_ones[0] if open_ones else None
+            if reporting:
+                task_id = reporting["id"]
+        claimer = None
+        if who == CONDUCTOR and task_id:
+            # 指挥带 --task 发帖、任务还是 open、帖子恰好点了一位在场成员：这条帖子就是派活，任务交给它
+            names = [name for name in parse_mentions(text) if name not in (who, "user")]
+            task = _find_task(tasks, task_id)
+            if (task["state"] == "open" and len(names) == 1 and names[0] in members
+                    and not members[names[0]]["dismissed"]):
+                claimer = names[0]
+        p = _append(e, members, who, text, task=task_id, **({"urgent": True} if urgent else {}))
+        if reporting:
+            reporting["state"] = "reported"
+            reporting["result_seq"] = p["seq"]
+            reporting["delivered"] = delivered
+            e.save_tasks(tasks)
+        if claimer:
+            task.update(owner=claimer, state="claimed", brief_seq=p["seq"])
+            members[claimer]["task"] = task_id
+            e.save_tasks(tasks)
+            e.save_members(members)
+        return p
+
+
+def questions(posts: list[dict], *, include_answered: bool = False) -> dict[str, dict]:
+    """按提问顺序列出问题。用户改过答案时只保留最后一次。"""
+    result = {}
+    for p in posts:
+        if p.get("kind") == "question":
+            result[p["q"]] = dict(p)
+        elif p.get("kind") == "answer" and p["q"] in result:
+            if include_answered:
+                result[p["q"]]["answer"] = p["text"]
+            else:
+                del result[p["q"]]
+    return result
+
+
+def ask(e: Ensemble, text: str, options: list[str], task: str | None) -> dict:
+    if not text.strip() or any(not option.strip() for option in options):
+        raise EnsembleError(msg("empty_question"))
+    with e.lock():
+        if task:
+            _find_task(e.tasks(), task)
+        existing = questions(e.posts(), include_answered=True)
+        number = max((int(q[2:]) for q in existing), default=0) + 1
+        return _append(e, e.members(), CONDUCTOR, text, kind="question", task=task, notify=[],
+                       q=f"Q-{number}", **({"options": options} if options else {}))
+
+
+def answer(e: Ensemble, q: str, text: str, via: str | None) -> dict:
+    if not text.strip():
+        raise EnsembleError(msg("empty_answer"))
+    with e.lock():
+        question = questions(e.posts(), include_answered=True).get(q)
+        if not question:
+            raise EnsembleError(msg("no_question", q))
+        asker = question["agent"]
+        return _append(e, e.members(), "user", text, kind="answer", q=q,
+                       notify=[] if via == asker else [asker], **({"via": via} if via else {}))
+
+
+def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[list[dict], int]:
+    """返回 (这次要打印的帖子, 之后还剩几条)。
+
+    who 是在场成员时推进它的游标，但只推进到这次实际处理的最后一条。
+    读的人自己发的帖子不打印、不计入「还剩几条」，游标照常越过它们。
+    """
+    with e.lock():
+        members = e.members()
+        start = since if since is not None else (members[who]["last_read_seq"] if who else 0)
+        posts = e.posts(start)
+        shown, used, handled, i = [], 0, 0, 0
+        while i < len(posts):
+            p = posts[i]
+            if who and p["agent"] == who:
+                handled = p["seq"]
+                i += 1
+                continue
+            if shown and used + len(p["text"]) > budget:
+                break
+            shown.append(p)
+            used += len(p["text"])
+            handled = p["seq"]
+            i += 1
+        if who and handled > members[who]["last_read_seq"]:
+            members[who]["last_read_seq"] = handled
+            e.save_members(members)
+        return shown, sum(1 for p in posts[i:] if not (who and p["agent"] == who))
+
+
+# 入场和离场 -----------------------------------------------------------------
+
+
+def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
+               effort: str | None = None, workspace: str = "inherit", task_id: str | None = None) -> dict:
+    """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。"""
+    if workspace not in ("inherit", "worktree"):
+        raise EnsembleError(msg("bad_workspace"))
+    if name in RESERVED_NAMES or name == "user":
+        raise EnsembleError(msg("reserved", name))
+    if not NAME_RE.match(name):
+        raise EnsembleError(msg("invalid_name", name))
+    brief = brief.strip()
+    if not brief:
+        raise EnsembleError(msg("empty_brief"))
+    meta = e.meta()
+    with e.lock():
+        members, tasks = e.members(), e.tasks()
+        if name in members:
+            raise EnsembleError(msg("name_taken", name))
+        present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
+        if len(present) >= MAX_MEMBERS:
+            raise EnsembleError(msg("member_limit", len(present), MAX_MEMBERS))
+        if task_id:
+            task = _open_task(tasks, task_id)
+        else:
+            task = _new_task(tasks, brief.splitlines()[0][:80], [])
+        # 名册里先记下这位成员（终端还没有），任务说明才能点它的名
+        members[name] = _member_record(role="member", terminal=None, agent=agent, model=model,
+                                       workspace=meta["cwd"], task=task["id"], seq=0, launched=True, effort=effort)
+        isolated = workspace == "worktree"
+        member = members[name]
+        member["parent"] = members[who]["terminal"]
+        if "session" in agents.PRESETS.get(agent, {}):
+            import uuid
+            member["session_id"] = str(uuid.uuid4())
+        elif agent == "codex":
+            member["started"] = time.time()
+        if isolated:
+            member.update(worktrees.create(meta["cwd"], e.id, name))
+        try:
+            command = _member_command(e, member)
+            p = _append(e, members, who, f"@{name} {brief}", task=task["id"], kind="brief")
+        except EnsembleError:
+            if isolated:
+                worktrees.remove(meta["cwd"], member)
+            raise
+        task.update(owner=name, state="claimed", brief_seq=p["seq"])
+        # 任务说明随首条消息送到，不用再通知，也不算未读
+        members[name]["last_read_seq"] = members[name]["last_nudged_seq"] = p["seq"]
+        e.save_tasks(tasks)
+        e.save_members(members)
+
+    message = rules.first_message(title=meta["title"], name=name, task=task["id"], seq=p["seq"], brief=brief,
+                                  branch=member.get("branch"))
+    if agent == "codex":
+        message = _marker(e, name) + message
+    try:
+        terminal = _run_member(e, hc, name, member, command, message)
+    except HcError as err:
+        with e.lock():
+            members, tasks = e.members(), e.tasks()
+            del members[name]
+            t = _find_task(tasks, task["id"])
+            t.update(owner=None, state="open")
+            e.save_members(members)
+            e.save_tasks(tasks)
+            _append(e, members, who, msg("add_error", name, task['id'], err.message), task=task["id"])
+        if isolated:
+            worktrees.remove(meta["cwd"], member)
+        raise EnsembleError(msg("launch_failed", name, err.message))
+    with e.lock():
+        members = e.members()
+        members[name]["terminal"] = terminal
+        e.save_members(members)
+        return dict(members[name], name=name)
+
+
+def _marker(e: Ensemble, name: str) -> str:
+    return agent_msg("marker", e.id, name)
+
+
+def _member_command(e: Ensemble, m: dict, resume: bool = False) -> str:
+    dirs = worktrees.git_dirs(m["workspace"]) if m.get("branch") and m["agent"] == "codex" else None
+    return agents.command_line(m["agent"], model=m["model"], effort=m.get("effort"), state_dir=str(e.path),
+                               git_dirs=dirs, session_id=m.get("session_id"), resume=resume)
+
+
+def _run_member(e: Ensemble, hc: Hc, name: str, m: dict, command: str, message: str | None) -> str:
+    argv = rules.launch_argv(command=command, bin_dir=str(e.path / "bin"), ens_id=e.id, message=message)
+    return hc.run(name=f"ens-{e.id[-4:]}-{name}", labels={"ensemble": e.id, "ensemble.name": name},
+                  parent=m["parent"], cwd=m["workspace"], argv=argv)
+
+
+def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, effort: str | None, force: bool) -> str:
+    if name == CONDUCTOR:
+        raise EnsembleError(msg("switch_conductor"))
+    if who not in (CONDUCTOR, name):
+        raise EnsembleError(msg("switch_self"))
+    if not (model or effort):
+        raise EnsembleError(msg("switch_required"))
+    m = e.members().get(name)
+    if not m or m["dismissed"]:
+        raise EnsembleError(msg("already_left", name) if m else msg("not_found", name))
+    if m["agent"] not in agents.PRESETS:
+        raise EnsembleError(msg("switch_preset", msg("separator").join(agents.PRESETS)))
+    terminal = m["terminal"]
+    info = hc.get(terminal) if terminal else None
+    if not terminal and m.get("launched"):
+        raise EnsembleError(msg("not_running", name))
+    if ((info or {}).get("status") or {}).get("state") == "working" and not force:
+        raise EnsembleError(msg("working", name))
+    sid = agents.find_session(m, info or {}, _marker(e, name))
+    parent = m.get("parent") or (info or {}).get("parent")
+    if not isinstance(parent, str) or not parent:
+        raise EnsembleError(msg("no_parent", name))
+    new = dict(m, session_id=sid, parent=parent, model=model or m["model"], effort=effort or m.get("effort"))
+    command = _member_command(e, new, resume=True)
+    # ens wait 收到退出信号后也要拿锁注销，结束旧终端时不能持锁。
+    if terminal:
+        _end_terminal(hc, terminal)
+    with e.lock():
+        members = e.members()
+        current = members[name]
+        if current["terminal"] != terminal or current["dismissed"]:
+            raise EnsembleError(msg("terminal_changed", name))
+        current.update(session_id=sid, parent=parent, terminal=None, launched=False,
+                       last_nudged_seq=current["last_read_seq"])
+        current.pop("waiter", None)
+        current.pop("startup_prompt", None)
+        try:
+            address = _run_member(e, hc, name, new, command, None)
+        except HcError as err:
+            e.save_members(members)
+            raise EnsembleError(msg("restart_failed", err.message))
+        current.update(terminal=address, model=new["model"], effort=new["effort"])
+        e.save_members(members)
+        note = msg("model_changed", name, m["model"] or msg("default"), m.get("effort") or msg("default"),
+                   new["model"] or msg("default"), new["effort"] or msg("default"))
+        _append(e, members, who, note, kind="model", notify=[])
+        return msg("new_terminal_address", note, address)
+
+
+def _dialog_state(info: dict) -> str:
+    status = info.get("status") or {}
+    blocked = [key for key, rec in (info.get("records") or {}).items() if rec.get("state") == "blocked"]
+    return " / ".join(filter(None, [info.get("state"), status.get("state"), status.get("msg"), *blocked])) or msg("terminal_gone")
+
+
+def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
+    """启动时只观察，除非用户已授权 ens add 确认本场的工作目录。"""
+    name, terminal = m["name"], m["terminal"]
+    deadline = time.monotonic() + wait
+    while wait > 0:
+        try:
+            info = hc.get(terminal) or {}
+        except HcError:
+            return None
+        agent = agents.trust_prompt(info)
+        if agent and m["agent"] == agent:
+            cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd") or m["workspace"]
+            notice = msg("trust_prompt", name, cwd, terminal)
+            if e.meta().get("trust_workspace"):
+                try:
+                    return trust(e, hc, name, automatic=m)
+                except (EnsembleError, HcError) as err:
+                    notice = str(err)
+                    # 自动确认失败后，只有仍在等待信任决定时才给看板登记。
+                    try:
+                        if agents.trust_prompt(hc.get(terminal) or {}) != agent:
+                            return notice
+                    except HcError:
+                        return notice
+            with e.lock():
+                members = e.members()
+                member = members.get(name)
+                if not member or member["dismissed"] or member["terminal"] != terminal:
+                    return None
+                member["startup_prompt"] = {"kind": "trust", "cwd": cwd, "at": now()}
+                e.save_members(members)
+            return notice
+        records = info.get("records") or {}
+        if (records.get("startup/update") or {}).get("state") == "blocked":
+            return msg("startup_update", name, terminal)
+        if agent or any(r.get("state") == "blocked" for r in records.values()):
+            return msg("startup", name, _dialog_state(info), terminal)
+        if info.get("status") or time.monotonic() >= deadline:
+            return None
+        time.sleep(0.3)
+    return None
+
+
+def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: dict | None = None) -> str:
+    """核对当前提示，只发送一次按键。自动确认只用于刚由 ens add 启动的终端。"""
+    with e.lock():
+        members, meta = e.members(), e.meta()
+        m = members.get(name)
+        if name == CONDUCTOR or not m or m["dismissed"] or not m["terminal"] or meta.get("ended"):
+            raise EnsembleError(msg("trust_target", name))
+        terminal, agent, cwd = m["terminal"], m["agent"], m["workspace"]
+        if agent not in agents.PRESETS:
+            raise EnsembleError(msg("trust_custom", name, terminal))
+        info = hc.get(terminal) or {}
+        if agents.trust_prompt(info) != agent:
+            raise EnsembleError(msg("trust_wrong", name, _dialog_state(info)))
+        actual = (info.get("foreground") or {}).get("cwd") or info.get("cwd")
+        if automatic is not None:
+            authorized = (meta.get("trust_workspace") and terminal == automatic["terminal"]
+                          and cwd == automatic["workspace"]
+                          and (cwd == meta["cwd"] or automatic.get("branch") == f"ens/{e.id}/{name}"))
+            if not authorized or not actual:
+                raise EnsembleError(msg("trust_mismatch", name, cwd, actual or msg("unavailable")))
+        if actual and os.path.realpath(actual) != os.path.realpath(cwd):
+            raise EnsembleError(msg("trust_mismatch", name, cwd, actual))
+        prompt = agents.PRESETS[agent]["trust"]
+        if decline and "no" not in prompt:
+            raise EnsembleError(msg("trust_manual_decline", terminal))
+        if "selected" in prompt:
+            selected = re.findall(r"^[ \t]*›[ \t]+\d+\.[ \t]+(\w+)", hc.screen(terminal), re.M)
+            if selected != [prompt["selected"]]:
+                raise EnsembleError(msg("trust_unverified", terminal))
+        hc.keys(terminal, prompt["no" if decline else "yes"])
+        deadline = time.monotonic() + 2
+        while True:
+            after = hc.get(terminal)
+            if not after or after.get("state") == "finished":
+                if not decline:
+                    raise EnsembleError(msg("trust_gone", name))
+                break
+            if not decline and after.get("state") == "live" and not agents.trust_prompt(after):
+                break
+            if time.monotonic() >= deadline:
+                if decline:
+                    raise EnsembleError(msg("trust_exit", name, _dialog_state(after)))
+                raise EnsembleError(msg("trust_unchanged", name, terminal))
+            time.sleep(0.1)
+
+        if not decline:
+            auto = automatic is not None
+            note = msg("trust_auto" if auto else "trust_yes", name, cwd)
+            m.pop("startup_prompt", None)
+            e.save_members(members)
+            _append(e, members, CONDUCTOR if auto else "user", note, kind="trust", notify=[],
+                    member=name, cwd=cwd, automatic=auto)
+            return note
+
+        # 只有确认程序已退出才把任务退回，绝不为拒绝信任而强杀一个仍在运行的进程。
+        del members[name]
+        tasks = e.tasks()
+        reopened = []
+        for task in tasks["tasks"]:
+            if task["owner"] == name and task["state"] in UNFINISHED:
+                task.update(owner=None, state="open")
+                reopened.append(task["id"])
+        e.save_tasks(tasks)
+        e.save_members(members)
+        note = msg("trust_no", name, cwd, msg("separator").join(reopened))
+        _append(e, members, "user", note, kind="error", task=m["task"], notify=[])
+    if after:
+        hc.rm(terminal)
+    if m.get("branch"):
+        worktrees.remove(meta["cwd"], m)
+    return note
+
+
+def land(e: Ensemble, name: str, check: str | None) -> str:
+    meta = e.meta()
+    with worktrees.land_lock(meta["cwd"]):
+        member = e.members().get(name)
+        if not member or member["dismissed"] or not member.get("branch"):
+            raise EnsembleError(msg("no_worktree", name))
+
+        def record(text):
+            with e.lock():
+                _append(e, e.members(), CONDUCTOR, f"[land] {text}", kind="land")
+
+        return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record)
+
+
+def dismiss(e: Ensemble, hc: Hc, name: str, force: bool = False) -> dict:
+    """让一位成员离场：结束并删除它的终端，名册里标为已离场。它没做完的任务退回 open。"""
+    members = e.members()
+    if name == CONDUCTOR:
+        raise EnsembleError(msg("no_dismiss_conductor"))
+    if name not in members:
+        raise EnsembleError(msg("unknown_member", name, _present(members)))
+    m = members[name]
+    if m["dismissed"]:
+        raise EnsembleError(msg("already_left", name))
+    isolated = bool(m.get("branch"))
+    cwd = e.meta()["cwd"]
+    with worktrees.land_lock(cwd) if isolated else nullcontext():
+        if isolated:
+            worktrees.protect(m, force)
+        if m["terminal"]:
+            _end_terminal(hc, m["terminal"])
+        if isolated:
+            worktrees.remove(cwd, m, force)
+    with e.lock():
+        members, tasks = e.members(), e.tasks()
+        members[name]["dismissed"] = True
+        members[name].pop("startup_prompt", None)
+        reopened = []
+        for t in tasks["tasks"]:
+            if t["owner"] == name and t["state"] in UNFINISHED:
+                t.update(owner=None, state="open")
+                reopened.append(t["id"])
+        e.save_members(members)
+        e.save_tasks(tasks)
+        note = msg("member_left", name) + (msg("back_open", msg("separator").join(reopened)) if reopened else "")
+        _append(e, members, CONDUCTOR, note, kind="dismiss")
+    return {"name": name, "terminal": m["terminal"], "reopened": reopened}
+
+
+def _end_terminal(hc: Hc, terminal: str) -> None:
+    """只针对名册里记着的、由 ens add 起的终端。终端已经不在时不算错。"""
+    try:
+        hc.kill(terminal)
+    except HcError as err:
+        if err.kind not in ("not_found", "finished"):
+            raise EnsembleError(msg("kill_error", terminal, err.message))
+    for attempt in range(10):
+        try:
+            hc.rm(terminal)
+            return
+        except HcError as err:
+            if err.kind == "not_found":
+                return
+            if attempt == 9:
+                raise EnsembleError(msg("rm_error", terminal, err.message))
+            time.sleep(0.3)  # 程序刚被结束，hc 可能还没把终端标成 finished
+
+
+def delivery_pid(e: Ensemble) -> int | None:
+    """投递进程的进程号；没在运行时返回 None。"""
+    try:
+        pid = int((e.path / "delivery.pid").read_text())
+        os.kill(pid, 0)
+        return pid
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        return None
+    except PermissionError:
+        return pid
+
+
+def leading_tag_is_done(post: dict, who: str) -> bool:
+    """这条帖子是不是一位成员报告任务完成的 [done]。"""
+    return who != CONDUCTOR and bool(post.get("task")) and leading_tag(post["text"]) == "done"

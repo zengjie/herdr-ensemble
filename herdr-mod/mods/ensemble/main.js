@@ -146,11 +146,14 @@ const STR = {
     endedNote: "这场合奏结束了，上面是完整的记录。",
     unreadTip: (n) => `${n} 还没看这条`,
     scribeTip: "场记是一段自动检查的脚本：大家都停下、又没人收尾时，它会提醒指挥",
-    scoreOptions: ["室内乐", "Lo-fi", "普通导出"], plainTip: "用已有文案立即导出，不上传",
+    scoreOptions: ["室内乐配乐", "Lo-fi 配乐", "弹幕（无配乐）"], plainTip: "用已有文案立即导出弹幕版，不上传。",
     scoreTip: "配乐服务会收到旋律和风格，配图服务会收到风格和当天的意象。可能收费，复用免费。",
     scoring: "正在等待文案、配乐和封面…",
     shareAsk: "已请指挥补写分享文案", shareWaiting: "正在准备分享，最多等指挥两分钟…",
-    sharing: "导出中…", shareTip: "分享：缺文案时先请指挥补写。默认存到下载文件夹，不上传。右键或长按选择普通导出或付费配乐。", shareError: "导出或显示失败",
+    sharing: "导出中…", scoreChecking: "正在查询配乐配置和报价…",
+    shareScoreTip: "点击导出室内乐配乐版，保存到下载文件夹。", sharePlainTip: "点击导出弹幕版，保存到下载文件夹。缺文案时先请指挥补写。不上传。",
+    sharePickerTip: "右键或长按可选择版本。", scoreEstimate: (cost, currency, seconds) => `服务预计收费 ${cost} ${currency}，等待约 ${seconds} 秒。`,
+    scoreExportTimeout: "配乐导出超时，已改为弹幕导出。", shareError: "导出或显示失败",
     tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", pickTitle: "用哪种乐器演奏", instrument: { harp: "竖琴", piano: "钢琴", celesta: "钢片琴", musicbox: "八音盒", vibes: "颤音琴", marimba: "马林巴", guitar: "吉他", flute: "长笛" }, passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
     waitsFor: (ids) => `要等 ${ids.join("、")} 先完成`, passedFold: (n) => `已通过 ${n}`, droppedFold: (n) => `已作废 ${n}`, taskListFold: (n) => `任务列表 ${n}`,
     noTasks: "还没有任务。",
@@ -256,11 +259,14 @@ const STR = {
     endedNote: "This ensemble has ended. The full record is above.",
     unreadTip: (n) => `${n} hasn't read this yet`,
     scribeTip: "The Scribe is a script, not an agent. When everyone has stopped and nobody has wrapped up, it reminds the conductor.",
-    scoreOptions: ["Chamber", "Lo-fi", "Plain"], plainTip: "Save now with existing captions. No upload.",
+    scoreOptions: ["Chamber score", "Lo-fi score", "Danmaku (no score)"], plainTip: "Save the danmaku video now with existing captions. No upload.",
     scoreTip: "The provider receives the melody and style for music, style and daily motif for art. Charges may apply. Free on reuse.",
     scoring: "Waiting for captions, music and artwork…",
     shareAsk: "Asked the conductor to finish share captions", shareWaiting: "Preparing to share. Waiting up to two minutes for the conductor…",
-    sharing: "Saving…", shareTip: "Share · Ask the conductor for missing captions. Save locally to Downloads. Hold or right-click for plain export or paid music.", shareError: "Could not save or reveal files",
+    sharing: "Saving…", scoreChecking: "Checking scoring availability and price…",
+    shareScoreTip: "Click to save a chamber-scored video to Downloads.", sharePlainTip: "Click to save a danmaku video to Downloads. Ask the conductor for missing captions. No upload.",
+    sharePickerTip: "Hold or right-click to choose a version.", scoreEstimate: (cost, currency, seconds) => `Provider estimate: ${cost} ${currency}, about ${seconds} seconds.`,
+    scoreExportTimeout: "The scored export timed out. Saved the danmaku export.", shareError: "Could not save or reveal files",
     tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", pickTitle: "Instrument to play with", instrument: { harp: "Harp", piano: "Piano", celesta: "Celesta", musicbox: "Music box", vibes: "Vibraphone", marimba: "Marimba", guitar: "Guitar", flute: "Flute" }, passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
     waitsFor: (ids) => `Waits for ${ids.join(", ")}`, passedFold: (n) => `Passed · ${n}`, droppedFold: (n) => `Dropped · ${n}`, taskListFold: (n) => `Task list · ${n}`,
     noTasks: "No tasks yet.",
@@ -515,13 +521,19 @@ export default class EnsembleBoard extends View {
     cx.spawn(async (cx) => {
       await this.readEnvLang();
       await this.reload();
+      if (this.dir && props()?.role !== "status" && !checking()) this.refreshScoreProvider(cx);
       this.publishView(cx); // 每次读完数据也写一次概况：看板 tab 不在前台时不会重画，入口上的件数只能靠这里更新
       cx.notify();
       if (checking()) return; // herdr-app check：渲染一次就够，不挂监听
       for (;;) {
         // 监听根目录：新开的合奏、成员和任务清单、看板的变化都在它下面
-        try { await watchFolder(this.root); } catch { await cx.sleep(10000); }
+        let changed = [];
+        try { changed = await watchFolder(this.root); } catch { await cx.sleep(10000); }
         await this.reload();
+        if (this.dir && props()?.role !== "status" &&
+            (this.scoreLookupDir !== this.dir || changed.includes(this.root) || changed.includes(`${this.root}/score-provider`))) {
+          this.refreshScoreProvider(cx);
+        }
         this.publishView(cx);
         cx.notify();
       }
@@ -990,50 +1002,104 @@ export default class EnsembleBoard extends View {
     });
   }
 
+  async runShareCommand(command, args, timeout) {
+    return exec("/usr/bin/env", [`ENSEMBLE_STATE_DIR=${this.root}`, command, ...args], { timeout });
+  }
+
+  refreshScoreProvider(cx) {
+    const dir = this.scoreLookupDir = this.dir;
+    this.scoreProvider = null;
+    const lookup = this.scoreLookup = (async () => {
+      for (const command of [`${dir}/bin/ens`, "ens"]) {
+        try {
+          const r = await this.runShareCommand(command, ["share", "--score-available"], 15000);
+          if (r.code === 0) {
+            const info = JSON.parse(r.stdout);
+            if (typeof info.available === "boolean") return { ...info, command };
+          }
+        } catch { /* try the installed command */ }
+      }
+      return { available: false };
+    })();
+    cx.spawn(async (cx) => {
+      const info = await lookup;
+      if (this.scoreLookup !== lookup) return;
+      this.scoreProvider = info;
+      cx.notify();
+    });
+  }
+
+  scoreTip(w, info = this.scoreProvider) {
+    const quote = typeof info?.cost === "number" && typeof info.currency === "string" && typeof info.seconds === "number";
+    return quote ? `${w.scoreTip} ${w.scoreEstimate(info.cost, info.currency, info.seconds)}` : w.scoreTip;
+  }
+
+  shareTooltip(w) {
+    if (this.sharing) return this.sharing;
+    const action = this.scoreProvider == null && !checking() ? w.scoreChecking : this.scoreProvider?.available
+      ? `${w.shareScoreTip} ${this.scoreTip(w)}` : w.sharePlainTip;
+    return [this.shareError || this.shareNotice, action, w.sharePickerTip].filter(Boolean).join("\n");
+  }
+
   toggleSharePicker(cx) {
     this.pickerOpen = false;
     this.sharePicker = !this.sharePicker;
-    this.scorePrice = "";
     cx.notify();
-    if (!this.sharePicker || checking()) return;
-    cx.spawn(async (cx) => {
-      try {
-        const quote = await exec("sh", ["-c", 'p=${ENSEMBLE_SCORE_PROVIDER-$(cat "$1/score-provider" 2>/dev/null)}; case "$p" in /*) "$p" estimate;; esac', "sh", this.root], { timeout: 15000 });
-        const { cost, currency } = JSON.parse(quote.stdout);
-        this.scorePrice = ` ≈ ${cost} ${currency}`;
-        cx.notify();
-      } catch { /* ens share explains unavailable providers and exports locally */ }
-    });
   }
 
   sharePickerView(t) {
     return h_flex().id("share-picker").gap(4).flex_wrap().items_center()
       .children(["chamber", "lofi", "plain"].map((style, i) =>
         div().id(`share-${style}`).rounded(5).px(6).py(4).text_size(12).text_color(t.foreground)
-          .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(style === "plain" ? W.plainTip : W.scoreTip + this.scorePrice)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(style === "plain" ? W.plainTip : this.scoreTip(W))
           .on_click((e, cx) => this.shareStaff(cx, style)).child(W.scoreOptions[i])));
   }
 
   shareStaff(cx, choice) {
     if (this.sharing || !this.dir) return;
     this.sharePicker = false;
-    const scored = choice && choice !== "plain";
-    this.sharing = scored ? W.scoring + " " + W.scoreTip + this.scorePrice : choice ? W.sharing : W.shareWaiting;
-    const timeout = scored ? 1300000 : 390000;
+    this.pickerOpen = false;
+    const w = STR[this.lang];
+    const dir = this.dir;
+    if (choice !== "plain" && this.scoreLookupDir !== dir) this.refreshScoreProvider(cx);
+    const lookup = this.scoreLookup;
+    this.sharing = choice === "plain" ? w.sharing : w.scoreChecking;
     this.shareNotice = null;
     this.shareError = null;
     cx.notify();
-    const id = this.dir.split("/").pop();
-    const args = ["share", "-e", id, "-o", `~/Downloads/${id}-${Date.now()}.mp4`, "--reveal"];
-    if (choice !== "plain") args.push("--ask");
-    if (scored) args.push("--score", choice, "--yes");
     cx.spawn(async (cx) => {
       try {
+        const info = choice === "plain" ? this.scoreProvider : await lookup;
+        const style = choice ?? (info?.available ? "chamber" : "plain");
+        const scored = style !== "plain";
+        this.sharing = scored ? `${w.scoring} ${this.scoreTip(w, info)}` : choice ? w.sharing : w.shareWaiting;
+        cx.notify();
+        const id = dir.split("/").pop();
+        const plain = ["share", "-e", id, "-o", `~/Downloads/${id}-${Date.now()}.mp4`, "--reveal"];
+        const args = [...plain];
+        if (choice !== "plain") args.push("--ask");
+        if (scored) args.push("--score", style, "--yes");
+        const timeout = scored ? 600000 : 390000;
+        let command = info?.command ?? `${dir}/bin/ens`;
         let r;
-        try { r = await exec(`${this.dir}/bin/ens`, args, { timeout }); } catch { /* try PATH */ }
-        if (!r || r.code === 2) r = await exec("ens", args, { timeout });
-        if (r.code !== 0 || !r.stdout.trim()) throw new Error(r.stderr || W.shareError);
-        this.shareNotice = (r.stderr || "").trim().split("\n").pop();
+        try {
+          r = await this.runShareCommand(command, args, timeout);
+          if (command !== "ens" && [2, 126, 127].includes(r.code)) {
+            command = "ens";
+            r = await this.runShareCommand(command, args, timeout);
+          }
+        } catch (err) {
+          if (!scored || !/timed out|timeout/i.test(String(err))) throw err;
+          r = { code: 124 };
+        }
+        const timedOut = scored && r.code === 124;
+        if (timedOut) {
+          this.sharing = w.sharing;
+          cx.notify();
+          r = await this.runShareCommand(command, plain, 390000);
+        }
+        if (r.code !== 0 || !r.stdout.trim()) throw new Error(r.stderr || w.shareError);
+        this.shareNotice = [timedOut ? w.scoreExportTimeout : "", (r.stderr || "").trim().split("\n").pop()].filter(Boolean).join("\n");
       } catch (err) {
         this.shareError = String(err.message || err).split("\n")[0];
       }
@@ -1886,7 +1952,7 @@ export default class EnsembleBoard extends View {
         .on_mouse_down("right", (e, cx) => { if (this.pickerOpen) { this.pickerOpen = false; cx.notify(); } else this.openPicker(cx); });
     }
     const share = div().id("staff-share").flex().items_center().justify_center().w(18).h(18).rounded(4)
-      .tooltip(this.shareError || this.sharing || this.shareNotice || W.shareTip)
+      .tooltip(this.shareTooltip(W))
       .child(svg(`${ASSETS}action-share.svg`).size(12).text_color(this.shareError ? t.blocked : this.sharing ? t.working : t.dim));
     if (!this.sharing) share.cursor_pointer().hover((s) => s.bg(t.hover))
       .on_mouse_down("left", (e, cx) => {

@@ -184,6 +184,53 @@ def test_score_consent(w, score):
     assert not score()
 
 
+def test_score_availability_only_requests_an_estimate(w, score, monkeypatch):
+    def availability():
+        return json.loads(w.ok("share", "--score-available", term=None))
+
+    setting = w.root / "score-provider"
+    command = setting.read_text()
+    expected = {"available": True, "cost": .05, "currency": "USD", "seconds": 60}
+    assert availability() == expected
+    setting.unlink()
+    assert availability() == {"available": False}
+    monkeypatch.setenv("ENSEMBLE_SCORE_PROVIDER", command)
+    assert availability() == expected
+    monkeypatch.setenv("FAIL", "estimate")
+    assert availability() == {"available": True}
+    assert score() == [["estimate"]] * 3
+    assert list(w.dir.glob("score-*.log")) == []
+
+
+def test_scored_share_ignores_missing_quips_and_reveals_first_take(w, score, monkeypatch):
+    e = store.Ensemble(w.dir)
+    data = e.tasks()
+    task = data["tasks"][0]
+    task["state"] = "accepted"
+    del task["quip"]
+    e.save_tasks(data)
+    w.ok("quip", "cover", "A glowing bell")
+    assert list(quips.missing(e, e.tasks())) == ["E-1"]
+    monkeypatch.setattr(share, "_online", lambda _: True)
+    monkeypatch.setattr(share, "_WAIT", 0)
+    run = subprocess.run
+    reveals = []
+
+    def fake_open(args, **kwargs):
+        if args[0] == "open":
+            reveals.append(args)
+            return
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_open)
+    out = w.ok("share", "-e", e.id, "--score", "--yes", "--ask", "--reveal", "-o", "board.mp4", term=None)
+    takes = [w.workdir / f"board-{i}.mp4" for i in (1, 2)]
+    assert out.splitlines() == [str(path) for path in takes]
+    assert [path.read_text() for path in takes] == ["1", "2"]
+    assert not any(post.get("kind") == "share_request" for post in w.board())
+    assert reveals == [["open", "-R", str(takes[0])]]
+
+
 @pytest.mark.parametrize("failure, reason", [
     ("missing", "score-provider"), ("login", "登录"), ("budget", "预算"), ("music", "music"),
     ("cover", "cover"), ("resume", "resume"), ("timeout", "超时"), ("short", "短"),

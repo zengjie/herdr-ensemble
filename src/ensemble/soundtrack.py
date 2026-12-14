@@ -49,12 +49,12 @@ def provider():
     return command
 
 
-def call(command, state, folder, *args, files=()):
+def call(command, state, folder, *args, files=(), timeout=None):
     step = args[0]
     success = False
     try:
         result = subprocess.run([command, *args], cwd=folder, capture_output=True, text=True,
-                                errors="replace", timeout=300 if step == "resume" else 60)
+                                errors="replace", timeout=timeout or (300 if step == "resume" else 60))
     except subprocess.TimeoutExpired as exc:
         stdout = (exc.stdout or b"").decode(errors="replace")
         stderr = (exc.stderr or b"").decode(errors="replace")

@@ -386,6 +386,9 @@ def cmd_quip(args) -> int:
 
 def cmd_share(args) -> int:
     from . import share
+    if args.score_available:
+        print(share.score_availability())
+        return 0
     scored = args.score or (args.score_prompt or "").strip()
     if not scored and (args.take or args.score_refresh or args.score_prompt is not None):
         raise EnsembleError(msg("score_required"))
@@ -864,6 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("text", nargs="?")
 
     s = command("share", cmd_share, msg("share_help"))
+    s.add_argument("--score-available", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("-o", "--output", help=msg("share_output"))
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
     style = s.add_mutually_exclusive_group()

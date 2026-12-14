@@ -115,6 +115,22 @@ def movie(folder, staff, title, subtitle, instrument, lines, covered=False):
 _WAIT = 120
 
 
+def score_availability():
+    try:
+        provider = soundtrack.provider()
+    except (soundtrack.Unavailable, OSError):
+        return json.dumps({"available": False})
+    result = {"available": True}
+    # A hover estimate must neither submit work nor write provider logs to the board.
+    with TemporaryDirectory() as tmp:
+        try:
+            quote = soundtrack.call(provider, tmp, tmp, "estimate", timeout=10)
+            result.update(cost=quote["cost"], currency=quote["currency"], seconds=quote["seconds"])
+        except soundtrack.Unavailable:
+            pass
+    return json.dumps(result)
+
+
 def _online(e):
     member = e.members().get(CONDUCTOR, {})
     if e.meta().get("ended") or member.get("dismissed") or not member.get("terminal"):
@@ -207,14 +223,13 @@ def _render(e, path, instrument, no_title, no_danmaku, scoring=None):
     count = msg("share_one_note") if len(staff) == 1 else msg("share_notes", len(staff))
     subtitle = f'{e.id}   /   {msg("share_" + instrument)}   /   {count}'
     midi = play.midi(play.score(staff), instrument)
-    error = None
+    error = warning = None
     if path.suffix.lower() == ".mp4":
         error = msg("share_requires")
         if sys.platform == "darwin" and shutil.which("swift"):
             with TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 (folder / "score.mid").write_bytes(midi)
-                warning = None
                 if scoring:
                     try:
                         motif = quips.motif(e, data)
@@ -240,7 +255,7 @@ def _render(e, path, instrument, no_title, no_danmaku, scoring=None):
                     return [(path, video)], warning, (len(lines), built_in)
         path = path.with_suffix(".svg")
     svg, _, _ = render(staff, title, subtitle)
-    warning = msg("share_fallback", error) if error else None
+    warning = "\n".join(filter(None, (msg("share_fallback", error) if error else None, warning)))
     return [(path, svg.encode()), (path.with_suffix(".mid"), midi)], warning, None
 
 
@@ -292,7 +307,7 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
         raise EnsembleError(msg("play_empty"))
     missing = set(quips.missing(e, data))
     need_cover = scoring and ask and not quips.motif(e, data)
-    counts = (0 if (scoring and not ask) or no_danmaku or path.suffix.lower() == ".svg" else len(missing - {"title"}),
+    counts = (0 if scoring or no_danmaku or path.suffix.lower() == ".svg" else len(missing - {"title"}),
               int(not no_title and "title" in missing))
     notice = None
     try:
@@ -316,7 +331,8 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
         if warning:
             print(warning, file=sys.stderr)
         if reveal:
-            subprocess.run(["open", "-R", *(str(dest) for dest, _ in files)], check=True)
+            revealed = files[:1] if scoring and files[0][0].suffix.lower() == ".mp4" else files
+            subprocess.run(["open", "-R", *(str(dest) for dest, _ in revealed)], check=True)
         return 0
     except (OSError, subprocess.CalledProcessError) as exc:
         raise EnsembleError(msg("share_failed", exc)) from exc

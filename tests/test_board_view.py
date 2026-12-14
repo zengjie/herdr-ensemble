@@ -1,8 +1,21 @@
 """ens board：一帧的文字、--once、只读、刷新判断。"""
 import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
 
 from ensemble import board
 from ensemble.store import Ensemble
+
+
+def test_mod_share_control():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed for the Herdr board unit test")
+    test = Path(__file__).with_name("mod_share.cjs")
+    subprocess.run([node, str(test)], check=True, timeout=10)
 
 
 def frame(w, **kw):

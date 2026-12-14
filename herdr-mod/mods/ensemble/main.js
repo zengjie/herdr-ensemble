@@ -44,7 +44,10 @@ const GLYPHS = {
   repeatEnd: { file: "mark-repeat-end.svg", L: 463, hx: 231.5, hy: 231.5, HH: 445 },
 };
 // 每种乐器在谱上的固定位置：0 是第一线（最下面），每加 1 升半格，8 是第五线。都落在「间」上，相邻两种隔三度；没人接的在中间那条线（4）
-const PITCH = { "voice-flute.svg": 9, "voice-violin.svg": 7, "voice-trumpet.svg": 5, "voice-conductor.svg": 4, "voice-keys.svg": 3, "voice-harp.svg": 1, "voice-drum.svg": -1 };
+// 谱上每个音符的位置由任务编号决定：0 是第一线，每加 1 上移半格。只用 C 大调五声音阶里的音，四个一组，三十二个音后从头再来。
+// ens play 照同一段旋律发声（src/ensemble/play.py 的 MELODY），两处必须一字不差，测试会比对。
+const MELODY = [0, 2, 3, 5, 3, 2, 3, 5, 6, 5, 3, 2, 3, 5, 6, 7, 9, 7, 6, 5, 6, 7, 5, 3, 2, 3, 5, 3, 2, 0, -1, 0];
+const pitchOf = (k) => MELODY[(((parseInt(String(k.id).split("-").pop(), 10) || 1) - 1) % MELODY.length + MELODY.length) % MELODY.length];
 const SIDE = 320; // 左栏宽度
 const FEED_PAGE = 60; // 看板一次画多少条（再多每次重画都慢），更早的点「显示更早的帖子」再加载
 const STALE_MS = 30 * 60 * 1000; // 指挥手上的事挂了这么久、而指挥又不在工作，就重新提醒
@@ -133,7 +136,7 @@ const STR = {
     endedNote: "这场合奏结束了，上面是完整的记录。",
     unreadTip: (n) => `${n} 还没看这条`,
     scribeTip: "场记是一段自动检查的脚本：大家都停下、又没人收尾时，它会提醒指挥",
-    tasks: "任务", passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
+    tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
     waitsFor: (ids) => `要等 ${ids.join("、")} 先完成`, passedFold: (n) => `已通过 ${n}`, droppedFold: (n) => `已作废 ${n}`, taskListFold: (n) => `任务列表 ${n}`,
     noTasks: "还没有任务。",
     state: { open: "还没人接", claimed: "正在做", reported: "做完了，等指挥检查", accepted: "已通过", returned: "退回修改", dropped: "已作废" },
@@ -231,7 +234,7 @@ const STR = {
     endedNote: "This ensemble has ended. The full record is above.",
     unreadTip: (n) => `${n} hasn't read this yet`,
     scribeTip: "The Scribe is a script, not an agent. When everyone has stopped and nobody has wrapped up, it reminds the conductor.",
-    tasks: "Tasks", passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
+    tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
     waitsFor: (ids) => `Waits for ${ids.join(", ")}`, passedFold: (n) => `Passed · ${n}`, droppedFold: (n) => `Dropped · ${n}`, taskListFold: (n) => `Task list · ${n}`,
     noTasks: "No tasks yet.",
     state: { open: "Not started", claimed: "In progress", reported: "Done, waiting for the conductor's check", accepted: "Passed", returned: "Sent back", dropped: "Dropped" },
@@ -928,6 +931,23 @@ export default class EnsembleBoard extends View {
     });
   }
 
+  playStaff(cx) {
+    if (this.playing || !this.dir) return;
+    this.playing = true;
+    cx.notify();
+    const args = ["play", "-e", this.dir.split("/").pop()];
+    cx.spawn(async (cx) => {
+      try {
+        // 先用这场合奏自己的 ens；它太旧、没有 play 命令时，再试 PATH 上的 ens
+        let r = null;
+        try { r = await exec(`${this.dir}/bin/ens`, args, { timeout: 300000 }); } catch { /* 下面再试 */ }
+        if (!r || r.code !== 0) await exec("ens", args, { timeout: 300000 });
+      } catch { /* 奏不出来就算了 */ }
+      this.playing = false;
+      cx.notify();
+    });
+  }
+
   // 命令成功了，但看板上一直没出现这条回答：到时间就当失败
   armPendingCheck(cx, q, text, ms) {
     cx.timer.after(ms, (cx) => {
@@ -1531,7 +1551,7 @@ export default class EnsembleBoard extends View {
   // 一道黄色竖线标出「现在」；右边是正在奏的：正在做、做完了等检查、退回修改的任务，正常大小、亮色，
   // 顺序和下面的成员卡一样，每个音符正下方是它那位成员的乐器图标，所以从音符往下看就对上了成员卡；
   // 最右是还没人接的，空心全音符，在中间那条线上。
-  // 音高：每种乐器一个固定的位置（PITCH），都落在「间」上，相邻两种隔三度，所以旋律有起伏。颜色只表示状态。
+  // 音高：由任务编号决定（MELODY），和 ens play 奏出来的是同一段旋律；和成员无关。颜色只表示状态。
   // 放不下时：先把已奏过的排密（最密 3 像素一个）；还放不下，没人接的超过 3 个就收进一对反复记号，上面写「×N」；
   // 再放不下，最早的几组已通过收进反复记号（里面画第一组的四个音，上面写「×组数」）。点反复记号在谱下面展开清单。
   // 鼠标停在音符上，对应的成员卡高亮；停在成员卡上，其余正在奏的音符变淡。收起的任务不建元素。
@@ -1557,7 +1577,7 @@ export default class EnsembleBoard extends View {
     const columns = [...cols.values()].sort((a, b) => (order.get(a.owner) ?? 99) - (order.get(b.owner) ?? 99));
     for (const c of columns) c.state = c.tasks.map((k) => k.state).sort((a, b) => RANK[a] - RANK[b])[0];
     const waiting = live.filter((k) => k.state === "open");
-    const pitch = (k) => PITCH[(k.owner && this.voiceOf(k.owner)) || ""] ?? 4;
+    const pitch = pitchOf;
 
     const CLEF_H = 34; // 谱号高度，上下各伸出谱外一点
     const clefW = CLEF_H * 186 / 483;
@@ -1653,7 +1673,7 @@ export default class EnsembleBoard extends View {
         const one = c.tasks.length === 1 ? c.tasks[0] : null;
         const base = this.noteColor(t, c.state);
         const color = focus && c.owner !== focus ? base + "59" : base;
-        const cy = c.owner ? lineY(PITCH[this.voiceOf(c.owner) ?? ""] ?? 4) : lineY(4);
+        const cy = lineY(pitch(c.tasks[0]));
         const voice = c.owner ? this.voiceOf(c.owner) ?? "voice-none.svg" : "event-leave.svg";
         const tip = one ? this.taskTip(one) : W.colTip(c.tasks.map((k) => this.taskSentence(k)), c.owner);
         const el = div().id(`now-${c.key}`).absolute().left(x).top(0).w(NOW).h(H).cursor_pointer().transition("left", 200).tooltip(tip)
@@ -1675,12 +1695,12 @@ export default class EnsembleBoard extends View {
 
     if (openFold) {
       block("open", BLOCK_OPEN, W.staffOpenTip(waiting.length), waiting.length, waiting, t.dim,
-        (el) => el.child(this.glyph("whole", BLOCK_OPEN / 2, lineY(4), 4.4, t.dim)));
+        (el) => el.child(this.glyph("whole", BLOCK_OPEN / 2, lineY(pitch(waiting[0])), 4.4, t.dim)));
     } else {
       for (const k of waiting) {
         score.child(div().id(`note-${k.id}`).absolute().left(x).top(0).w(OPEN).h(Y0 + 4 * S + 6).cursor_pointer().transition("left", 200)
           .tooltip(this.taskTip(k)).on_click((e, cx) => { this.setFilter("task", k.id); cx.notify(); })
-          .child(this.glyph("whole", OPEN / 2, lineY(4), 4.4, t.dim)));
+          .child(this.glyph("whole", OPEN / 2, lineY(pitch(k)), 4.4, t.dim)));
         x += OPEN;
       }
     }
@@ -1701,7 +1721,13 @@ export default class EnsembleBoard extends View {
     const counts = {};
     for (const k of live) counts[k.state] = (counts[k.state] ?? 0) + 1;
     const total = live.length;
-    const rows = [this.sectionTitle(t, W.tasks, div().text_size(11).text_color(t.dim).child(W.passedOf(counts.accepted ?? 0, total)))];
+    // 演奏按钮（三角形图标）：点了运行 ens play，演奏完之前不能再点，图标变成工作中的颜色。播放失败（别的系统、旧版 ens）时按钮只是恢复原样
+    const play = !total ? div() : div().id("staff-play").flex().items_center().justify_center().w(18).h(18).rounded(4)
+      .child(svg(`${ASSETS}action-play.svg`).size(12).text_color(this.playing ? t.working : t.dim));
+    if (total) play.tooltip(this.playing ? W.playing : W.playTip);
+    if (total && !this.playing) play.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((e, cx) => this.playStaff(cx));
+    const rows = [this.sectionTitle(t, W.tasks, h_flex().gap(6).items_center().child(play)
+      .child(div().text_size(11).text_color(t.dim).child(W.passedOf(counts.accepted ?? 0, total))))];
     if (!total) return v_flex().gap(6).children([...rows, div().text_size(12).text_color(t.dim).px(2).child(W.noTasks)]);
     rows.push(this.staffView(t, width));
     // 图例：只列谱上出现了的音符，小音符加两三个字；完整的说法和件数在悬停提示里

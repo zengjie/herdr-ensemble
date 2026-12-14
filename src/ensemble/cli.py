@@ -11,6 +11,9 @@ from .hc import Hc, HcError
 from .store import CONDUCTOR, EnsembleError
 
 
+PLAY_INSTRUMENTS = ("harp", "piano", "celesta", "musicbox", "vibes", "marimba", "guitar", "flute")
+
+
 def _terminal() -> str | None:
     return os.environ.get("HC_TERMINAL_ID") or None
 
@@ -68,7 +71,8 @@ def cmd_guide(args) -> int:
     else:
         from importlib.resources import files
         sys.stdout.write((files("ensemble") / "prompts" / "conductor.md").read_text(encoding="utf-8"))
-        _preflight(_terminal(), stop=False)  # 放在最后：指挥读完说明，最后看到的就是这台机器上要先解决的事
+        with using_language("en"):  # 说明是给 agent 看的，只有英文；接在后面的问题清单也用英文
+            _preflight(_terminal(), stop=False)  # 放在最后：指挥读完说明，最后看到的就是这台机器上要先解决的事
     return 0
 
 
@@ -217,6 +221,11 @@ def cmd_roles(args) -> int:
             rows.append((agent, role, *cells))
     _table(rows)
     return 0
+
+
+def cmd_play(args) -> int:
+    from . import play
+    return play.run(_ensemble(args), instrument=args.instrument, as_midi=args.midi)
 
 
 def cmd_recap(args) -> int:
@@ -586,6 +595,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_roles)
 
     command("recap", cmd_recap, msg("recap_help"))
+
+    s = command("play", cmd_play, msg("play_help"))
+    # 音色名在这里写一遍，建参数表时不必导入 play.py；测试保证它和 play.INSTRUMENTS 一致
+    s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
+    s.add_argument("--midi", action="store_true", help=msg("play_midi"))
 
     s = command("post", cmd_post, msg("post_help"))
     s.add_argument("text", nargs="?", help=msg("text_help"))

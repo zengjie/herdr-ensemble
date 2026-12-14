@@ -1008,6 +1008,28 @@ MESSAGES.update({
         "zh": '用别的命令行启动的 agent 没有这条命令：对它说「运行 ens guide 并照做，任务是：……」。',
         "en": 'An agent started from another command has no such command. Tell it: "Run ens guide and follow it. The task is: ...".',
     },
+    "play_help": {
+        "zh": '把看板上那行五线谱演奏出来：每个任务一个音，高低和谱上画的一样（macOS，不写任何文件）',
+        "en": 'Play the staff shown on the board: one note per task, at the pitch drawn there (macOS, writes no file)',
+    },
+    "play_instrument": {
+        "zh": '用哪种乐器的音色。不写时用状态目录下 instrument 文件里的名字，没有这个文件就用 harp',
+        "en": 'Which instrument to play it on. Without it: the name in the instrument file of the state folder, or harp when there is no such file',
+    },
+    "play_midi": {
+        "zh": '不发声，把标准 MIDI 写到标准输出，例如 ens play --midi > score.mid',
+        "en": 'Make no sound; write a standard MIDI file to standard output, for example ens play --midi > score.mid',
+    },
+    "play_empty": {"zh": '谱上还没有音符：这场合奏还没有任务。', "en": 'The staff has no notes yet: this ensemble has no tasks.'},
+    "play_midi_tty": {
+        "zh": '--midi 输出的是二进制内容，请接到文件或别的程序上，例如 ens play --midi > score.mid',
+        "en": '--midi writes binary data. Send it to a file or another program, for example ens play --midi > score.mid',
+    },
+    "play_no_player": {
+        "zh": 'ens play 目前只能在 macOS 上发声（用系统自带的 osascript 和乐器音色库）。别的系统请用 ens play --midi 导出 MIDI，交给你自己的播放器。',
+        "en": 'ens play can only make sound on macOS for now (it uses the built-in osascript and instrument bank). On other systems, export MIDI with ens play --midi and hand it to your own player.',
+    },
+    "play_failed": {"zh": '播放失败：{0}', "en": 'Playback failed: {0}'},
     "preflight_no_hc": {
         "zh": '找不到 hc 命令（{0}）。Ensemble 靠 Herdr 的 hc 启动成员、给成员送信；请先安装并打开 Herdr，或者把 hc 所在目录加进 PATH。',
         "en": 'Cannot find hc ({0}). Ensemble uses Herdr’s hc to start members and deliver posts. Install and open Herdr, or add the folder that holds hc to PATH.',

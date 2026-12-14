@@ -81,7 +81,10 @@ def test_check_runs_with_installed_path_and_reports_failure(w, target):
 
 
 def test_guide_and_version_outside_ensemble(w):
-    assert w.ok("guide", term=None) == (ROOT / "src/ensemble/prompts/conductor.md").read_text()
+    out = w.ok("guide", term=None)
+    guide = (ROOT / "src/ensemble/prompts/conductor.md").read_text()
+    assert out.startswith(guide)
+    assert "HC_TERMINAL_ID" in out[len(guide):]  # 不在 hc 终端里：说明照常打印，后面接着说为什么开不了场
     assert w.ok("guide", "member", term=None).strip() == (
         AGENT_MESSAGES["guide_member_note"] + "\n" + AGENT_MESSAGES["member_rules"]).strip()
     assert version("herdr-ensemble") in w.ok("--version", term=None)

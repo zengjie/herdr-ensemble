@@ -1,7 +1,7 @@
 """ens setup：装好看板 mod，并把 ensemble 这条命令装进本机有的 agent。
 
-Claude Code 和 Codex 都把「用户自己写的命令」做成 skill：一个目录，里面一份 SKILL.md。
-Claude Code 里输入 /ensemble 调用；Codex 里输入 $ensemble 调用。
+Claude Code、Codex 和 agy 都把「用户自己写的命令」做成 skill：一个目录，里面一份 SKILL.md。
+Claude Code 和 agy 里输入 /ensemble 调用；Codex 里输入 $ensemble 调用。
 """
 from __future__ import annotations
 
@@ -64,19 +64,24 @@ def _claude_skill() -> str:
     return f"{head}{MARKER}\n\n{BODY.format(task='$ARGUMENTS', install=INSTALL)}"
 
 
-def _codex_skill() -> str:
-    # Codex 的 skill 没有参数占位符：用户在 $ensemble 后面写的话就是任务。
+def _shared_skill() -> str:
+    # agy 和 Codex 都读 ~/.agents/skills，只装一份。
     head = f"---\nname: {NAME}\ndescription: {DESCRIPTION}\n---\n"
-    task = "whatever the user wrote after `$ensemble` in the same message."
+    task = "whatever the user wrote after `$ensemble` (Codex) or `/ensemble` (Antigravity CLI) in the same message."
     return f"{head}{MARKER}\n\n{BODY.format(task=task, install=INSTALL)}"
 
 
 def targets() -> list[Target]:
+    def shared_path() -> Path:
+        return _home() / ".agents" / "skills" / NAME / "SKILL.md"
+
     return [
         Target("Claude Code", lambda: _claude_dir().is_dir() or shutil.which("claude") is not None,
                lambda: _claude_dir() / "skills" / NAME / "SKILL.md", _claude_skill, f"/{NAME} <task>"),
         Target("Codex", lambda: _codex_dir().is_dir() or shutil.which("codex") is not None,
-               lambda: _home() / ".agents" / "skills" / NAME / "SKILL.md", _codex_skill, f"${NAME} <task>"),
+               shared_path, _shared_skill, f"${NAME} <task>"),
+        Target("Antigravity CLI", lambda: (_home() / ".gemini/antigravity-cli").is_dir() or shutil.which("agy") is not None,
+               shared_path, _shared_skill, f"/{NAME} <task>"),
     ]
 
 
@@ -111,8 +116,10 @@ def _install(force: bool) -> int:
 
 def _remove() -> int:
     removed = False
+    owners: dict[Path, list[str]] = {}
     for t in targets():
-        path = t.path()
+        owners.setdefault(t.path(), []).append(t.agent)
+    for path, agents in owners.items():
         old = _read(path)
         if old is None:
             continue
@@ -124,18 +131,16 @@ def _remove() -> int:
             path.parent.rmdir()  # 目录是 ens setup 建的；里面还有别的文件就留着
         except OSError:
             pass
-        print(msg("setup_removed", t.agent, path))
+        print(msg("setup_removed", " / ".join(agents), path))
         removed = True
     if not removed:
         print(msg("setup_nothing"))
     return 0
 
 
-GUARD = {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": "ens guard"}]}
-
-
-def _guard_settings(remove):
-    path = (_claude_dir() / "settings.json").resolve()
+def _guard_settings(remove, path, agent, matcher):
+    path = path.resolve()
+    entry = {"matcher": matcher, "hooks": [{"type": "command", "command": "ens guard"}]}
     try:
         original = _read(path)
         data = json.loads(original) if original is not None else {}
@@ -144,17 +149,23 @@ def _guard_settings(remove):
         if not isinstance(entries, list):
             raise ValueError("hooks.PreToolUse")
         if remove:
-            if GUARD not in entries:
+            if entry not in entries:
                 return
-            entries.remove(GUARD)
+            entries.remove(entry)
             if not entries:
                 del hooks["PreToolUse"]
             if not hooks:
                 del data["hooks"]
-        elif GUARD in entries:
+            if not data and agent == "Codex":
+                if _read(path) != original:
+                    raise ValueError(path)
+                path.unlink()
+                print(msg("setup_removed", agent, path))
+                return
+        elif entry in entries:
             return
         else:
-            entries.append(GUARD)
+            entries.append(entry)
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
             try:
@@ -166,14 +177,16 @@ def _guard_settings(remove):
                 os.replace(f.name, path)
             finally:
                 Path(f.name).unlink(missing_ok=True)
-        print(msg("setup_wrote", "Claude Code", path))
+        print(msg("setup_wrote", agent, path))
     except (ValueError, AttributeError, OSError) as err:
         raise EnsembleError(msg("guard_settings", path, err)) from err
 
 
-def run(*, remove: bool, force: bool, claude_guard: bool = False) -> int:
+def run(*, remove: bool, force: bool, claude_guard: bool = False, codex_guard: bool = False) -> int:
     if remove or claude_guard:
-        _guard_settings(remove)
+        _guard_settings(remove, _claude_dir() / "settings.json", "Claude Code", "^(Edit|Write)$")
+    if remove or codex_guard:
+        _guard_settings(remove, _codex_dir() / "hooks.json", "Codex", "^apply_patch$")
     if remove:
         return _remove()
     from . import modinstall

@@ -189,21 +189,51 @@ def test_blocked_state_folder_is_reported_without_a_traceback(monkeypatch, capsy
     assert "/state/lock" in err and "sandbox" in err and "Traceback" not in err
 
 
-def test_optional_guard(w, home):
+@pytest.mark.parametrize("flag, filename, matcher", [
+    ("--claude-guard", ".claude/settings.json", "^(Edit|Write)$"),
+    ("--codex-guard", ".codex/hooks.json", "^apply_patch$"),
+])
+def test_optional_guard(w, home, flag, filename, matcher):
     import json
-    settings = home / ".claude/settings.json"
+    settings = home / filename
     settings.parent.mkdir()
     original = {"hooks": {"PreToolUse": [{"matcher": "Write", "hooks": []}]}, "other": True}
     settings.write_text(json.dumps(original))
     w.ok("setup")
     assert json.loads(settings.read_text()) == original
     for _ in range(2):
-        w.ok("setup", "--claude-guard")
+        w.ok("setup", flag)
         entries = json.loads(settings.read_text())["hooks"]["PreToolUse"]
+        assert entries[-1]["matcher"] == matcher
         assert len(entries) == 2 and entries[-1]["hooks"][0]["command"] == "ens guard"
     w.ok("setup", "--remove")
     assert json.loads(settings.read_text()) == original
     for bad in ("{", '{"hooks": []}'):
         settings.write_text(bad)
-        assert w.ens("setup", "--claude-guard")[0] == 1
+        assert w.ens("setup", flag)[0] == 1
         assert settings.read_text() == bad
+
+
+def test_codex_guard_custom_home(w, home, monkeypatch):
+    directory = home / "custom"
+    monkeypatch.setenv("CODEX_HOME", str(directory))
+    settings = directory / "hooks.json"
+    w.ok("setup", "--codex-guard")
+    assert settings.exists() and not (home / ".claude/settings.json").exists()
+    w.ok("setup", "--remove")
+    assert not settings.exists()
+
+
+def test_agy_and_codex_share_one_skill(w, home):
+    (home / ".gemini/antigravity-cli").mkdir(parents=True)
+    out = w.ok("setup", term=None)
+    assert "Antigravity CLI" in out and "/ensemble <task>" in out
+    skill = codex_file(home)
+    text = skill.read_text()
+    assert "`/ensemble`" in text and "`$ensemble`" in text
+    (home / ".codex").mkdir()
+    out = w.ok("setup", term=None)
+    assert "$ensemble <task>" in out and "/ensemble <task>" in out
+    assert skill.read_text() == text
+    w.ok("setup", "--remove", term=None)
+    assert not skill.exists()

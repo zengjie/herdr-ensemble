@@ -61,7 +61,8 @@ def cmd_mod(args) -> int:
 def cmd_setup(args) -> int:
     from . import setup
 
-    return setup.run(remove=args.remove, force=args.force, claude_guard=args.claude_guard)
+    return setup.run(remove=args.remove, force=args.force, claude_guard=args.claude_guard,
+                     codex_guard=args.codex_guard)
 
 
 def cmd_guard(args) -> int:
@@ -551,7 +552,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", help=msg("setup_help"), description=msg("setup_help"))
     s.add_argument("--remove", action="store_true", help=msg("setup_remove_help"))
     s.add_argument("--force", action="store_true", help=msg("setup_force_help"))
-    s.add_argument("--claude-guard", action="store_true", help=msg("guard_setup"))
+    s.add_argument("--claude-guard", action="store_true", help=msg("guard_setup", "Claude Code"))
+    s.add_argument("--codex-guard", action="store_true", help=msg("guard_setup", "Codex"))
     s.set_defaults(func=cmd_setup)
 
     sub.add_parser("guard", help=msg("guard_help")).set_defaults(func=cmd_guard)

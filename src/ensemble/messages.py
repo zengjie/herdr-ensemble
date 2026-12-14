@@ -981,8 +981,8 @@ Task brief
 
 # ens setup 的文字。原来在 setup.py 里注册，挪到这里，命令行建参数表时就不必导入 setup.py（连带 dataclasses）
 MESSAGES.update({
-    "guard_setup": {"zh": "安装 Claude Code 编辑前检查", "en": "Install the Claude Code pre-edit check"},
-    "guard_help": {"zh": "供 Claude Code 在编辑前调用", "en": "Check a Claude Code edit before it runs"},
+    "guard_setup": {"zh": "安装 {0} 编辑前检查", "en": "Install the {0} pre-edit check"},
+    "guard_help": {"zh": "供 Claude Code 和 Codex 在编辑前调用", "en": "Check a Claude Code or Codex edit before it runs"},
     "allow_help": {"zh": "用户从合奏外允许指挥改一个文件一次", "en": "From outside the ensemble, allow one conductor edit to one file"},
     "guard_notice": {
         "zh": "@conductor 指挥的工作目录里有改动，可能是用户改的。请指挥先核对来源，把后续修改交给成员。若是你改的，请告诉指挥保留。文件有 {0}",
@@ -994,8 +994,8 @@ MESSAGES.update({
     "guard_deny": {"zh": "指挥不能直接改文件，请派成员去做。", "en": "The conductor cannot edit files directly. Assign a member."},
     "guard_settings": {"zh": "没有改动 {0}，请检查配置。{1}", "en": "Left {0} unchanged. Check its settings. {1}"},
     "setup_help": {
-        "zh": '装好看板 mod，并把 ensemble 命令装进本机的 Claude Code 和 Codex',
-        "en": 'Install the board and the ensemble command into Claude Code and Codex on this machine',
+        "zh": '装好看板 mod，并把 ensemble 命令装进本机的 Claude Code、Codex 和 Antigravity CLI',
+        "en": 'Install the board and the ensemble command into Claude Code, Codex and Antigravity CLI on this machine',
     },
     "setup_remove_help": {
         "zh": '删掉 ens setup 装的命令文件和可选的编辑检查（看板 mod 不动）',

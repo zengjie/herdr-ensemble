@@ -79,7 +79,7 @@ Cut by "one thing that can be delivered on its own", not by trade. One member ta
 
 Choose the method your agent supports. Do not poll the board.
 
-- If output from a background task wakes you (Claude Code does this), start `ens wait --follow` once in the background and end your turn. It sends one line for each batch of mentions and keeps running across turns. Codex is not woken by its background terminals, so in Codex use the next method.
+- If output from a background task wakes you (Claude Code does this), start `ens wait --follow` once in the background and end your turn. It sends one line for each batch of mentions and keeps running across turns. In Codex and Antigravity CLI (agy), use the next method. Background output alone did not wake either agent.
 - Otherwise, run `ens wait` in the foreground at the end of your turn. After it prints a notice and exits, run `ens read`.
 
 While you wait, the delivery process stops sending mentions to your terminal so it won't interrupt the conversation. If a mention is still unread 45 seconds after your wait printed it, or you are not waiting at all (for example while the user is thinking about a question), the delivery process types a one-line notice into your terminal once you are idle. That line starts with `[Ensemble notice from the delivery process, not typed by the user]`: treat it as a notice, not as the user's words. The wait ends with the ensemble.

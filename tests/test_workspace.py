@@ -311,3 +311,22 @@ def test_guard_external_permission_and_end(w, repo):
     e.save_meta({**e.meta(), "ended": True})
     w.ok("guard", stdin=json.dumps({"tool_name": "Write", "tool_input": {"file_path": "shared"}}))
     assert w.ens("allow-edit", "-e", e.id, "shared", term=None)[0] == 1
+
+
+def test_codex_conductor_patch(w, repo):
+    w.start()
+    w.ok("task", "demo")
+
+    def patch(body):
+        data = dict(cwd=str(repo), tool_name="apply_patch",
+                    tool_input={"command": f"*** Begin Patch\n{body}\n*** End Patch"})
+        return w.ens("guard", stdin=json.dumps(data))[0]
+
+    assert patch("*** Add File: demo\n+test") == 2
+    assert patch("*** Delete File: ../outside") == 0
+    w.ok("allow-edit", "-e", w.dir.name, "my file", term=None)
+    assert patch("*** Delete File: my file\n*** Add File: demo\n+test") == 2
+    assert patch("*** Update File: my file\n*** Move to: other\n@@\n-x\n+y") == 2
+    assert patch("*** Update File: ../outside\n*** Move to: my file\n@@\n-x\n+y") == 2
+    assert patch("*** Update File: my file\n@@\n-x\n+y") == 0
+    assert patch("*** Delete File: my file") == 2

@@ -26,6 +26,21 @@ def log(msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
+def _agy_answered(member: dict, info: dict) -> bool:
+    session = context.session_file(member, info, deep=True)
+    if not session:
+        return False
+    transcript = session.parents[1] / "brain" / session.stem / ".system_generated/logs/transcript_full.jsonl"
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 65536))
+            step = json.loads(f.read().splitlines()[-1])
+    except (OSError, ValueError, IndexError):
+        return False
+    return (isinstance(step, dict) and step.get("type") == "PLANNER_RESPONSE"
+            and step.get("status") == "DONE" and bool(step.get("content")) and not step.get("tool_calls"))
+
+
 class Delivery:
     def __init__(self, ens: Ensemble, hc: Hc, recheck: float = 3.0):
         self.ens, self.hc = ens, hc
@@ -230,22 +245,36 @@ class Delivery:
             return urgent and m["agent"] in ops.URGENT_AGENTS
         if state not in AVAILABLE:
             return False
-        return not m.get("launched") or (info.get("turn") or 0) >= 1
+        if not m.get("launched") or (info.get("turn") or 0) >= 1:
+            return True
+        # agy 的信任框答得晚时，首轮答完仍可能是 idle、turn 0。启动时也会报 idle。
+        return m.get("agent") == "agy" and _agy_answered(m, info)
 
 
-def _watch_events(hc: Hc, args: list[str], wake: queue.Queue, stop: threading.Event, procs: list) -> None:
+def _watch_events(hc: Hc, args: list[str], wake: queue.Queue, stop: threading.Event,
+                  procs: set, lock: threading.Lock) -> None:
     """订阅 hc events，终端的状态或回合有变化时叫醒主循环。订阅断了就重连。"""
     while not stop.is_set():
         try:
-            proc = hc.events(args)
+            with lock:
+                if stop.is_set():
+                    return
+                proc = hc.events(args)
+                procs.add(proc)
         except OSError:
             stop.wait(5)
             continue
-        procs.append(proc)
-        for line in proc.stdout:
-            if '"status"' in line or '"turn"' in line:  # 标题变化之类的事件很多，不关心
-                wake.put(1)
-        proc.wait()
+        try:
+            with proc.stdout:
+                for line in proc.stdout:
+                    if '"status"' in line or '"turn"' in line:  # 标题变化之类的事件很多，不关心
+                        wake.put(1)
+        finally:
+            with lock:
+                proc.stdin.close()
+            proc.wait()
+            with lock:
+                procs.remove(proc)
         stop.wait(2)
 
 
@@ -314,24 +343,27 @@ def run(ens: Ensemble) -> int:
             return 0
     except (FileNotFoundError, ValueError, ProcessLookupError):
         pass
-    pid_file.write_text(str(os.getpid()))
-
     def on_term(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, on_term)
 
-    conductor = ens.members()[CONDUCTOR]["terminal"]
     wake: queue.Queue = queue.Queue()
     stop = threading.Event()
-    procs: list = []
-    # 成员的终端都带 ensemble=<id> 标签；指挥的终端不是 ens 起的，没有这个标签，单独订阅
-    for args in (["--label", f"ensemble={ens.id}"], ["--terminal", conductor]):
-        threading.Thread(target=_watch_events, args=(hc, args, wake, stop, procs), daemon=True).start()
-
-    d = Delivery(ens, hc)
-    log(msg("delivery_started", ens.id, conductor))
-    next_conductor_check = time.monotonic() + conductor_check
+    procs: set = set()
+    lock = threading.Lock()
+    watchers = []
     try:
+        pid_file.write_text(str(os.getpid()))
+        conductor = ens.members()[CONDUCTOR]["terminal"]
+        # 成员的终端都带 ensemble=<id> 标签；指挥的终端不是 ens 起的，没有这个标签，单独订阅
+        for args in (["--label", f"ensemble={ens.id}"], ["--terminal", conductor]):
+            watcher = threading.Thread(target=_watch_events, args=(hc, args, wake, stop, procs, lock), daemon=True)
+            watchers.append(watcher)
+            watcher.start()
+        d = Delivery(ens, hc)
+        log(msg("delivery_started", ens.id, conductor))
+        next_conductor_check = time.monotonic() + conductor_check
         while True:
             try:
                 wake.get(timeout=tick)
@@ -360,10 +392,14 @@ def run(ens: Ensemble) -> int:
             except Exception as err:  # 一轮出错不该让常驻进程死掉
                 log(msg("delivery_error", type(err).__name__, err))
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         stop.set()
-        for p in procs:
-            if p.poll() is None:
-                p.kill()
+        with lock:
+            for proc in procs:
+                proc.stdin.close()
+        for watcher in watchers:
+            if watcher.ident is not None:
+                watcher.join()
         try:
             if int(pid_file.read_text()) == os.getpid():
                 pid_file.unlink()

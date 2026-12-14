@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 from .messages import msg
 
@@ -89,5 +90,30 @@ class Hc:
     def events(self, args: list[str]):
         import subprocess
 
-        return subprocess.Popen([self.binary, "events", "--json", *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, env=self._env())
+        return subprocess.Popen([sys.executable, "-m", "ensemble.hc", self.binary, "events", "--json", *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.PIPE,
+                                text=True, env=self._env(), start_new_session=True)
+
+
+def _run_events(command: list[str]) -> int:
+    """Keep the subscription alive only while delivery holds the stdin pipe open."""
+    import subprocess
+    import threading
+
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+
+    def on_parent_exit():
+        # Read the fd directly so Python can exit even if this thread is blocked.
+        os.read(0, 1)
+        child.kill()
+
+    try:
+        threading.Thread(target=on_parent_exit, daemon=True).start()
+        return child.wait()
+    finally:
+        child.kill()
+        child.wait()
+
+
+if __name__ == "__main__":
+    raise SystemExit(_run_events(sys.argv[1:]))

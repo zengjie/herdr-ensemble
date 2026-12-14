@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import re
 import subprocess
 import sys
 import time
@@ -141,17 +142,27 @@ def hook(terminal):
         return 0
     meta = e.meta()
     root = Path(meta["cwd"]).resolve()
-    file = data.get("tool_input", {}).get("file_path")
-    if data.get("tool_name") not in ("Edit", "Write") or not file:
+    tool = data.get("tool_name")
+    inputs = data.get("tool_input", {})
+    if tool == "apply_patch":
+        # A hook can only reject the whole patch. A move names both endpoints.
+        files = re.findall(r"^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
+                           inputs.get("command", ""), re.MULTILINE)
+        files = [file.strip() for file in files]
+    elif tool in ("Edit", "Write") and inputs.get("file_path"):
+        files = [inputs["file_path"]]
+    else:
         return 0
-    target = (Path(data.get("cwd") or root) / file).resolve()
-    if not target.is_relative_to(root):
+    cwd = Path(data.get("cwd") or root)
+    targets = [(cwd / file).resolve() for file in files]
+    if not any(target.is_relative_to(root) for target in targets):
         return 0
     with e.lock():
         if e.meta().get("ended"):
             return 0
         grant = e._read("allow-edit.json", {})
-        if (grant.get("file") == str(target.relative_to(root)) and not grant.get("used")
+        if (len(targets) == 1 and grant.get("file") == str(targets[0].relative_to(root))
+                and not grant.get("used")
                 and grant["until"] >= time.time()):
             grant.update(used=True, until=time.time() + 120)
             e._write("allow-edit.json", grant)

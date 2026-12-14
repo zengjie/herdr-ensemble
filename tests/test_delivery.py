@@ -170,8 +170,7 @@ def test_delivery_process_delivers_and_exits_when_ensemble_ends(w):
     finally:
         if proc.poll() is None:
             proc.kill()
-        # 投递进程起的 hc events 子进程也要收掉
-        subprocess.run(["pkill", "-f", str(w.hc_state)], check=False)
+            proc.wait()
 
 
 def test_delivery_process_exits_when_conductor_terminal_is_gone(w):
@@ -186,6 +185,47 @@ def test_delivery_process_exits_when_conductor_terminal_is_gone(w):
     finally:
         if proc.poll() is None:
             proc.kill()
+            proc.wait()
+
+
+def test_events_exit_when_delivery_is_killed(w):
+    w.start()
+    with subprocess.Popen([sys.executable, "-m", "ensemble", "deliver", "-e", w.dir.name]) as proc:
+        events = {}
+
+        def find_events():
+            out = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True)
+            processes = {int(pid): (int(parent), cmd)
+                         for pid, parent, cmd in (line.split(None, 2) for line in out.splitlines())}
+            for pid, (parent, command) in processes.items():
+                if "fake_hc.py events --json" in command:
+                    if parent == proc.pid or processes.get(parent, (None, ""))[0] == proc.pid:
+                        events[pid] = command
+            return len(events) == 2
+
+        def running_events():
+            pids = ",".join(map(str, events))
+            out = subprocess.run(["ps", "-ww", "-p", pids, "-o", "pid=,command="],
+                                 capture_output=True, text=True).stdout
+            for line in out.splitlines():
+                pid, command = line.split(None, 1)
+                if events.get(int(pid)) == command:
+                    yield int(pid)
+
+        try:
+            assert wait_for(find_events)
+            proc.kill()
+            assert proc.wait(timeout=5) == -signal.SIGKILL
+            assert wait_for(lambda: not list(running_events()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pid in running_events() if events else ():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def test_new_starts_the_delivery_process_and_end_stops_it(w, monkeypatch):
@@ -209,12 +249,7 @@ def test_new_starts_the_delivery_process_and_end_stops_it(w, monkeypatch):
                 return True
         assert wait_for(gone)
     finally:
-        p = w.dir / "delivery.pid"
-        if p.exists():
-            try:
-                os.kill(int(p.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        _kill_delivery(w)
 
 
 def _alive(pid):
@@ -228,12 +263,17 @@ def _alive(pid):
 
 def _kill_delivery(w):
     p = w.dir / "delivery.pid"
-    if p.exists():
-        try:
-            os.kill(int(p.read_text()), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    subprocess.run(["pkill", "-f", str(w.hc_state)], check=False)  # 投递进程起的 hc events 子进程
+    try:
+        pid = int(p.read_text())
+        if not _alive(pid):
+            return
+        os.kill(pid, signal.SIGTERM)
+    except (FileNotFoundError, ProcessLookupError):
+        return
+    if not wait_for(lambda: not _alive(pid), timeout=5):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        raise AssertionError(f"投递进程 {pid} 没有响应 SIGTERM")
 
 
 def test_deliver_restart_replaces_the_running_delivery_process(w, monkeypatch):
@@ -294,6 +334,7 @@ def test_deliver_restart_in_english(w, monkeypatch):
     try:
         out = w.ok("deliver", "--restart")
         assert "Old process ID: none" in out and "New process ID:" in out
+        assert wait_for(lambda: (w.dir / "delivery.pid").exists())
     finally:
         _kill_delivery(w)
 
@@ -330,3 +371,25 @@ def test_urgent_is_conductor_only_and_does_not_answer_prompts(w):
         assert once(w) == []
     w.set_status(member, "working", turn=0)
     assert once(w)[0][0] == member
+
+
+def test_agy_idle_at_turn_zero_needs_finished_answer(w, monkeypatch):
+    w.start()
+    term = w.add("ag", agent="agy")
+    w.set_status(term, "idle", turn=0)
+    w.ok("post", "@ag 接着做")
+    session = w.tmp / "conversations/sid.db"
+    monkeypatch.setattr(delivery.context, "session_file", lambda *a, **kw: session)
+    transcript = w.tmp / "brain/sid/.system_generated/logs/transcript_full.jsonl"
+    assert once(w) == []
+    transcript.parent.mkdir(parents=True)
+    answer = dict(type="PLANNER_RESPONSE", status="DONE", content="OK")
+    for step in [dict(answer, tool_calls=[{}]), dict(answer, status="RUNNING")]:
+        transcript.write_text(json.dumps(step) + "\n")
+        assert once(w) == []
+    transcript.write_text(json.dumps(answer) + "\n")
+    w.set_status(term, "blocked", turn=0)
+    assert once(w) == []
+    w.set_status(term, "idle", turn=0)
+    assert len(once(w)) == 1
+    assert once(w) == []

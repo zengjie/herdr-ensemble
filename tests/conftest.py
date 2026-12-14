@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -139,7 +140,56 @@ def w(tmp_path, monkeypatch, capsys):
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     """在 pytest 创建临时目录工厂前，为本轮测试分配独立目录，只清理自己建的目录。"""
+    config._process_marker = uuid.uuid4().hex
+    env = pytest.MonkeyPatch()
+    env.setenv("ENSEMBLE_PYTEST_RUN", config._process_marker)
+    config.add_cleanup(env.undo)
     if config.option.basetemp is None:
         root = tempfile.mkdtemp(prefix="ensemble-pytest-")
         config.option.basetemp = root
         config.add_cleanup(lambda: shutil.rmtree(root))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session, exitstatus):
+    """检查当场测试的子进程，连已被系统接管的孤儿也能认出来。"""
+    marker = f"ENSEMBLE_PYTEST_RUN={session.config._process_marker}"
+    with subprocess.Popen(["ps", "eww", "-U", str(os.getuid()), "-o", "pid=,ppid=,command="],
+                          stdout=subprocess.PIPE, text=True, errors="replace") as ps:
+        rows = ps.communicate()[0].splitlines()
+    if ps.returncode:
+        pytest.exit("无法检查测试留下的子进程：ps 执行失败", returncode=pytest.ExitCode.TESTS_FAILED)
+
+    children = {os.getpid()}
+    processes = {}
+    for row in rows:
+        pid, parent, *words = row.split()
+        pid, parent = int(pid), int(parent)
+        if pid not in (os.getpid(), ps.pid):
+            processes[pid] = parent
+            if marker in words:
+                children.add(pid)
+    while True:
+        descendants = children | {pid for pid, parent in processes.items() if parent in children}
+        if descendants == children:
+            break
+        children = descendants
+    children.remove(os.getpid())
+    # Pool 的资源跟踪进程通常等解释器退出才收尾。只有它还活着时，
+    # 提前关闭并等待它，免得有泄漏的其他子进程还握着它的管道。
+    tracker = sys.modules.get("multiprocessing.resource_tracker")
+    if tracker and children == {tracker._resource_tracker._pid}:
+        tracker._resource_tracker._stop()
+        children.clear()
+    if children:
+        # 第二次只取命令行，避免把测试进程的环境变量打印到日志。
+        pids = ",".join(map(str, sorted(children)))
+        commands = subprocess.run(["ps", "-ww", "-p", pids, "-o", "pid=,command="],
+                                  capture_output=True, text=True, errors="replace").stdout.strip()
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter:
+            reporter.write_sep("=", "测试留下了子进程")
+            reporter.write_line(commands or f"进程号 {pids}（检查命令行前已退出）")
+        else:
+            print(f"测试留下了子进程\n{commands or pids}", file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

@@ -225,7 +225,7 @@ def cmd_roles(args) -> int:
 
 def cmd_play(args) -> int:
     from . import play
-    return play.run(_ensemble(args), instrument=args.instrument, as_midi=args.midi)
+    return play.run(_ensemble(args), instrument=args.instrument, as_midi=args.midi, save=args.save)
 
 
 def cmd_recap(args) -> int:
@@ -600,6 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 音色名在这里写一遍，建参数表时不必导入 play.py；测试保证它和 play.INSTRUMENTS 一致
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
     s.add_argument("--midi", action="store_true", help=msg("play_midi"))
+    s.add_argument("--save", action="store_true", help=msg("play_save"))
 
     s = command("post", cmd_post, msg("post_help"))
     s.add_argument("text", nargs="?", help=msg("text_help"))

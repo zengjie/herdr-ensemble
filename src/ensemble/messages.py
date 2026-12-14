@@ -1020,6 +1020,11 @@ MESSAGES.update({
         "zh": '不发声，把标准 MIDI 写到标准输出，例如 ens play --midi > score.mid',
         "en": 'Make no sound; write a standard MIDI file to standard output, for example ens play --midi > score.mid',
     },
+    "play_save": {
+        "zh": '和 --instrument 一起用：把这种音色记成以后的默认（写进状态目录的 instrument 文件）',
+        "en": 'With --instrument: remember this instrument as the default from now on (written to the instrument file in the state folder)',
+    },
+    "play_save_needs": {"zh": '--save 要和 --instrument 一起用，例如 ens play --instrument piano --save', "en": '--save needs --instrument, for example ens play --instrument piano --save'},
     "play_empty": {"zh": '谱上还没有音符：这场合奏还没有任务。', "en": 'The staff has no notes yet: this ensemble has no tasks.'},
     "play_midi_tty": {
         "zh": '--midi 输出的是二进制内容，请接到文件或别的程序上，例如 ens play --midi > score.mid',

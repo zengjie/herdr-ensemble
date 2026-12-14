@@ -882,7 +882,7 @@ def stand_ins(d: Path, data: dict) -> dict[str, str]:
                           f"echo 'Stand-in for {name} in an Ensemble demo. It does nothing.'\n"
                           "exec sleep 86400\n")
         script.chmod(0o755)
-        out = _hc(["run", "--bg", "--no-notify", "--name", f"{d.name}-{name}", str(script)])
+        out = _hc(["run", "--bg", "--no-notify", "--no-parent", "--name", f"{d.name}-{name}", str(script)])
         addr = json.loads(out.splitlines()[0])["address"]
         m["terminal"] = addr
         started[name] = addr

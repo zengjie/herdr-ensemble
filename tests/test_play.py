@@ -20,6 +20,21 @@ def test_board_and_player_use_the_same_melody():
 
 def test_instrument_names_match():
     assert tuple(play.INSTRUMENTS) == cli.PLAY_INSTRUMENTS
+    # 看板上成员的乐器图标和选乐器的一行，用的也是这八个名字，每个都有图标文件
+    m = re.search(r"^const INSTRUMENTS = \[([^\]]+)\];", MAIN_JS.read_text(encoding="utf-8"), re.M)
+    assert tuple(x.strip().strip('"') for x in m.group(1).split(",")) == cli.PLAY_INSTRUMENTS
+    assets = MAIN_JS.parent / "assets"
+    assert {p.name for p in assets.glob("voice-*.svg")} == {f"voice-{n}.svg" for n in play.INSTRUMENTS} | {"voice-conductor.svg", "voice-none.svg"}
+
+
+def test_save_remembers_the_instrument_before_playing(w, monkeypatch):
+    w.ok("new", "甲")
+    w.ok("task", "a")
+    monkeypatch.setattr(play.sys, "platform", "linux")  # 不真的发声：存完以后在别的系统上会报错退出
+    code, _, err = w.ens("play", "--instrument", "marimba", "--save")
+    assert code == 1 and (w.root / "instrument").read_text() == "marimba\n" and play.chosen_instrument() == "marimba"
+    code, _, err = w.ens("play", "--save")
+    assert code == 1 and "--instrument" in err
 
 
 def test_notes_follow_the_staff_from_left_to_right(w):

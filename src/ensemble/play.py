@@ -110,7 +110,11 @@ def chosen_instrument() -> str:
     return name if name in INSTRUMENTS else DEFAULT
 
 
-def run(e: Ensemble, *, instrument: str | None, as_midi: bool) -> int:
+def run(e: Ensemble, *, instrument: str | None, as_midi: bool, save: bool = False) -> int:
+    if save:
+        if not instrument:
+            raise EnsembleError(msg("play_save_needs"))
+        (state_root() / "instrument").write_text(instrument + "\n", encoding="utf-8")
     instrument = instrument or chosen_instrument()
     score = notes(e)
     if not score:

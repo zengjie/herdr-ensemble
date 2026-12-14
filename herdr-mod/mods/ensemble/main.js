@@ -30,7 +30,10 @@ function scrollPlace(h) {
 }
 const NARROW = 720; // 低于这个值：一栏加页签；否则两栏（左栏成员加任务，右边动态）
 const ASSETS = "mods/ensemble/assets/"; // 素材：全是单色 svg（fill 是 currentColor），用 svg() 显示并用 theme() 的颜色着色
-const VOICES = ["voice-violin.svg", "voice-flute.svg", "voice-trumpet.svg", "voice-drum.svg", "voice-keys.svg", "voice-harp.svg"];
+// 成员卡上的乐器，也是 ens play 能用的八种音色（src/ensemble/cli.py 的 PLAY_INSTRUMENTS，顺序和名字一样，测试会比对）。
+// 图标文件是 voice-<名字>.svg。长按演奏按钮选的就是这八种里的一种。
+const INSTRUMENTS = ["harp", "piano", "celesta", "musicbox", "vibes", "marimba", "guitar", "flute"];
+const VOICES = INSTRUMENTS.map((n) => `voice-${n}.svg`);
 // 谱上的符号（assets 里的单色 svg，画布是正方形）：L 是画布边长，(hx, hy) 是符头中心在画布里的位置，HH 是符头的高度，
 // 单位都是 svg 里的单位。谱号和反复记号的 HH 是整个符号的高度。从 assets 里的文件量出来，换文件要重量
 const GLYPHS = {
@@ -136,7 +139,7 @@ const STR = {
     endedNote: "这场合奏结束了，上面是完整的记录。",
     unreadTip: (n) => `${n} 还没看这条`,
     scribeTip: "场记是一段自动检查的脚本：大家都停下、又没人收尾时，它会提醒指挥",
-    tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
+    tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", pickTitle: "用哪种乐器演奏", instrument: { harp: "竖琴", piano: "钢琴", celesta: "钢片琴", musicbox: "八音盒", vibes: "颤音琴", marimba: "马林巴", guitar: "吉他", flute: "长笛" }, passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
     waitsFor: (ids) => `要等 ${ids.join("、")} 先完成`, passedFold: (n) => `已通过 ${n}`, droppedFold: (n) => `已作废 ${n}`, taskListFold: (n) => `任务列表 ${n}`,
     noTasks: "还没有任务。",
     state: { open: "还没人接", claimed: "正在做", reported: "做完了，等指挥检查", accepted: "已通过", returned: "退回修改", dropped: "已作废" },
@@ -234,7 +237,7 @@ const STR = {
     endedNote: "This ensemble has ended. The full record is above.",
     unreadTip: (n) => `${n} hasn't read this yet`,
     scribeTip: "The Scribe is a script, not an agent. When everyone has stopped and nobody has wrapped up, it reminds the conductor.",
-    tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
+    tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", pickTitle: "Instrument to play with", instrument: { harp: "Harp", piano: "Piano", celesta: "Celesta", musicbox: "Music box", vibes: "Vibraphone", marimba: "Marimba", guitar: "Guitar", flute: "Flute" }, passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
     waitsFor: (ids) => `Waits for ${ids.join(", ")}`, passedFold: (n) => `Passed · ${n}`, droppedFold: (n) => `Dropped · ${n}`, taskListFold: (n) => `Task list · ${n}`,
     noTasks: "No tasks yet.",
     state: { open: "Not started", claimed: "In progress", reported: "Done, waiting for the conductor's check", accepted: "Passed", returned: "Sent back", dropped: "Dropped" },
@@ -846,7 +849,7 @@ export default class EnsembleBoard extends View {
     return { muted: t.muted, working: t.working, done: t.done, blocked: t.blocked, warn: t.ansi3, dim: t.dim, accent: t.accent }[name] ?? t.muted;
   }
 
-  // 声部：指挥有自己的图标。其他成员第一次在场时，拿一个还没被在场成员用着的乐器（六种用完了才重复），之后在它在场期间不变，
+  // 声部：指挥有自己的图标。其他成员第一次在场时，拿一个还没被在场成员用着的乐器（八种用完了才重复），之后在它在场期间不变，
   // 不因为别人入场离场而换；离场的成员保留它原来的乐器，但不再占着，新来的可以用。记在 voiceMap 里，也存进 localStorage（热重载后不变）。
   assignVoices() {
     const names = Object.keys(this.members).filter((n) => n !== "conductor");
@@ -931,11 +934,14 @@ export default class EnsembleBoard extends View {
     });
   }
 
-  playStaff(cx) {
+  // instrument 给了名字时：用它演奏，并存成以后的默认音色（ens play --save 写进状态目录的 instrument 文件）
+  playStaff(cx, instrument) {
     if (this.playing || !this.dir) return;
     this.playing = true;
+    this.pickerOpen = false;
+    if (instrument) this.instrument = instrument;
     cx.notify();
-    const args = ["play", "-e", this.dir.split("/").pop()];
+    const args = ["play", "-e", this.dir.split("/").pop(), ...(instrument ? ["--instrument", instrument, "--save"] : [])];
     cx.spawn(async (cx) => {
       try {
         // 先用这场合奏自己的 ens；它太旧、没有 play 命令时，再试 PATH 上的 ens
@@ -946,6 +952,29 @@ export default class EnsembleBoard extends View {
       this.playing = false;
       cx.notify();
     });
+  }
+
+  // 打开选乐器的一行，并读出现在的默认音色（状态目录下的 instrument 文件；没有就是竖琴）
+  openPicker(cx) {
+    this.pickerOpen = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let name = "";
+      try { name = ((await exec("sh", ["-c", 'cat "$1/instrument" 2>/dev/null', "sh", this.root])).stdout || "").trim().toLowerCase(); } catch { /* 用竖琴 */ }
+      this.instrument = INSTRUMENTS.includes(name) ? name : INSTRUMENTS[0];
+      cx.notify();
+    });
+  }
+
+  // 选乐器的一行：八个图标，和成员卡上的乐器是同一套；现在用的那个亮着。点一个就用它演奏并记住
+  pickerView(t) {
+    const now = this.instrument ?? INSTRUMENTS[0];
+    return h_flex().id("staff-picker").gap(2).px(2).items_center()
+      .child(div().text_size(11).text_color(t.dim).mr(4).child(W.pickTitle))
+      .children(INSTRUMENTS.map((name) => div().id(`pick-${name}`).flex().items_center().justify_center().w(24).h(24).rounded(5).cursor_pointer()
+        .bg(name === now ? t.hover : "#00000000").hover((s) => s.bg(t.hover)).tooltip(W.instrument[name])
+        .on_click((e, cx) => this.playStaff(cx, name))
+        .child(svg(`${ASSETS}voice-${name}.svg`).size(18).text_color(name === now ? t.foreground : t.dim))));
   }
 
   // 命令成功了，但看板上一直没出现这条回答：到时间就当失败
@@ -1721,14 +1750,36 @@ export default class EnsembleBoard extends View {
     const counts = {};
     for (const k of live) counts[k.state] = (counts[k.state] ?? 0) + 1;
     const total = live.length;
-    // 演奏按钮（三角形图标）：点了运行 ens play，演奏完之前不能再点，图标变成工作中的颜色。播放失败（别的系统、旧版 ens）时按钮只是恢复原样
+    // 演奏按钮（三角形图标）：点一下运行 ens play；按住不放 0.45 秒（或点右键）打开选乐器的一行。
+    // 选乐器是有意藏起来的功能（用户定的）：悬停提示和 README 都不提它。演奏完之前不能再点，图标变成工作中的颜色。
+    // 播放失败（别的系统、旧版 ens）时按钮只是恢复原样
     const play = !total ? div() : div().id("staff-play").flex().items_center().justify_center().w(18).h(18).rounded(4)
+      .bg(this.pickerOpen ? t.hover : "#00000000")
       .child(svg(`${ASSETS}action-play.svg`).size(12).text_color(this.playing ? t.working : t.dim));
     if (total) play.tooltip(this.playing ? W.playing : W.playTip);
-    if (total && !this.playing) play.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((e, cx) => this.playStaff(cx));
+    if (total && !this.playing) {
+      play.cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (e, cx) => {
+          const token = this.pressToken = (this.pressToken ?? 0) + 1;
+          this.longPress = false;
+          cx.timer.after(450, (cx) => {
+            if (this.pressToken !== token) return; // 已经松手了
+            this.longPress = true;
+            this.openPicker(cx);
+          });
+        })
+        .on_mouse_up("left", (e, cx) => {
+          this.pressToken = (this.pressToken ?? 0) + 1;
+          if (this.longPress) { this.longPress = false; return; }
+          if (this.pickerOpen) { this.pickerOpen = false; cx.notify(); return; } // 选乐器的一行开着时，再点一下是收起
+          this.playStaff(cx);
+        })
+        .on_mouse_down("right", (e, cx) => { if (this.pickerOpen) { this.pickerOpen = false; cx.notify(); } else this.openPicker(cx); });
+    }
     const rows = [this.sectionTitle(t, W.tasks, h_flex().gap(6).items_center().child(play)
       .child(div().text_size(11).text_color(t.dim).child(W.passedOf(counts.accepted ?? 0, total))))];
     if (!total) return v_flex().gap(6).children([...rows, div().text_size(12).text_color(t.dim).px(2).child(W.noTasks)]);
+    if (this.pickerOpen && !this.playing) rows.push(this.pickerView(t));
     rows.push(this.staffView(t, width));
     // 图例：只列谱上出现了的音符，小音符加两三个字；完整的说法和件数在悬停提示里
     const legend = ["accepted", "reported", "claimed", "returned", "open"].filter((s) => counts[s]);

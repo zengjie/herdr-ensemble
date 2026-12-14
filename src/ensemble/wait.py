@@ -170,6 +170,8 @@ def _wait_mentions(e, who, follow, deadline, interval, out, clock) -> int:
 def _closing_post(e: Ensemble) -> dict | None:
     """指挥发的收尾帖：不点任何人的名，以 [done] 开头。"""
     for p in reversed(e.posts(max(0, e.last_seq() - 50))):
+        if p.get("kind") == "reopen":
+            break
         if p["agent"] == "conductor" and not p.get("mentions") and leading_tag(p["text"]) == "done":
             return p
     return None

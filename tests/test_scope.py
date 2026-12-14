@@ -1,6 +1,6 @@
 import json
 
-from ensemble import cli
+from ensemble import cli, ops, store
 
 
 def test_new_without_scope_is_rejected_before_creation(w, monkeypatch, capsys):
@@ -38,7 +38,7 @@ def test_scope_is_verbatim_and_changes_are_public(w):
     assert len(w.board()) == 2
 
 
-def test_old_ensemble_needs_scope_before_add(w):
+def test_old_ensemble_needs_scope_before_add(w, monkeypatch):
     w.start()
     path = w.dir / "ensemble.json"
     meta = json.loads(path.read_text())
@@ -46,6 +46,30 @@ def test_old_ensemble_needs_scope_before_add(w):
     path.write_text(json.dumps(meta))
     assert "ens scope" in w.ens("add", "dev", "--agent", "claude", "Fix it")[2]
     assert not w.calls("run") and not w.tasks() and not w.board()
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:02:00")
     w.ok("scope", "--request", "修复", "--done-when", "测试通过", "--left-out", "无")
-    assert "不做的部分：无" in w.ok("scope")
+    for command in ("scope", "status"):
+        output = w.ok(command)
+        assert "不做的部分：无" in output
+        assert "范围更新时间：2026-12-14 09:02:00" in output
     w.add("dev")
+
+
+def test_scope_and_status_show_when_the_scope_was_last_set(w, monkeypatch):
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:01:00")
+    w.ok("new", "Test", "--lang", "en")
+    for command in ("scope", "status"):
+        assert "Scope last set: 2026-12-14 09:01:00" in w.ok(command)
+
+    ens = store.Ensemble(w.dir)
+    meta = ens.meta()
+    del meta["scope"]["updated_at"], meta["scope"]["updated_seq"]
+    ens.save_meta(meta)
+    assert "Scope last set:" not in w.ok("scope")
+
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:02:00")
+    w.ok("scope", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", "nothing")
+    for command in ("scope", "status"):
+        output = w.ok(command)
+        assert "Scope last set: 2026-12-14 09:02:00" in output
+        assert "09:01:00" not in output

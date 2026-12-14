@@ -46,6 +46,28 @@ def language_rule() -> str:
 
 
 MESSAGES = {
+    "survey_help": {"zh": "查看合奏中反复失败、积压和启动受阻的迹象", "en": "Find repeated failures, backlogs and startup dialogs across ensembles"},
+    "survey_duration": {"zh": "请输入带单位的时长，例如 30m 或 2h。单位可用 s、m、h、d。", "en": "Enter a positive duration such as 30m or 2h. Units are s, m, h and d."},
+    "survey_duration_arg": {"zh": "时长", "en": "DURATION"},
+    "survey_since_help": {"zh": "只统计这段时间内发生的事件", "en": "Only include events from this period"},
+    "survey_json_help": {"zh": "输出 JSON", "en": "Output JSON"},
+    "survey_failures": {"zh": "失败的命令", "en": "Failed commands"},
+    "survey_repeated_failures": {"zh": "同一人反复遇到的命令错误", "en": "Repeated failures by caller"},
+    "survey_startup_dialogs": {"zh": "仍在等待处理的启动对话框", "en": "Startup dialogs still waiting"},
+    "survey_returned_tasks": {"zh": "退回至少两次的任务", "en": "Tasks returned at least twice"},
+    "survey_unread_mentions": {"zh": "至少 30 分钟未读的点名", "en": "Mentions unread for at least 30 minutes"},
+    "survey_unacted_done": {"zh": "指挥至少 30 分钟未处理的交付", "en": "Deliveries awaiting conductor action for at least 30 minutes"},
+    "survey_nearby_openings": {"zh": "一小时内在同一目录开的合奏", "en": "Ensembles opened in the same directory within an hour"},
+    "survey_missing_scope": {"zh": "仍在进行且没有范围记录的合奏", "en": "Open ensembles with no scope record"},
+    "survey_unknown_age": {"zh": "等待时长未知", "en": "wait duration unknown"},
+    "survey_secs": {"zh": "{0} 秒", "en": "{0}s"},
+    "survey_mins": {"zh": "{0} 分钟", "en": "{0}m"},
+    "survey_hours": {"zh": "{0} 小时 {1} 分钟", "en": "{0}h {1}m"},
+    "survey_empty": {"zh": "没有发现卡点。", "en": "No friction signals found."},
+    "survey_no_hc": {"zh": "hc 不可用，已跳过启动对话框检查。", "en": "hc unavailable. Startup dialog checks skipped."},
+    "survey_conductor": {"zh": "指挥", "en": "conductor"},
+    "survey_outside": {"zh": "外部调用者", "en": "outside caller"},
+    "usage_argument_error": {"zh": "命令行参数有误", "en": "Invalid command-line arguments"},
     "scope_help": {"zh": "查看范围，指挥可同时提供三项来更新", "en": "Show scope. The conductor can supply all three fields to update it."},
     "scope_action": {"zh": "更新范围", "en": "update the scope"},
     "request_help": {"zh": "用户原话，写 - 从标准输入读取", "en": "Verbatim user request. Use - to read stdin."},
@@ -58,6 +80,7 @@ MESSAGES = {
     "scope_text": {"zh": "用户原话：{0}\n完成标准：{1}\n不做的部分：{2}",
                    "en": "User request: {0}\nDone when: {1}\nLeft out: {2}"},
     "scope_previous": {"zh": "上一次的范围", "en": "Previous scope"},
+    "scope_updated": {"zh": "范围更新时间：{0}", "en": "Scope last set: {0}"},
     "role_help": {"zh": '按成员的工作选模型和思考强度', "en": 'Select model and reasoning effort for the member’s role.'},
     "roles_help": {"zh": '显示按角色选模型和思考强度的设置', "en": 'Show model and reasoning effort settings by role.'},
     "role_column": {"zh": '角色', "en": 'Role'},
@@ -165,7 +188,27 @@ MESSAGES = {
         "en": "Start an independent ensemble in the same directory.",
     },
     "new_reused": {"zh": "正在复用合奏 {0}。", "en": "Reusing ensemble {0}."},
-    "new_takeover": {"zh": "终端 {1} 已接任合奏 {0} 的指挥。", "en": "Terminal {1} took over as conductor of ensemble {0}."},
+    "new_takeover": {
+        "zh": "终端 {1} 已接任合奏 {0} 的指挥。正在复用这场未结束的合奏。",
+        "en": "Terminal {1} took over as conductor of ensemble {0}. Reusing this open ensemble.",
+    },
+    "new_reopened": {
+        "zh": "已重开结束的合奏 {0}，当前指挥终端为 {1}。",
+        "en": "Reopened ended ensemble {0} with terminal {1} as conductor.",
+    },
+    "new_reopen_title_kept": {
+        "zh": "沿用原有标题「{0}」。",
+        "en": "Kept the original title “{0}”.",
+    },
+    "new_reopen_tasks": {
+        "zh": "之前的任务状态：{0}。详情见 ens tasks -e {1} 和 ens recap -e {1}。",
+        "en": "Previous task states: {0}. See ens tasks -e {1} and ens recap -e {1} for details.",
+    },
+    "new_reopen_window_invalid": {
+        "zh": "ENSEMBLE_REOPEN_WINDOW 必须是有限的非负秒数。",
+        "en": "ENSEMBLE_REOPEN_WINDOW must be a finite, nonnegative number of seconds.",
+    },
+    "reopen_note": {"zh": "这场合奏已重开。", "en": "This ensemble has reopened."},
     "new_active_conductor": {
         "zh": "合奏 {0} 仍由终端 {1} 指挥。若确实要另开一场，请使用 ens new --separate。",
         "en": "Ensemble {0} still has a conductor in terminal {1}. Use ens new --separate to start an independent ensemble.",
@@ -388,8 +431,8 @@ MESSAGES = {
     "mod_install_help": {"zh": '安装合奏看板并运行 herdr-app check', "en": 'Install the board and run herdr-app check'},
     "mod_force_help": {"zh": '先备份再覆盖内容不同的旧目录', "en": 'Back up the old directory before replacing different files'},
     "new_help": {
-        "zh": '建一场合奏，把当前终端登记为指挥，启动投递进程。新建时必须填写 --request、--done-when 和 --left-out。',
-        "en": 'Start an ensemble with this terminal as conductor and enable delivery. New ensembles require --request, --done-when and --left-out.',
+        "zh": '在当前目录新建、复用或重开合奏。新建和重开时必须填写 --request、--done-when 和 --left-out。',
+        "en": 'Create, reuse, or reopen an ensemble in this directory. Creating or reopening requires --request, --done-when and --left-out.',
     },
     "check_help": {"zh": '合入前后默认运行的检查命令', "en": 'Default command to run before and after merging'},
     "task_help": {"zh": '往任务清单加一条还没人接的任务', "en": 'Add an unassigned task'},
@@ -981,6 +1024,14 @@ MESSAGES = {
 
 # 只给 agent 看的文字，只写英文一份。其中随合奏语言变化的只有 language_rule 那一行。
 AGENT_MESSAGES = {
+    "share_request": (
+        "@conductor The user asked to share this ensemble. Missing accepted-task quips: {0}. Missing share title: {1}. "
+        "Run `ens quip` and `ens tasks`, then batch the missing lines with `ens quip -` (key, tab, text per line). "
+        "Use short Bilibili-style reactions in Chinese or light plain English. Limit each to 24 Chinese or 60 Latin "
+        "characters. No names, products, repositories, files, paths, URLs, IDs, original title or user data. "
+        "Check the batch summary and retry rejected keys. Within two minutes run `{2}` and post when done. The waiting caller will save the file{3}. "
+        "If the temporary output directory is gone, the request expired. Do not recreate it."
+    ),
     "language_en": "Write board posts and talk to the user in English.",
     "language_zh": ("Write board posts and talk to the user in Chinese. Use these terms: conductor = 指挥, member = 成员, "
                     "reviewer = 审阅, scribe = 场记, dismissed or left = 离场."),
@@ -1078,6 +1129,48 @@ MESSAGES.update({
         "zh": '用别的命令行启动的 agent 没有这条命令：对它说「运行 ens guide 并照做，任务是：……」。',
         "en": 'An agent started from another command has no such command. Tell it: "Run ens guide and follow it. The task is: ...".',
     },
+    "share_default_title": {"zh": "一场合奏", "en": "An Ensemble"},
+    "share_no_danmaku": {"zh": "关闭滚动弹幕", "en": "Hide scrolling captions"},
+    "quip_action": {"zh": "写分享文案", "en": "write share captions"},
+    "quip_help": {"zh": "指挥设置分享标题或任务弹幕，无参数列出缺项；中文弹幕像 B 站观众一样针对工作内容接梗，每条不超过 24 个汉字或 60 个拉丁字符，勿含人名、公司、产品、仓库、文件名、路径、网址、工单号、原题或用户数据", "en": "Set a separate share title or a light, plain reaction to the work (conductor only). Use at most 60 Latin or 24 Chinese characters without names, identifiers or user data. Omit arguments to list missing entries."},
+    "quip_usage": {"zh": "指定 title 或任务编号和一句话，或用 - 从标准输入逐行读取键、制表符和文案", "en": "Give title or a task ID and a line, or use - to read key, tab and text per line from stdin"},
+    "quip_summary": {"zh": "已保存 {0} 条，拒绝 {1} 条。", "en": "Saved {0}, rejected {1}."},
+    "quip_bad_row": {"zh": "第 {0} 行 {1} 未保存，需要键、制表符和非空文案。", "en": "Row {0} {1} was not saved. Expected a key, a tab and nonempty text."},
+    "share_template_count": {"zh": "视频共 {0} 条弹幕，其中 {1} 条用了内置文案。", "en": "Video captions: {0} total, {1} built in."},
+    "quip_refused": {"zh": "{0} 未保存，{1}", "en": "{0} was not saved. {1}"},
+    "quip_line": {"zh": "请写一行非空纯文本", "en": "Write a single nonempty line of plain text."},
+    "quip_email": {"zh": "疑似电子邮箱", "en": "Possible email address."},
+    "quip_url": {"zh": "疑似网址或文件名", "en": "Possible URL or filename."},
+    "quip_path": {"zh": "疑似路径", "en": "Possible path."},
+    "quip_terminal": {"zh": "疑似终端编号", "en": "Possible terminal ID."},
+    "quip_id": {"zh": "疑似编号或长标识符", "en": "Possible ticket or long ID."},
+    "quip_name": {"zh": "含成员名或目录名", "en": "Contains a member or directory name."},
+    "quip_length": {"zh": "请缩短到 24 个汉字或 60 个拉丁字符以内", "en": "Use at most 24 Chinese or 60 Latin characters."},
+    "share_ask": {"zh": "请在线的指挥补写分享文案，最多等两分钟", "en": "Ask the live conductor to complete captions and wait up to two minutes"},
+    "share_reveal": {"zh": "导出后在 Finder 中选中文件", "en": "Select exported files in Finder"},
+    "share_pending": {"zh": "指挥已收到分享请求，请等上一次导出完成", "en": "A share request is already pending. Wait for the first export."},
+    "share_tip": {"zh": "有 {0} 条任务弹幕和 {1} 个分享标题使用内置文案，可用 ens share --ask 请指挥先补写。", "en": "Using built-in text for {0} task captions and {1} title(s). Use ens share --ask to ask the conductor first."},
+    "share_unavailable": {"zh": "合奏已结束或指挥不在线，已用现有文案和内置弹幕导出。", "en": "Ensemble ended or conductor offline. Exported using available captions and built-in text."},
+    "share_timeout": {"zh": "等待指挥超过两分钟，已用现有文案和内置弹幕导出。", "en": "Timed out after two minutes. Exported using available captions and built-in text."},
+    "share_help": {"zh": "把五线谱和演奏导出为本地短视频，不上传", "en": "Save the staff and its music as a local video without uploading it"},
+    "share_output": {"zh": "输出路径，默认在当前目录生成 合奏编号.mp4。指定 .svg 可导出谱图和 MIDI", "en": "Output path (default ./<id>.mp4). Use .svg for a picture and MIDI"},
+    "share_no_title": {"zh": "隐藏分享标题", "en": "Omit the share title"},
+    "share_requires": {"zh": "视频需要 macOS 和 Swift。", "en": "Video requires macOS and Swift."},
+    "share_exists": {"zh": "文件已存在，请换一个名字 {0}", "en": "Choose a different name. File already exists at {0}"},
+    "share_renderer": {"zh": "Swift 未能生成视频。{0}", "en": "Swift could not render the video. {0}"},
+    "share_format": {"zh": "请指定 .mp4 或 .svg 路径", "en": "Use an .mp4 or .svg path"},
+    "share_failed": {"zh": "导出失败，{0}", "en": "Export failed. {0}"},
+    "share_fallback": {"zh": "无法生成视频，已改为导出 SVG 和 MIDI。{0}", "en": "Video unavailable. Saved SVG and MIDI instead. {0}"},
+    "share_harp": {"zh": "竖琴", "en": "Harp"},
+    "share_piano": {"zh": "钢琴", "en": "Piano"},
+    "share_celesta": {"zh": "钢片琴", "en": "Celesta"},
+    "share_musicbox": {"zh": "八音盒", "en": "Music box"},
+    "share_vibes": {"zh": "颤音琴", "en": "Vibraphone"},
+    "share_marimba": {"zh": "马林巴", "en": "Marimba"},
+    "share_guitar": {"zh": "吉他", "en": "Guitar"},
+    "share_flute": {"zh": "长笛", "en": "Flute"},
+    "share_one_note": {"zh": "1 个音", "en": "1 note"},
+    "share_notes": {"zh": "{0} 个音", "en": "{0} notes"},
     "play_help": {
         "zh": '把看板上那行五线谱演奏出来：每个任务一个音，高低和谱上画的一样（macOS，不写任何文件）',
         "en": 'Play the staff shown on the board: one note per task, at the pitch drawn there (macOS, writes no file)',

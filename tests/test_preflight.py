@@ -1,13 +1,17 @@
-"""开场前检查：坏环境下 ens new 要在建任何东西之前说清楚原因，ens guide 要把问题列在说明后面。"""
+"""开场前检查：坏环境下 ens new 说明原因且不开场，ens guide 把问题列在说明后面。"""
 import json
 import os
 
+from ensemble import usage
 
-def test_new_refuses_and_leaves_nothing_when_hc_is_missing(w, monkeypatch):
+
+def test_new_logs_the_refusal_without_creating_an_ensemble_when_hc_is_missing(w, monkeypatch):
     monkeypatch.setenv("ENSEMBLE_HC", str(w.tmp / "no-such-hc"))
     code, _, err = w.ens("new", "甲")
     assert code == 1 and "no-such-hc" in err and "Herdr" in err
-    assert not w.root.exists() or not list(w.root.iterdir())
+    assert not [path for path in w.root.iterdir() if path.is_dir()]
+    entry, = list(usage.entries(w.root))
+    assert entry["command"] == "new" and entry["exit_code"] == 1 and entry["ensemble"] is None
 
 
 def test_new_refuses_a_terminal_hc_does_not_know(w):

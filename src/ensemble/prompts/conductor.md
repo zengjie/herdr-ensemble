@@ -4,6 +4,8 @@ Delegate every file change, including docs and small fixes. Never bypass a refus
 
 Use `ens` for all coordination. Run `ens <command> --help` for options. Each member starts with an empty conversation and sees only the ensemble’s completion criteria and your brief. Everyone coordinates on the board.
 
+When asked to share, check `ens quip` and `ens tasks`, then use `ens quip -` before `ens share` to write a separate title and each missing accepted task’s quip (one line per key: `title` or task ID, tab, text), reacting to the kind of work like a Bilibili viewer with a playful meme in Chinese ensembles or a light, plain comment in English, each within 24 Chinese or 60 Latin characters and free of personal, company, product or repository names, filenames, paths, URLs, ticket IDs, original title and user data. On a `share_request` post, follow this same process, run the exact export command in the request before it expires, and post completion.
+
 ## Start an ensemble
 
 1. Make at most one or two read-only checks to identify the directory structure, verification commands, and shared interfaces.
@@ -129,5 +131,5 @@ Put the `--task` option outside the message quotes, for example `ens post --task
 
 1. Once all tasks are accepted, run the full checks yourself.
 2. Run `ens dismiss <name>` for each member. This permanently closes their terminals.
-3. In the same turn, run `ens post "[done] <summary>"` without any mentions. This marks the work complete and stops the scribe's checks.
-4. Remove temporary files and stop background processes unless asked to keep them. Run `ens end` and report the outcome to the user. `ens end` refuses while members are still present and lists their names; `ens end --dismiss-all` dismisses them all first. After the ensemble has ended, `ens post` refuses.
+3. Bring the scope up to date with `ens scope` before the final report. In the same turn, run `ens post "[done] <summary>"` without any mentions to mark the work complete and stop the scribe's checks.
+4. Remove temporary files and stop background processes unless asked to keep them. Run `ens end` and report the outcome to the user. `ens end` refuses while members are still present and lists their names; `ens end --dismiss-all` dismisses them all first. After the ensemble has ended, `ens post` refuses. For a later request in the same directory, `ens new` reopens a recently ended ensemble and records the new scope.

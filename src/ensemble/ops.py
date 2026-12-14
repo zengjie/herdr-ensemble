@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 
 from . import agents, roles, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
@@ -39,7 +40,9 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
             continue
     e = Ensemble(path)
     with e.lock():
-        e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": now(), "cwd": cwd, "check": check,
+        created = now()
+        scope = {**scope, "updated_at": created, "updated_seq": 0}
+        e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": created, "cwd": cwd, "check": check,
                      "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False})
         e.save_members({CONDUCTOR: _member_record(role="conductor", terminal=terminal, agent=None, model=None,
                                                   workspace=cwd, task=None, seq=0, launched=False)})
@@ -61,20 +64,25 @@ def _project_root(cwd: str) -> str:
     return os.path.realpath(top)
 
 
-def active_in_directory(cwd: str) -> list[Ensemble]:
+def _in_directory(cwd: str, candidates: Iterable[tuple[Ensemble, dict]]) -> Iterator[tuple[Ensemble, dict]]:
     cwd = os.path.realpath(cwd)
-    candidates = []
     project = None
-    for e in all_ensembles():
-        meta = e.meta()
+    for e, meta in candidates:
         directory = meta.get("cwd")
-        if meta.get("ended") or not directory:
+        if not directory:
             continue
         if os.path.realpath(directory) != cwd:
             if project is None:
                 project = _project_root(cwd)
             if _project_root(directory) != project:
                 continue
+        yield e, meta
+
+
+def active_in_directory(cwd: str) -> list[Ensemble]:
+    candidates = []
+    opened = ((e, meta) for e in all_ensembles() if not (meta := e.meta()).get("ended"))
+    for e, _ in _in_directory(cwd, opened):
         try:
             modified = e.board_path.stat().st_mtime_ns
         except FileNotFoundError:
@@ -83,20 +91,48 @@ def active_in_directory(cwd: str) -> list[Ensemble]:
     return [e for _, _, e in sorted(candidates, reverse=True)]
 
 
-def reuse_conductor(e: Ensemble, hc: Hc, terminal: str) -> tuple[str, str | None] | None:
-    """返回处理结果和原指挥终端。合奏刚结束时，由调用方再找其他合奏。"""
+def recent_ended_in_directory(cwd: str) -> Ensemble | None:
+    try:
+        window = float(os.environ.get("ENSEMBLE_REOPEN_WINDOW", "43200"))
+    except ValueError:
+        raise EnsembleError(msg("new_reopen_window_invalid")) from None
+    if not 0 <= window < float("inf"):
+        raise EnsembleError(msg("new_reopen_window_invalid"))
+    if not window:
+        return None
+    current = time.time()
+    recent = []
+    for e in all_ensembles():
+        meta = e.meta()
+        if not meta.get("ended"):
+            continue
+        try:
+            ended_at = time.mktime(time.strptime(meta.get("ended_at", ""), "%Y-%m-%d %H:%M:%S"))
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if 0 <= current - ended_at <= window:
+            recent.append((ended_at, (e.path / "ensemble.json").stat().st_mtime_ns, e.id, e, meta))
+    ordered = ((e, meta) for _, _, _, e, meta in sorted(recent, reverse=True))
+    match = next(_in_directory(cwd, ordered), None)
+    return match[0] if match else None
+
+
+def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = None) -> tuple[str, str | None] | None:
+    """返回处理结果和原指挥终端。传入 scope 时重开已结束的合奏。"""
+    reopening = scope is not None
     with e.lock():
-        if e.meta().get("ended"):
+        meta = e.meta()
+        if bool(meta.get("ended")) != reopening:
             return None
         members = e.members()
         conductor = members.get(CONDUCTOR)
         if not conductor:
             return None
         old = conductor["terminal"]
-        if old == terminal:
+        if old == terminal and not reopening:
             return "reused", old
-        info = hc.get(old) if old else None
-        if info is not None and info.get("state") != "finished":
+        info = hc.get(old) if old and old != terminal else None
+        if not reopening and info is not None and info.get("state") != "finished":
             raise EnsembleError(msg("new_active_conductor", e.id, old))
         caller = hc.get(terminal)
         if not caller or caller.get("state") != "live":
@@ -108,6 +144,13 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str) -> tuple[str, str | None
         for key in ("last_push", "waiter"):
             conductor.pop(key, None)
         e.save_members(members)
+        if reopening:
+            _append(e, members, msg("scribe"), msg("reopen_note"), kind="reopen", notify=[])
+            _append_scope(e, members, meta, scope)
+            meta["ended"] = False
+            meta.pop("ended_at", None)
+            e.save_meta(meta)
+            return "reopened", old if info is not None else None
         return "takeover", old if info is not None else None
 
 
@@ -132,9 +175,10 @@ def end(e: Ensemble) -> list[str]:
     """把合奏标为结束，返回还在场的成员名字。不替指挥让成员离场。"""
     with e.lock():
         meta = e.meta()
-        meta["ended"] = True
-        meta["ended_at"] = now()
-        e.save_meta(meta)
+        if not meta.get("ended"):
+            meta["ended"] = True
+            meta["ended_at"] = now()
+            e.save_meta(meta)
         return [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
 
 
@@ -292,7 +336,10 @@ def _append(e: Ensemble, members: dict, who: str, text: str, *, task: str | None
 def scope_text(scope: dict | None) -> str:
     if not scope:
         return msg("scope_missing")
-    return msg("scope_text", scope["request"], scope["done_when"], scope["left_out"])
+    text = msg("scope_text", scope["request"], scope["done_when"], scope["left_out"])
+    if updated_at := scope.get("updated_at"):
+        text += "\n" + msg("scope_updated", updated_at)
+    return text
 
 
 def update_scope(e: Ensemble, scope: dict) -> None:
@@ -300,12 +347,17 @@ def update_scope(e: Ensemble, scope: dict) -> None:
         meta = e.meta()
         if meta.get("ended"):
             raise EnsembleError(msg("ensemble_ended", e.id))
-        text = scope_text(scope)
-        if meta.get("scope"):
-            text += "\n\n" + msg("scope_previous") + "\n" + scope_text(meta["scope"])
-        _append(e, e.members(), CONDUCTOR, text, kind="scope", notify=[], scope=scope)
-        meta["scope"] = scope
+        _append_scope(e, e.members(), meta, scope)
         e.save_meta(meta)
+
+
+def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict) -> None:
+    scope = {**scope, "updated_at": now()}
+    text = scope_text(scope)
+    if meta.get("scope"):
+        text += "\n\n" + msg("scope_previous") + "\n" + scope_text(meta["scope"])
+    post = _append(e, members, CONDUCTOR, text, kind="scope", notify=[], scope=scope)
+    meta["scope"] = {**scope, "updated_seq": post["seq"]}
 
 
 def _present(members: dict) -> str:
@@ -338,6 +390,8 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
 
         delivered = stats.delivery(e, who)
     with e.lock():
+        if e.meta().get("ended"):
+            raise EnsembleError(msg("ensemble_ended", e.id))
         members, tasks = e.members(), e.tasks()
         reporting = None
         if task_id:

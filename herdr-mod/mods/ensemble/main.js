@@ -87,6 +87,7 @@ const STR = {
     headRight: (n, m, k) => `${n} 位成员在场，${m} 位在工作 · 看板共 ${k} 条`,
     headRightEnded: (n, k) => `共 ${n} 位成员参加 · 看板共 ${k} 条`,
     scope: ["用户原话", "完成标准", "不做的部分"],
+    scopeAge: (age) => `范围更新 · ${age}`,
     headRightNarrow: (k) => `看板共 ${k} 条`,
     staleRead: (n) => `读不到最新的记录，下面是 ${n} 分钟前的`,
     missing: "这场合奏的记录已经不在了，下面是最后一次读到的",
@@ -140,6 +141,8 @@ const STR = {
     endedNote: "这场合奏结束了，上面是完整的记录。",
     unreadTip: (n) => `${n} 还没看这条`,
     scribeTip: "场记是一段自动检查的脚本：大家都停下、又没人收尾时，它会提醒指挥",
+    shareAsk: "已请指挥补写分享文案", shareWaiting: "正在准备分享，最多等指挥两分钟…",
+    sharing: "导出中…", shareTip: "分享：缺文案时先请指挥补写。右键或长按直接导出。文件存到下载文件夹，不上传。", shareError: "导出或显示失败",
     tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", pickTitle: "用哪种乐器演奏", instrument: { harp: "竖琴", piano: "钢琴", celesta: "钢片琴", musicbox: "八音盒", vibes: "颤音琴", marimba: "马林巴", guitar: "吉他", flute: "长笛" }, passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
     waitsFor: (ids) => `要等 ${ids.join("、")} 先完成`, passedFold: (n) => `已通过 ${n}`, droppedFold: (n) => `已作废 ${n}`, taskListFold: (n) => `任务列表 ${n}`,
     noTasks: "还没有任务。",
@@ -186,6 +189,7 @@ const STR = {
     headRight: (n, m, k) => `${plural(n, "member", "members")} here, ${m} working · ${plural(k, "post", "posts")}`,
     headRightEnded: (n, k) => `${plural(n, "member", "members")} took part · ${plural(k, "post", "posts")}`,
     scope: ["User request", "Done when", "Left out"],
+    scopeAge: (age) => `Scope set ${age}`,
     headRightNarrow: (k) => plural(k, "post", "posts"),
     staleRead: (n) => `Can't read the latest records. Showing what was here ${n} min ago.`,
     missing: "This ensemble's records are gone. Showing the last copy read.",
@@ -239,6 +243,8 @@ const STR = {
     endedNote: "This ensemble has ended. The full record is above.",
     unreadTip: (n) => `${n} hasn't read this yet`,
     scribeTip: "The Scribe is a script, not an agent. When everyone has stopped and nobody has wrapped up, it reminds the conductor.",
+    shareAsk: "Asked the conductor to finish share captions", shareWaiting: "Preparing to share. Waiting up to two minutes for the conductor…",
+    sharing: "Saving…", shareTip: "Share · Ask the conductor for missing captions. Right-click or hold to save immediately to Downloads. No upload.", shareError: "Could not save or reveal files",
     tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", pickTitle: "Instrument to play with", instrument: { harp: "Harp", piano: "Piano", celesta: "Celesta", musicbox: "Music box", vibes: "Vibraphone", marimba: "Marimba", guitar: "Guitar", flute: "Flute" }, passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
     waitsFor: (ids) => `Waits for ${ids.join(", ")}`, passedFold: (n) => `Passed · ${n}`, droppedFold: (n) => `Dropped · ${n}`, taskListFold: (n) => `Task list · ${n}`,
     noTasks: "No tasks yet.",
@@ -939,6 +945,30 @@ export default class EnsembleBoard extends View {
       }
       if (message) this.failAnswer(q, text, message);
       else this.armPendingCheck(cx, q, text, 15000);
+      cx.notify();
+    });
+  }
+
+  shareStaff(cx, immediate = false) {
+    if (this.sharing || !this.dir) return;
+    this.sharing = immediate ? W.sharing : W.shareWaiting;
+    this.shareNotice = null;
+    this.shareError = null;
+    cx.notify();
+    const id = this.dir.split("/").pop();
+    const args = ["share", "-e", id, "-o", `~/Downloads/${id}-${Date.now()}.mp4`, "--reveal"];
+    if (!immediate) args.push("--ask");
+    cx.spawn(async (cx) => {
+      try {
+        let r;
+        try { r = await exec(`${this.dir}/bin/ens`, args, { timeout: 390000 }); } catch { /* try PATH */ }
+        if (!r || r.code === 2) r = await exec("ens", args, { timeout: 390000 });
+        if (r.code !== 0 || !r.stdout.trim()) throw new Error(r.stderr || W.shareError);
+        this.shareNotice = (r.stderr || "").trim().split("\n").pop();
+      } catch (err) {
+        this.shareError = String(err.message || err).split("\n")[0];
+      }
+      this.sharing = false;
       cx.notify();
     });
   }
@@ -1785,7 +1815,25 @@ export default class EnsembleBoard extends View {
         })
         .on_mouse_down("right", (e, cx) => { if (this.pickerOpen) { this.pickerOpen = false; cx.notify(); } else this.openPicker(cx); });
     }
-    const rows = [this.sectionTitle(t, W.tasks, h_flex().gap(6).items_center().child(play)
+    const share = div().id("staff-share").flex().items_center().justify_center().w(18).h(18).rounded(4)
+      .tooltip(this.shareError || this.sharing || this.shareNotice || W.shareTip)
+      .child(svg(`${ASSETS}action-share.svg`).size(12).text_color(this.shareError ? t.blocked : this.sharing ? t.working : t.dim));
+    if (!this.sharing) share.cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", (e, cx) => {
+        const token = this.sharePress = {};
+        cx.timer.after(450, (cx) => {
+          if (this.sharePress !== token) return;
+          this.sharePress = null;
+          this.shareStaff(cx, true);
+        });
+      })
+      .on_mouse_up("left", (e, cx) => {
+        if (!this.sharePress) return;
+        this.sharePress = null;
+        this.shareStaff(cx);
+      })
+      .on_mouse_down("right", (e, cx) => { this.sharePress = null; this.shareStaff(cx, true); });
+    const rows = [this.sectionTitle(t, W.tasks, h_flex().gap(6).items_center().child(play).child(total ? share : div())
       .child(div().text_size(11).text_color(t.dim).child(W.passedOf(counts.accepted ?? 0, total))))];
     if (!total) return v_flex().gap(6).children([...rows, div().text_size(12).text_color(t.dim).px(2).child(W.noTasks)]);
     if (this.pickerOpen && !this.playing) rows.push(this.pickerView(t));
@@ -1917,8 +1965,15 @@ export default class EnsembleBoard extends View {
       .child(p ? div().text_size(11).text_color(t.dim).flex_none().child(`#${p.seq}  ${clock(p.time)}`) : div());
   }
 
-  // 这条帖子是不是三种事件之一；是的话返回要画的行
+  // 事件帖子只画一行。
   eventOf(t, p) {
+    if (p.kind === "share_request") {
+      return this.eventRow(t, `p-${p.seq}`, svg(`${ASSETS}action-share.svg`).size(14).text_color(t.dim), W.shareAsk, p);
+    }
+    if (p.kind === "reopen") {
+      const icon = svg(`${ASSETS}event-enter.svg`).size(16).text_color(t.muted);
+      return this.eventRow(t, `p-${p.seq}`, icon, p.text, p);
+    }
     if (p.kind === "accept" || tagOf(p) === "accepted") {
       const icon = svg(`${ASSETS}event-pass.svg`).size(16).text_color(t.done);
       return this.eventRow(t, `p-${p.seq}`, icon, W.passEvent(p.task ?? stripLead(p.text)), p);
@@ -2111,12 +2166,16 @@ export default class EnsembleBoard extends View {
   scopeView(t) {
     const scope = this.meta?.scope;
     if (!scope) return div();
+    const age = ago(scope.updated_at);
     const box = v_flex().flex_none().px(14).py(4).bg(t.chrome).border_b(1).border_color(t.border);
     [scope.request, scope.done_when, scope.left_out].forEach((value, i) => {
       const omitted = i === 2 && !/^(nothing|无)[.。]?$/i.test(value.trim());
       box.child(h_flex().id(`scope-${i}`).gap(8).items_center().text_size(12).tooltip(value)
         .child(div().flex_none().text_color(omitted ? t.ansi3 : t.muted).child(W.scope[i]))
-        .child(div().min_w(0).truncate().text_color(omitted ? t.ansi3 : t.foreground).child(value.replace(/\s+/g, " "))));
+        .child(div().flex_1().min_w(0).truncate().text_color(omitted ? t.ansi3 : t.foreground).child(value.replace(/\s+/g, " ")))
+        .children(i === 0 && age ? [
+          div().id("scope-age").flex_none().text_size(11).text_color(t.dim).tooltip(scope.updated_at).child(W.scopeAge(age)),
+        ] : []));
     });
     return box;
   }

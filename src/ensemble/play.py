@@ -51,14 +51,14 @@ def position(task_id: str) -> int:
     return MELODY[(n - 1) % len(MELODY)]
 
 
-def notes(e: Ensemble) -> list[tuple[int, float, int, bool]]:
-    """按谱从左到右：(MIDI 音高, 几拍, 力度, 是不是一组的第一个音)。"""
+def staff(e: Ensemble, data=None) -> list[tuple[int, str, str]]:
+    """按谱从左到右的 (位置, 状态, 编号)，保留升号前的位置供绘图。"""
     number = lambda k: int(k["id"].split("-")[-1]) if k["id"].split("-")[-1].isdigit() else 0
-    live = sorted((k for k in e.tasks()["tasks"] if k["state"] != "dropped"), key=number)
-    out: list[tuple[int, float, int, bool]] = []
-    for i, k in enumerate(k for k in live if k["state"] == "accepted"):
-        first = i % 4 == 0
-        out.append((_KEYS[position(k["id"])], 0.5, 76 if first else 62, first))
+    live = sorted((k for k in (data or e.tasks())["tasks"] if k["state"] != "dropped"), key=number)
+    out = []
+    for k in live:
+        if k["state"] == "accepted":
+            out.append((position(k["id"]), "accepted", k["id"]))
     # 正在奏的：一位在场成员一列，顺序和成员卡一样；离场成员留下的合成最后一列。一列一个音，取这一列最要紧的状态。
     members = e.members()
     order = [name for name, m in members.items() if name != CONDUCTOR and not m.get("dismissed")]
@@ -70,12 +70,30 @@ def notes(e: Ensemble) -> list[tuple[int, float, int, bool]]:
     for key in sorted(columns, key=lambda name: order.index(name) if name in order else len(order)):
         tasks = columns[key]
         state = min((k["state"] for k in tasks), key=rank.get)
-        pitch = _KEYS[position(tasks[0]["id"])] + (1 if state == "returned" else 0)  # 退回修改的谱上带升号
-        out.append((pitch, 1.0 if state == "reported" else 2.0, 84, True))
+        out.append((position(tasks[0]["id"]), state, tasks[0]["id"]))
     waiting = [k for k in live if k["state"] == "open"]
     for k in waiting[:_OPEN_LIMIT]:
-        out.append((_KEYS[position(k["id"])], 4.0, 50, True))
+        out.append((position(k["id"]), "open", k["id"]))
     return out
+
+
+def score(staff_notes: list[tuple[int, str, str]]) -> list[tuple[int, float, int, bool]]:
+    """按谱从左到右：(MIDI 音高, 几拍, 力度, 是不是一组的第一个音)。"""
+    out = []
+    for i, (pos, state, _) in enumerate(staff_notes):
+        pitch = _KEYS[pos] + (state == "returned")
+        if state == "accepted":
+            first = i % 4 == 0
+            out.append((pitch, 0.5, 76 if first else 62, first))
+        elif state == "open":
+            out.append((pitch, 4.0, 50, True))
+        else:
+            out.append((pitch, 1.0 if state == "reported" else 2.0, 84, True))
+    return out
+
+
+def notes(e: Ensemble) -> list[tuple[int, float, int, bool]]:
+    return score(staff(e))
 
 
 def _vlq(n: int) -> bytes:

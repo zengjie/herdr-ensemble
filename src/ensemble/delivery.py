@@ -62,6 +62,37 @@ class Delivery:
         self._working_since: float | None = None
         self._conductor_turn: int | None = None
         self._reminded_activity: int | None = None
+        self._scope_board_size = None
+
+    def check_scope(self) -> None:
+        # 范围更新、验收以及作废任务都会写看板。
+        size = self.ens.board_path.stat().st_size
+        if size == self._scope_board_size:
+            return
+        with self.ens.lock(), using_language(self.lang):
+            self._remind_scope()
+        self._scope_board_size = size
+
+    def _remind_scope(self) -> None:
+        meta = self.ens.meta()
+        scope = meta.get("scope") or {}
+        version = scope.get("updated_seq")
+        if meta.get("ended") or version is None:
+            return
+        if scope["left_out"].strip().casefold().rstrip(".。") in ("nothing", "无"):
+            return
+        tasks = self.ens.tasks()["tasks"]
+        if any(t["state"] in ("open", "claimed", "returned") for t in tasks):
+            return
+        posts = self.ens.posts(since=version)
+        if not any(p.get("kind") == "accept" for p in posts):
+            return
+        if any(p.get("kind") == "scope_stale" and p.get("scope_seq") == version for p in posts):
+            return
+        text = (f"@{CONDUCTOR} The scope's Left out line may no longer be true. "
+                "Run ens scope with --request, --done-when and --left-out to update or restate the scope "
+                "and reset this reminder.")
+        ops._append(self.ens, self.ens.members(), msg("scribe"), text, kind="scope_stale", scope_seq=version)
 
     def check_conductor_work(self, now: float, info: dict | None) -> None:
         status = (info or {}).get("status") or {}
@@ -218,6 +249,7 @@ class Delivery:
 
     def deliver_once(self) -> int:
         """检查一轮，返回送出的通知条数。"""
+        self.check_scope()
         self._read_new_posts()
         if not self._mentions:
             return 0

@@ -1,6 +1,7 @@
 """通过 ens new 验证复用、交接和显式另开。"""
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -92,7 +93,7 @@ def test_most_recent_board_activity_wins_and_lists_others(w):
     assert f"ens read -e {first.id}" in guide
 
 
-def test_same_git_root_and_resolved_paths_but_ended_ensembles_are_ignored(w, monkeypatch):
+def test_same_git_root_and_resolved_paths_for_reuse_and_reopen(w, monkeypatch):
     subprocess.run(["git", "init", "-q"], cwd=w.workdir, check=True)
     folder_a = w.workdir / "a"
     folder_b = w.workdir / "b"
@@ -108,8 +109,116 @@ def test_same_git_root_and_resolved_paths_but_ended_ensembles_are_ignored(w, mon
     assert first in w.ok("guide")
     w.ok("end")
     assert first not in w.ok("guide")
-    w.ok("new", "结束后可以另开")
-    assert len(store.all_ensembles()) == 2
+    assert f"已重开结束的合奏 {first}" in w.ok("new", "继续同一场")
+    assert len(store.all_ensembles()) == 1
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == first
+
+
+def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
+    from ensemble import cli
+
+    w.ok("new", "Original", "--lang", "en")
+    e = store.Ensemble(w.dir)
+    w.ok("task", "Finished task")
+    member = w.add("dev", task="E-1")
+    w.ok("read", term=member)
+    w.ok("post", "--task", "E-1", "@conductor [done] Finished", term=member)
+    w.ok("accept", "E-1")
+    w.ok("post", "[done] Previous round")
+    w.ok("end", "--dismiss-all")
+    rejected, _, err = w.ens("post", "-e", e.id, "While ended")
+    assert rejected and "ended" in err
+    before = e.meta()
+    posts = e.posts()
+    tasks = e.tasks()
+    dismissed = e.members()["dev"]
+    assert dismissed["dismissed"]
+    add_terminal(w)
+    w.hc_edit(lambda s: s["terminals"]["t1"]["labels"].update({"ensemble.conductor": "other-ensemble"}))
+    spawned = []
+
+    def spawn(ensemble):
+        spawned.append((ensemble.id, ensemble.meta()["ended"], ensemble.members()["conductor"]["terminal"]))
+        return 123456
+
+    monkeypatch.delenv("ENSEMBLE_NO_DELIVERY")
+    monkeypatch.setattr(cli, "spawn_delivery", spawn)
+    out = w.ok("new", "Different", "--request", "-", "--done-when", "New tests pass",
+               "--left-out", "Deployment", term="t2", stdin="Another request\nSecond line")
+    assert out.startswith(f"Reopened ended ensemble {e.id} with terminal t2 as conductor.")
+    assert "Kept the original title “Original”." in out
+    assert all(text in out for text in ("E-1 accepted", f"ens tasks -e {e.id}", f"ens recap -e {e.id}"))
+    assert spawned == [(e.id, False, "t2")]
+    assert e.members()["dev"] == dismissed
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == "other-ensemble"
+    assert w.hc()["terminals"]["t2"]["labels"] == {"ensemble.conductor": e.id, "other": "keep"}
+    assert e.tasks() == tasks
+    meta = e.meta()
+    assert meta["ended"] is False and "ended_at" not in meta
+    assert meta["title"] == before["title"] and meta["lang"] == "en"
+    assert e.posts()[:-2] == posts
+    reopened, scope = e.posts()[-2:]
+    assert meta["scope"] == {
+        "request": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Deployment",
+        "updated_at": scope["scope"]["updated_at"], "updated_seq": scope["seq"],
+    }
+    assert (reopened["agent"], reopened["kind"], reopened["mentions"]) == ("Scribe", "reopen", [])
+    assert scope["kind"] == "scope" and {**scope["scope"], "updated_seq": scope["seq"]} == meta["scope"]
+    assert before["scope"]["request"] in scope["text"]
+    for command in ("tasks", "recap"):
+        assert "Finished task" in w.ok(command, term="t2")
+    assert w.ens("wait", "--done", "--timeout", "0", term="t2")[0] != 0
+    assert "E-2" in w.ok("task", "Follow-up", term="t2")
+    w.ok("post", "[done] Follow-up finished", term="t2")
+    assert "Follow-up finished" in w.ok("wait", "--done", "--timeout", "0", term="t2")
+
+
+@pytest.mark.parametrize("age,window,separate,reopens", [
+    (11 * 3600, None, False, True),
+    (13 * 3600, None, False, False),
+    (13 * 3600, "50400", False, True),
+    (0, "0", False, False),
+    (0, None, True, False),
+])
+def test_reopen_window_and_separate(w, monkeypatch, age, window, separate, reopens):
+    monkeypatch.delenv("ENSEMBLE_REOPEN_WINDOW", raising=False)
+    w.ok("new", "Original", "--lang", "en")
+    e = store.Ensemble(w.dir)
+    w.ok("end")
+    e.save_meta(dict(e.meta(), ended_at=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - age))))
+    env = {"ENSEMBLE_REOPEN_WINDOW": window} if window is not None else None
+    args = ["--separate"] if separate else []
+    out = w.ok("new", "Original", "--lang", "en", *args, env=env)
+    prefix = f"Reopened ended ensemble {e.id}" if reopens else "Created ensemble"
+    assert out.startswith(prefix)
+    assert "Kept the original title" not in out
+    assert e.meta()["ended"] is not reopens
+    assert len(store.all_ensembles()) == (1 if reopens else 2)
+
+
+def test_most_recent_end_wins_and_open_reuse_takes_priority(w):
+    w.start()
+    first = store.Ensemble(w.dir)
+    first.save_meta(dict(first.meta(), created="2000-01-01 00:00:00"))
+    add_terminal(w)
+    w.ok("new", "另开", "--separate", term="t2")
+    second = next(e for e in store.all_ensembles() if e.id != first.id)
+    w.ok("end", "-e", second.id, term="t2")
+    second.save_meta(dict(second.meta(), ended_at=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 30))))
+    assert f"正在复用合奏 {first.id}" in w.ok("new", "继续")
+    w.ok("end", "-e", first.id)
+    assert f"已重开结束的合奏 {first.id}" in w.ok("new", "继续", term="t2")
+    assert second.meta()["ended"]
+
+
+def test_reopen_requires_complete_scope(w):
+    w.start()
+    e = store.Ensemble(w.dir)
+    w.ok("end")
+    before = (e.meta(), e.members(), e.posts())
+    code, _, err = w.ens("new", "继续", "--request", "还有事")
+    assert code and "--done-when" in err
+    assert (e.meta(), e.members(), e.posts()) == before
 
 
 def test_unrelated_non_git_directories_can_each_start(w, monkeypatch):
@@ -121,6 +230,18 @@ def test_unrelated_non_git_directories_can_each_start(w, monkeypatch):
     monkeypatch.chdir(folder)
     assert first not in w.ok("guide")
     w.ok("new", "另一目录", term="t2")
+    assert len(store.all_ensembles()) == 2
+
+
+def test_ended_ensemble_in_another_directory_is_not_reopened(w, monkeypatch):
+    w.start()
+    first = store.Ensemble(w.dir)
+    w.ok("end")
+    folder = w.workdir / "nested"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert "已建立" in w.ok("new", "另一目录")
+    assert first.meta()["ended"]
     assert len(store.all_ensembles()) == 2
 
 

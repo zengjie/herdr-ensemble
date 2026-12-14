@@ -93,7 +93,8 @@ def test_a_clearly_higher_return_rate_with_enough_samples_gives_a_suggestion_and
     out = w.ok("stats", term=None)
     assert "建议（ens 不会自己改线）" in out and "300k 以上一档的打回率是 67%（6 次）" in out and "8%（12 次）" in out
     assert "ens ask" in out and '"claude:opus": 300000' in out and "第一道线设到 300k" in out
-    assert sorted(p.name for p in w.root.iterdir()) == before and not (w.root / "context-limits.json").exists()
+    assert {p.name for p in w.root.iterdir()} == {*before, "usage.jsonl", "usage.lock"}
+    assert not (w.root / "context-limits.json").exists()
 
 
 def test_no_suggestion_when_samples_are_few_gap_is_small_or_the_line_is_already_earlier(w):

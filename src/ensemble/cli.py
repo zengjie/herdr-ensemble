@@ -5,7 +5,7 @@ import argparse
 import os
 import sys
 
-from . import agents, ops, roles, store, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
+from . import agents, ops, roles, store, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
 from .messages import agent_msg, environment_language, language, msg, using_language
 from .hc import Hc, HcError
 from .store import CONDUCTOR, EnsembleError
@@ -20,6 +20,8 @@ def _terminal() -> str | None:
 
 def _ensemble(args) -> store.Ensemble:
     e = store.find(args.ensemble or os.environ.get("ENSEMBLE_ID"), _terminal())
+    if (invocation := usage.current.get()) is not None:
+        invocation.identify(e)
     language.set(e.meta().get("lang", "zh"))
     return e
 
@@ -128,6 +130,23 @@ def cmd_scope(args) -> int:
     return 0
 
 
+def _resume_conductor(e: store.Ensemble, terminal: str, old: str | None) -> int | None:
+    from . import conductor_activity
+
+    conductor_activity.record(terminal)
+    if old:
+        _conductor_label(e, clear=True, terminal=old)
+    _conductor_label(e, terminal=terminal)
+    if os.environ.get("ENSEMBLE_NO_DELIVERY"):
+        return None
+    from . import delivery
+
+    _, pid, note = delivery.restart(e, spawn_delivery)
+    if note:
+        print(note, file=sys.stderr)
+    return pid
+
+
 def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
     candidates = ops.active_in_directory(cwd)
     hc = Hc()
@@ -143,25 +162,29 @@ def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
             if result is None:
                 continue
             action, old = result
-            pid = None
-            if action == "takeover":
-                from . import conductor_activity
-
-                conductor_activity.record(terminal)
-                if old:
-                    _conductor_label(e, clear=True, terminal=old)
-                _conductor_label(e)
-                if not os.environ.get("ENSEMBLE_NO_DELIVERY"):
-                    from . import delivery
-                    previous, pid, note = delivery.restart(e, spawn_delivery)
-                    if previous and note:
-                        print(note, file=sys.stderr)
+            pid = _resume_conductor(e, terminal, old) if action == "takeover" else None
             print(msg(f"new_{action}", e.id, terminal))
             print(msg("new_arguments_ignored", e.id))
             if others:
                 print(msg("new_other_ensembles", others))
             return _print_status(e, False, spawned_pid=pid)
     return None
+
+
+def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict) -> int | None:
+    meta = e.meta()
+    with using_language(meta.get("lang", "zh")):
+        result = ops.reuse_conductor(e, Hc(), terminal, scope=scope)
+        if result is None:
+            return None
+        action, old = result
+        pid = _resume_conductor(e, terminal, old)
+        print(msg(f"new_{action}", e.id, terminal))
+        if title != meta["title"]:
+            print(msg("new_reopen_title_kept", meta["title"]))
+        states = msg("separator").join(f"{t['id']} {t['state']}" for t in e.tasks()["tasks"])
+        print(msg("new_reopen_tasks", states or msg("none"), e.id))
+        return _print_status(e, False, spawned_pid=pid)
 
 
 def cmd_new(args) -> int:
@@ -176,6 +199,9 @@ def cmd_new(args) -> int:
     with store.creation_lock():
         if not args.separate and (result := _reuse_ensemble(term, cwd)) is not None:
             return result
+        if not args.separate and (ended := ops.recent_ended_in_directory(cwd)) is not None:
+            if (result := _reopen_ensemble(ended, term, args.title, scope)) is not None:
+                return result
         e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace)
     _conductor_label(e)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
@@ -344,6 +370,19 @@ def cmd_roles(args) -> int:
     return 0
 
 
+def cmd_quip(args) -> int:
+    from . import quips
+    e = _ensemble(args)
+    ops.require_conductor(e, _terminal(), msg("quip_action"))
+    return quips.save(e, args.key, args.text)
+
+
+def cmd_share(args) -> int:
+    from . import share
+    return share.run(_ensemble(args), args.output, args.instrument, args.no_title, args.no_danmaku,
+                     terminal=_terminal(), ask=args.ask, reveal=args.reveal)
+
+
 def cmd_play(args) -> int:
     from . import play
     return play.run(_ensemble(args), instrument=args.instrument, as_midi=args.midi, save=args.save)
@@ -469,6 +508,21 @@ def cmd_status(args) -> int:
     return _print_status(_ensemble(args), args.all)
 
 
+def cmd_survey(args) -> int:
+    import json
+    import time
+
+    from . import survey
+
+    selected = _ensemble(args) if args.ensemble else None
+    report = survey.collect(selected, args.since, hc=Hc(), now=time.time())
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        survey.print_report(report)
+    return 0
+
+
 def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None = None) -> int:
     from . import context
 
@@ -541,6 +595,8 @@ def cmd_wait(args) -> int:
         raise EnsembleError(msg("wait_member"))
     result = wait.run(e, who, timeout=args.timeout, follow=args.follow, done=args.done)
     _remind(e, who)
+    if result == wait.EXIT_TIMEOUT and (invocation := usage.current.get()) is not None:
+        invocation.outcome = "wait_timeout"
     return result
 
 
@@ -607,23 +663,24 @@ def cmd_dismiss(args) -> int:
 
 def cmd_end(args) -> int:
     e = _ensemble(args)
-    ops.require_conductor(e, _terminal(), msg("end_action"))
-    present = [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
-    if present and not args.dismiss_all:
-        raise EnsembleError(msg("end_members", msg("separator").join(present)))
-    hc = Hc()
-    for name in present:  # 带 --dismiss-all 时：逐位离场，任何一位失败（例如工作区里有没合入的改动）就停下，不结束合奏
-        ops.dismiss(e, hc, name)
-    ops.end(e)
-    _conductor_label(e, clear=True)
-    pid = ops.delivery_pid(e)
-    if pid:
-        import signal
+    with store.creation_lock():  # 重开要等收场清完标签和投递进程
+        ops.require_conductor(e, _terminal(), msg("end_action"))
+        present = [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
+        if present and not args.dismiss_all:
+            raise EnsembleError(msg("end_members", msg("separator").join(present)))
+        hc = Hc()
+        for name in present:  # 任何一位离场失败就停下，不结束合奏
+            ops.dismiss(e, hc, name)
+        ops.end(e)
+        _conductor_label(e, clear=True)
+        pid = ops.delivery_pid(e)
+        if pid:
+            import signal
 
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
     print(msg("ended", e.id, e.path))
     return 0
 
@@ -646,8 +703,36 @@ class _Version(argparse._VersionAction):
         super().__call__(parser, namespace, values, option_string)
 
 
+class _UsageParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):
+        if (invocation := usage.current.get()) is not None and self.prog.startswith("ens "):
+            invocation.command = self.prog.removeprefix("ens ")
+        return super().parse_known_args(args, namespace)
+
+    def _parse_optional(self, arg_string):
+        parsed = super()._parse_optional(arg_string)
+        if parsed and (invocation := usage.current.get()) is not None:
+            # Python 3.11 returns one tuple. Newer argparse returns a list.
+            candidates = parsed if isinstance(parsed, list) else [parsed]
+            if len(candidates) == 1 and candidates[0][0] is not None:
+                invocation.options.add(candidates[0][1])
+        return parsed
+
+    def _get_values(self, action, arg_strings):
+        value = super()._get_values(action, arg_strings)
+        if action.dest == "ensemble" and (invocation := usage.current.get()) is not None:
+            invocation.ensemble_hint = value
+        return value
+
+    def error(self, message):
+        if (invocation := usage.current.get()) is not None:
+            # argparse can quote the rejected argument, including free text.
+            invocation.parse_error = msg("usage_argument_error")
+        super().error(message)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ens", description=msg("description"))
+    p = _UsageParser(prog="ens", description=msg("description"))
     p.add_argument("--version", action=_Version)
     sub = p.add_subparsers(dest="command", required=True, metavar=msg("command"))
 
@@ -735,6 +820,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     command("recap", cmd_recap, msg("recap_help"))
 
+    s = command("quip", cmd_quip, msg("quip_help"))
+    s.add_argument("key", nargs="?", help=msg("quip_usage"))
+    s.add_argument("text", nargs="?")
+
+    s = command("share", cmd_share, msg("share_help"))
+    s.add_argument("-o", "--output", help=msg("share_output"))
+    s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
+    s.add_argument("--ask", action="store_true", help=msg("share_ask"))
+    s.add_argument("--reveal", action="store_true", help=msg("share_reveal"))
+    s.add_argument("--no-danmaku", action="store_true", help=msg("share_no_danmaku"))
+    s.add_argument("--no-title", action="store_true", help=msg("share_no_title"))
+
     s = command("play", cmd_play, msg("play_help"))
     # 音色名在这里写一遍，建参数表时不必导入 play.py；测试保证它和 play.INSTRUMENTS 一致
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
@@ -766,6 +863,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("status", cmd_status, msg("status_help"))
     s.add_argument("--all", action="store_true", help=msg("all_members"))
+
+    from .survey import duration
+
+    s = command("survey", cmd_survey, msg("survey_help"))
+    s.add_argument("--since", type=duration, metavar=msg("survey_duration_arg"), help=msg("survey_since_help"))
+    s.add_argument("--json", action="store_true", help=msg("survey_json_help"))
 
     command("tasks", cmd_tasks, msg("tasks"))
 
@@ -813,21 +916,39 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     from . import conductor_activity
 
-    activity = conductor_activity.record(_terminal())
-    args = build_parser().parse_args(argv)
+    invocation = usage.Invocation(_terminal())
+    token = usage.current.set(invocation)
+    code, error = 1, None
     try:
+        activity = conductor_activity.record(_terminal())
+        args = build_parser().parse_args(argv)
         with using_language(getattr(args, "lang", None) or environment_language()):
             try:
                 if args.func is cmd_wait:
                     with conductor_activity.hold_wait(activity, follow=args.follow):
-                        return args.func(args)
-                return args.func(args)
+                        code = args.func(args)
+                else:
+                    code = args.func(args)
             except PermissionError as err:
-                # 常见原因：agent 的沙箱（例如 codex 的 workspace-write）不让写 ens 的状态目录。
+                # 常见原因：agent 的沙箱不让写 ens 的状态目录。
                 raise EnsembleError(msg("state_not_writable", err.filename or err, store.state_root())) from err
+        return code
     except (EnsembleError, HcError) as err:
+        error = err
         print(f"ens: {err}", file=sys.stderr)
         return 1
+    except SystemExit as err:
+        code = err.code if isinstance(err.code, int) else (1 if err.code is not None else 0)
+        raise
+    except KeyboardInterrupt as err:
+        code, error = 130, err
+        raise
+    except BaseException as err:
+        error = err
+        raise
+    finally:
+        usage.current.reset(token)
+        invocation.finish(code, error)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,9 @@ import subprocess
 import sys
 import time
 
-from ensemble import conductor_activity, delivery, store
+import pytest
+
+from ensemble import conductor_activity, delivery, ops, store
 from ensemble.hc import Hc
 
 
@@ -153,6 +155,61 @@ def wait_for(cond, timeout=10):
 
 def work_reminders(w):
     return [p for p in w.board() if p.get("kind") == "conductor_work"]
+
+
+def scope_reminders(w):
+    return [p for p in w.board() if p.get("kind") == "scope_stale"]
+
+
+def test_stale_scope_reminds_once_and_restatement_resets_it(w, monkeypatch):
+    # Ordering must still work when the scope updates and acceptances share a timestamp.
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:01:00")
+    fields = ("--request", "Fix it", "--done-when", "Tests pass", "--left-out", "Skip art")
+    w.ok("new", "Test", "--lang", "zh", *fields)
+    once(w)
+    assert not scope_reminders(w)
+
+    dev = w.add("dev")
+    w.ok("post", "@conductor [done] Fixed", term=dev)
+    w.ok("task", "More work")
+    w.ok("accept", "E-1")
+    once(w)
+    assert not scope_reminders(w)
+    next_dev = w.add("next", task="E-2")
+    once(w)
+    assert not scope_reminders(w)
+
+    w.ok("post", "@conductor [done] Fixed", term=next_dev)
+    w.ok("accept", "E-2")
+    w.set_status("t1", "idle")
+    sent = once(w)
+    first, = scope_reminders(w)
+    assert first["agent"] == "场记" and first["mentions"] == ["conductor"]
+    assert "Left out line may no longer be true" in first["text"]
+    assert "ens scope with --request, --done-when and --left-out" in first["text"]
+    assert sent[0][0] == "t1" and f"#{first['seq']}" in sent[0][1]
+    once(w)
+    assert scope_reminders(w) == [first]
+
+    w.ok("scope", *fields)
+    once(w)
+    assert scope_reminders(w) == [first]
+    last = w.add("last")
+    w.ok("post", "@conductor [done] Fixed", term=last)
+    w.ok("accept", "E-3")
+    once(w)
+    once(w)
+    assert len(scope_reminders(w)) == 2
+
+
+@pytest.mark.parametrize("left_out", [" Nothing. ", "无。"])
+def test_scope_with_nothing_left_out_does_not_remind(w, left_out):
+    w.ok("new", "Test", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", left_out)
+    dev = w.add("dev")
+    w.ok("post", "@conductor [done] Fixed", term=dev)
+    w.ok("accept", "E-1")
+    once(w)
+    assert not scope_reminders(w)
 
 
 def test_conductor_work_reminder_needs_a_new_command_to_repeat(w):

@@ -244,23 +244,40 @@ def test_status_stays_fast_with_five_members_and_a_50mb_session(w, home, monkeyp
         (w.tmp / "terms" / f"{addr}.json").write_text(json.dumps(rec))
     monkeypatch.setenv("ENSEMBLE_HC", str(fast))
 
+    # 记录 context.scan 对这份会话文件实际读了多少字节，不依赖机器负载或调度延迟。
+    reads = []
+    original_lines = context._lines
+
+    def counted_lines(f, start, end, state):
+        reads.append((os.fstat(f.fileno()).st_ino, end - start))
+        yield from original_lines(f, start, end, state)
+
+    monkeypatch.setattr(context, "_lines", counted_lines)
+
     def run():
         start = time.perf_counter()
         out = w.ok("status")
         return time.perf_counter() - start, out
 
-    cold, out = run()  # 没有 context.json：大文件从头读一遍
-    assert "8k 2500次" in out  # 最后一次调用的 1 + 7499 个 token
-    best = min(run()[0] for _ in range(5))
-    assert min(cold, best) < 0.15, (cold, best)
-    # 投递进程写过 context.json 之后，只读新增的部分
-    e = store.Ensemble(w.dir)
-    d = delivery.Delivery(e, Hc())
-    d.check_context(0)
+    # 小文件和大文件都从已有 offset 增量读同一条追加消息。
+    small = w.tmp / "small.jsonl"
+    small.write_text(assistant("small", (1, 5000, 0)) + "\n", encoding="utf-8")
+    small_state = context.scan("claude", small, None) | {"path": str(small)}
+    with open(small, "a", encoding="utf-8") as f:
+        f.write(assistant("small-tail", (1, 5001, 0)) + "\n")
+    reads.clear()
+    context.scan("claude", small, small_state)
+    small_read = reads.pop()[1]
+
+    big_state = context.scan("claude", target, None) | {"path": str(target)}
+    assert big_state["tokens"] == 7500 and big_state["calls"] == 2500
     with open(target, "a") as f:
         f.write(assistant("tail", (1, 9999, 0)) + "\n")
-    warm = min(run()[0] for _ in range(5))
-    assert warm < 0.15 and "10k 2501次" in run()[1], warm
+    reads.clear()
+    big_after = context.scan("claude", target, big_state)
+    target_reads = [size for inode, size in reads if inode == os.stat(target).st_ino]
+    assert target_reads and max(target_reads) <= small_read * 4 + 1024, target_reads
+    assert big_after["tokens"] == 10000 and big_after["calls"] == 2501
 
 
 # context.json 和提醒 ---------------------------------------------------------

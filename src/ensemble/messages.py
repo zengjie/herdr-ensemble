@@ -46,6 +46,31 @@ def language_rule() -> str:
 
 
 MESSAGES = {
+    "role_help": {"zh": '按成员的工作选模型和思考强度', "en": 'Select model and reasoning effort for the member’s role.'},
+    "roles_help": {"zh": '显示按角色选模型和思考强度的设置', "en": 'Show model and reasoning effort settings by role.'},
+    "role_column": {"zh": '角色', "en": 'Role'},
+    "role_model_column": {"zh": '模型', "en": 'Model'},
+    "role_effort_column": {"zh": '思考强度', "en": 'Reasoning effort'},
+    "role_builtin": {"zh": '内置', "en": 'built-in'},
+    "role_custom": {"zh": 'roles.json', "en": 'roles.json'},
+    "role_program_default": {"zh": '程序默认', "en": 'program default'},
+    "role_missing": {
+        "zh": '{0} 的 {1} 角色还没有默认设置。未指定的选项使用程序默认值，可以在 roles.json 里加。',
+        "en": '{0} has no defaults for the {1} role. Omitted options use the program defaults. You can add them in roles.json.',
+    },
+    "role_file_error": {"zh": '无法读取 {0}：{1}', "en": 'Cannot read {0} ({1}).'},
+    "role_file_shape": {
+        "zh": '{0} 应为按程序和角色分组的 JSON 对象。',
+        "en": '{0} must be a JSON object organized by program and role.',
+    },
+    "role_file_entry": {
+        "zh": '{0} 里的 {1}/{2} 设置无效。请使用已知角色，model 和 effort 必须是非空字符串。',
+        "en": 'Invalid settings for {1}/{2} in {0}. Use a known role and non-empty strings for model and effort.',
+    },
+    "role_model_unavailable": {
+        "zh": '成员 {0} 启动失败。Codex 拒绝了 {1} 角色查到的模型 {2}。请修改 roles.json 或加 --model。',
+        "en": 'Member {0} failed to start. Codex rejected model {2}, selected for the {1} role. Edit roles.json or pass --model.',
+    },
     "agent_parse": {"zh": '--agent 的命令行解析不了：{0}', "en": 'Cannot parse --agent ({0})'},
     "agent_empty": {"zh": '--agent 是空的', "en": '--agent cannot be empty.'},
     "agent_options": {
@@ -982,6 +1007,32 @@ MESSAGES.update({
     "setup_other": {
         "zh": '用别的命令行启动的 agent 没有这条命令：对它说「运行 ens guide 并照做，任务是：……」。',
         "en": 'An agent started from another command has no such command. Tell it: "Run ens guide and follow it. The task is: ...".',
+    },
+    "preflight_no_hc": {
+        "zh": '找不到 hc 命令（{0}）。Ensemble 靠 Herdr 的 hc 启动成员、给成员送信；请先安装并打开 Herdr，或者把 hc 所在目录加进 PATH。',
+        "en": 'Cannot find hc ({0}). Ensemble uses Herdr’s hc to start members and deliver posts. Install and open Herdr, or add the folder that holds hc to PATH.',
+    },
+    "preflight_terminal_unknown": {
+        "zh": 'hc 不认识终端 {0}（HC_TERMINAL_ID 的值）。这个 shell 可能不是 Herdr 直接开的，或者 Herdr 重启过。请在 Herdr 里新开一个终端再试。',
+        "en": 'hc does not know terminal {0} (the value of HC_TERMINAL_ID). This shell may not have been opened by Herdr, or Herdr was restarted. Open a new terminal in Herdr and try again.',
+    },
+    "preflight_hc_failed": {
+        "zh": 'hc 查不到终端 {0}：{1}。请确认 Herdr 开着；如果你在沙箱里，沙箱可能挡住了 hc 的套接字，请在沙箱外运行。',
+        "en": 'hc could not look up terminal {0}: {1}. Check that Herdr is running. If you are in a sandbox, it may block hc’s socket; run outside the sandbox.',
+    },
+    "preflight_no_ens": {
+        "zh": 'PATH 上没有 ens。成员不受影响（它们用合奏状态目录里的 bin/ens），但你之后每条命令都要写出 ens 的完整路径。',
+        "en": 'ens is not on PATH. Members are unaffected (they use bin/ens in the ensemble’s state folder), but you must type the full path of ens for every later command.',
+    },
+    "preflight_blocked": {"zh": '现在开不了场：', "en": 'An ensemble cannot start yet:'},
+    "preflight_note": {"zh": '注意：', "en": 'Note:'},
+    "state_not_writable": {
+        "zh": '写不了 {0}。ens 把合奏记录放在 {1}；你所在的沙箱不允许写这个目录。请在沙箱外重新运行这条命令（向用户申请许可），或者让沙箱允许写这个目录。',
+        "en": 'Cannot write {0}. ens keeps its records in {1}, and the sandbox you are in does not allow writing there. Rerun this command outside the sandbox (ask the user for approval), or allow the sandbox to write to that folder.',
+    },
+    "setup_no_ens": {
+        "zh": 'PATH 上找不到 ens，agent 运行不了它，这条命令现在用不了。先安装：{0}（装完仍找不到就运行 uv tool update-shell 并重开终端）。',
+        "en": 'ens is not on PATH, so an agent cannot run it and the command will not work yet. Install it first: {0} (if it is still not found, run uv tool update-shell and reopen the terminal).',
     },
     "setup_restart": {
         "zh": '已经打开的 agent 会话要重启后才认得新装的命令。',

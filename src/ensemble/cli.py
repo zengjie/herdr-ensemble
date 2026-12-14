@@ -5,7 +5,7 @@ import argparse
 import os
 import sys
 
-from . import ops, store, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
+from . import agents, ops, roles, store, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
 from .messages import agent_msg, environment_language, language, msg, using_language
 from .hc import Hc, HcError
 from .store import CONDUCTOR, EnsembleError
@@ -68,13 +68,32 @@ def cmd_guide(args) -> int:
     else:
         from importlib.resources import files
         sys.stdout.write((files("ensemble") / "prompts" / "conductor.md").read_text(encoding="utf-8"))
+        _preflight(_terminal(), stop=False)  # 放在最后：指挥读完说明，最后看到的就是这台机器上要先解决的事
     return 0
+
+
+def _preflight(terminal: str | None, *, stop: bool) -> None:
+    from . import preflight
+
+    found = preflight.problems(terminal)
+    fatal = [text for blocks, text in found if blocks]
+    # ens guide 把问题接在说明后面，写到同一个输出流：分两个流写，agent 看到的先后顺序就不一定了
+    out = sys.stderr if stop else sys.stdout
+    for text in (text for blocks, text in found if not blocks):
+        print(f"ens: {msg('preflight_note')} {text}", file=out)
+    if not fatal:
+        return
+    report = "\n".join([msg("preflight_blocked"), *(f"- {text}" for text in fatal)])
+    if stop:
+        raise EnsembleError(report)
+    print(f"\nens: {report}", file=out)
 
 
 def cmd_new(args) -> int:
     term = _terminal()
     if not term:
         raise EnsembleError(msg("new_terminal"))
+    _preflight(term, stop=True)  # 先查完再建目录、起投递进程，查不过就什么都不留下
     e = ops.create(args.title, term, os.path.realpath(os.getcwd()), args.check, trust_workspace=args.trust_workspace)
     _conductor_label(e)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
@@ -122,11 +141,13 @@ def cmd_add(args) -> int:
     who = ops.require_member(e, _terminal())
     hc = Hc()
     m = ops.add_member(e, who, hc, name=args.name, agent=args.agent, brief=_text(args.brief), model=args.model,
-                       effort=args.effort, workspace=args.workspace, task_id=args.task)
+                       effort=args.effort, workspace=args.workspace, task_id=args.task, role=args.role)
+    if m.get("role_notice"):
+        print(m["role_notice"], file=sys.stderr)
+    notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
     print(msg("joined", args.name, m['agent'], m['terminal'], m['task'], m['last_read_seq']))
     if m.get("branch"):
         print(msg("workspace", m['workspace'], m['branch'], m['base_branch']))
-    notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
     if notice:
         print(notice)
     return 0
@@ -136,7 +157,14 @@ def cmd_trust(args) -> int:
     e = _ensemble(args)
     if not args.user:
         raise EnsembleError(msg("trust_user", args.name))
-    print(ops.trust(e, Hc(), args.name, decline=args.no))
+    hc = Hc()
+    print(ops.trust(e, hc, args.name, decline=args.no))
+    member = e.members().get(args.name, {})
+    if member.get("model_role"):
+        notice = ops.startup_notice(e, hc, dict(member, name=args.name),
+                                    float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
+        if notice:
+            print(notice)
     return 0
 
 
@@ -148,7 +176,7 @@ def cmd_model(args) -> int:
 
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN) if who == args.name else None
     try:
-        result = ops.switch_model(e, who, Hc(), args.name, args.model, args.effort, args.force)
+        result = ops.switch_model(e, who, Hc(), args.name, args.model, args.effort, args.force, role=args.role)
     finally:
         if previous is not None:
             signal.signal(signal.SIGHUP, previous)
@@ -163,13 +191,31 @@ def cmd_rotate(args) -> int:
     ops.require_conductor(e, _terminal(), msg("rotate_action"))
     hc = Hc()
     text, m = handoff.rotate(e, CONDUCTOR, hc, args.name, model=args.model, effort=args.effort, agent=args.agent,
-                             note=not args.no_note, task_id=args.task,
+                             note=not args.no_note, task_id=args.task, role=args.role,
                              brief=_text(args.brief) if args.brief is not None else None)
     print(text)
     if m:
         notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
         if notice:
             print(notice)
+    return 0
+
+
+def cmd_roles(args) -> int:
+    effective = roles.table()
+    rows = [(msg("program"), msg("role_column"), msg("role_model_column"), msg("role_effort_column"))]
+    for agent in sorted(agents.PRESETS.keys() | effective.keys()):
+        for role in roles.ROLES:
+            defaults = effective.get(agent, {}).get(role, {})
+            cells = []
+            for field in roles.FIELDS:
+                if field in defaults:
+                    value, source = defaults[field]
+                    cells.append(f"{value} ({msg(source)})")
+                else:
+                    cells.append(msg("role_program_default"))
+            rows.append((agent, role, *cells))
+    _table(rows)
     return 0
 
 
@@ -333,6 +379,8 @@ def cmd_status(args) -> int:
         prompt = m.get("startup_prompt") or {}
         if prompt.get("kind") == "trust" and not m["dismissed"]:
             print(msg("status_trust", name, prompt.get("cwd") or "-"))
+        if not m["dismissed"] and (error := ops.role_model_error(hc, dict(m, name=name), infos.get(name) or {})):
+            print(error)
     return 0
 
 
@@ -505,6 +553,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("add", cmd_add, msg("add_help"))
     s.add_argument("name")
     s.add_argument("--agent", required=True, metavar=msg("agent"), help=msg("agent_help"))
+    s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("model_help"))
     s.add_argument("--effort", help=msg("effort_help"))
     s.add_argument("--workspace", default="inherit", help=msg("workspace_help"))
@@ -518,6 +567,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("model", cmd_model, msg("switch_help"))
     s.add_argument("name")
+    s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("new_model"))
     s.add_argument("--effort", help=msg("new_effort"))
     s.add_argument("--force", action="store_true", help=msg("force_switch"))
@@ -526,10 +576,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("name")
     s.add_argument("--task", metavar="E-n", help=msg("rotate_task"))
     s.add_argument("brief", nargs="?", help=msg("rotate_brief"))
+    s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("rotate_model"))
     s.add_argument("--effort", help=msg("rotate_effort"))
     s.add_argument("--agent", metavar=msg("agent"), help=msg("rotate_agent"))
     s.add_argument("--no-note", action="store_true", help=msg("rotate_no_note"))
+
+    s = sub.add_parser("roles", help=msg("roles_help"), description=msg("roles_help"))
+    s.set_defaults(func=cmd_roles)
 
     command("recap", cmd_recap, msg("recap_help"))
 
@@ -606,7 +660,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         with using_language(getattr(args, "lang", None) or environment_language()):
-            return args.func(args)
+            try:
+                return args.func(args)
+            except PermissionError as err:
+                # 常见原因：agent 的沙箱（例如 codex 的 workspace-write）不让写 ens 的状态目录。
+                raise EnsembleError(msg("state_not_writable", err.filename or err, store.state_root())) from err
     except (EnsembleError, HcError) as err:
         print(f"ens: {err}", file=sys.stderr)
         return 1

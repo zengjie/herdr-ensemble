@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from . import ops, rules
+from . import agents, ops, roles, rules
 from .hc import Hc, HcError
 from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
@@ -39,7 +39,7 @@ def _original_brief(name: str, task: dict, posts: list[dict]) -> str:
 
 def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None, effort: str | None = None,
            agent: str | None = None, note: bool = True, task_id: str | None = None,
-           brief: str | None = None) -> tuple[str, dict | None]:
+           brief: str | None = None, role: str | None = None) -> tuple[str, dict | None]:
     """返回 (要打印的话, 新成员的名册记录)。第一次运行只请求交接说明，记录是 None。"""
     if name == CONDUCTOR:
         raise EnsembleError(msg("rotate_conductor"))
@@ -77,8 +77,17 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         raise EnsembleError(msg("no_parent", name))
     new_agent = agent or m["agent"]
     changed = new_agent != m["agent"]
-    new = dict(m, agent=new_agent, parent=parent,
-               model=model or (None if changed else m["model"]), effort=effort or (None if changed else m.get("effort")))
+    notice = ""
+    if role:
+        model, effort, defaults = roles.select(new_agent, role, model, effort)
+        role_options = bool(defaults) and new_agent not in agents.PRESETS
+        if not defaults:
+            notice = msg("role_missing", new_agent, role) + "\n"
+    else:
+        model = model or (None if changed else m["model"])
+        effort = effort or (None if changed else m.get("effort"))
+        role_options = not changed and m.get("role_options", False)
+    new = dict(m, agent=new_agent, parent=parent, model=model, effort=effort, role_options=role_options)
     new.pop("session_id", None)
     new.pop("started", None)
     if new_agent == "claude":
@@ -97,6 +106,8 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         current.update(terminal=None)
         current.pop("waiter", None)
         current.pop("startup_prompt", None)
+        current.pop("model_role", None)
+        current.pop("role_options", None)
         tasks = e.tasks()
         if task_id:
             try:
@@ -135,12 +146,14 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
             current.pop(key, None)
         current.update({k: new[k] for k in ("agent", "model", "effort", "parent", "session_id", "started") if k in new})
         current.update(terminal=address, launched=True, last_nudged_seq=current["last_read_seq"])
+        if role_options:
+            current["role_options"] = True
         e.save_members(members)
         old = f"{m['agent']} {m['model'] or msg('default')}/{m.get('effort') or msg('default')}"
         now = f"{new_agent} {new['model'] or msg('default')}/{new.get('effort') or msg('default')}"
         ops._append(e, members, who, msg("rotate_note", name, old, now, f"#{handoff['seq']}" if note else msg("none")),
                     kind="rotate", notify=[], member=name, task=task["id"])
-        return msg("rotated", name, address, now), dict(current, name=name)
+        return notice + msg("rotated", name, address, now), dict(current, name=name)
 
 
 # 摘要 ---------------------------------------------------------------------

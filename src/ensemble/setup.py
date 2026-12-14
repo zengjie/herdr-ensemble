@@ -29,7 +29,10 @@ The task is {task}
 
 Reply to the user in the language they write in. When you run `ens new`, pass that language as `--lang zh` or `--lang en`.
 If the task is empty, ask the user what they want done before you start.
+If the shell cannot find `ens`, use `~/.local/bin/ens` for every `ens` command. If that file is missing too, stop and tell the user to install it with `{install}`; the task waits until `ens guide` runs.
+If `ens guide` ends with a list of problems, resolve them before `ens new`. A sandbox that blocks `ens` is resolved by asking the user to approve running `ens` outside it.
 """
+INSTALL = "uv tool install git+https://github.com/zengjie/herdr-ensemble"
 
 
 @dataclass(frozen=True)
@@ -56,14 +59,14 @@ def _codex_dir() -> Path:
 def _claude_skill() -> str:
     # disable-model-invocation：只有用户输入 /ensemble 才会开场，agent 不会自己决定开一场合奏。
     head = f"---\nname: {NAME}\ndescription: {DESCRIPTION}\nargument-hint: <what you want done>\ndisable-model-invocation: true\n---\n"
-    return f"{head}{MARKER}\n\n{BODY.format(task='$ARGUMENTS')}"
+    return f"{head}{MARKER}\n\n{BODY.format(task='$ARGUMENTS', install=INSTALL)}"
 
 
 def _codex_skill() -> str:
     # Codex 的 skill 没有参数占位符：用户在 $ensemble 后面写的话就是任务。
     head = f"---\nname: {NAME}\ndescription: {DESCRIPTION}\n---\n"
     task = "whatever the user wrote after `$ensemble` in the same message."
-    return f"{head}{MARKER}\n\n{BODY.format(task=task)}"
+    return f"{head}{MARKER}\n\n{BODY.format(task=task, install=INSTALL)}"
 
 
 def targets() -> list[Target]:
@@ -139,6 +142,10 @@ def run(*, remove: bool, force: bool) -> int:
         print(err, file=sys.stderr)
         code = 1
     code = _install(force) or code
+    if shutil.which("ens") is None:
+        # 命令文件让 agent 运行 ens；PATH 上没有 ens，agent 就开不了场。
+        print(msg("setup_no_ens", INSTALL), file=sys.stderr)
+        code = 1
     print(msg("setup_other"))
     print(msg("setup_restart"))
     return code

@@ -120,7 +120,7 @@ def trust_prompt(info: dict) -> str | None:
 
 
 def command_line(agent: str, *, model: str | None, effort: str | None, state_dir: str, git_dirs: tuple[str, str] | None = None,
-                 session_id: str | None = None, resume: bool = False) -> str:
+                 session_id: str | None = None, resume: bool = False, role_options: bool = False) -> str:
     """这位成员的启动命令，一行 shell 文字；首条消息的位置是 "$1"。"""
     import re
     import shlex
@@ -154,7 +154,11 @@ def command_line(agent: str, *, model: str | None, effort: str | None, state_dir
             args += shlex.split(preset["prompt"])
     else:
         if model or effort:
-            raise EnsembleError(msg("agent_options", msg("separator").join(PRESETS)))
+            if not role_options:
+                raise EnsembleError(msg("agent_options", msg("separator").join(PRESETS)))
+            for flag, value in (("--model", model), ("--effort", effort)):
+                if value:
+                    args += [flag, value]
         if not shutil.which(args[0]):
             raise EnsembleError(msg("agent_missing", args[0], msg("separator").join(PRESETS)))
     command = " ".join(shlex.quote(a.replace("{state_dir}", state_dir)) for a in args)

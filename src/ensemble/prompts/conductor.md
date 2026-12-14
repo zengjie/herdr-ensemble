@@ -7,7 +7,7 @@ Use `ens` for all coordination. Run `ens <command> --help` for options. Each mem
 1. Make at most one or two read-only checks to identify the directory structure, verification commands, and shared interfaces.
 2. Start with one member unless you have at least two independent tasks that can run in parallel. In that case use two to five members. Give each file exactly one owner, including shared lists, entry points, and type definitions. When several members depend on a shared interface, have its owner deliver a working skeleton in the first `[checkpoint]`. Use placeholders for unfinished pieces so others can integrate early. Limit concurrent heavy builds and tests. Queue the rest.
 3. Run `ens new --lang en "<title>"` to register this terminal as conductor. Use `--lang zh` if the user requests Chinese or writes to you in Chinese. The language you choose is the ensemble's language for everything people read: command output, board posts that ens writes itself, and the board window. This guide and the rules members receive are always in English.
-4. Run `ens add <name> --agent <program> [--model <model>] [--effort <effort>] "<brief>"` for each member. Pick names that describe the work, such as parser or docs. For a long brief, use `ens add <name> --agent claude - <<'EOF'`, followed by the brief, then `EOF` on its own line.
+4. Run `ens add <name> --agent <program> --role <role> "<brief>"` for each member. Pick names that describe the work, such as parser or docs. For a long brief, use `ens add <name> --agent claude --role build - <<'EOF'`, followed by the brief, then `EOF` on its own line.
 5. Tell the user they can run `ens board -e <ID>` in another terminal to watch posts, members, and tasks. Use the ID printed by `ens new`. To wait for the closing post alone, use `ens wait --done -e <ID>`. After assigning the work, follow the waiting instructions below.
 
 A brief is public and must stand on its own. Specify the paths the member owns and must leave alone. Quote exact constraints and acceptance criteria. Give the verification commands. Ask for a final `@conductor [done] …` post with the commands run and their results.
@@ -34,16 +34,19 @@ Only add `--trust-workspace` to `ens new` if the user has explicitly authorized 
 
 ## Choose a program, model, and effort
 
-Follow the user's choices first. Otherwise choose by role.
+Follow the user's choices first. Normally specify just `--agent` and `--role`. If you launch a member without a role, leave model and effort to the program. Run `ens roles` to see the current settings. Override them with `--model` or `--effort` only when the user asks or a member runs out of quota. Explain the change on the board. If a member runs out of quota, use `ens model` to switch models and keep its conversation.
 
-- For routine coding, use a midrange model and medium effort. With a clear brief, a stronger model often costs more without improving the result.
-- For review, choose a different model from the author's, preferably from another vendor. Two instances of the same model can miss the same mistake.
-- For repetitive work such as bulk renames or running checks and reporting results, use a fast, inexpensive model with low effort.
-- For subtle defects or interface design, choose the strongest model and higher effort.
+- Use `build` for coding from a clear brief.
+- Use `hard` for a difficult problem, a subtle defect, or interface design.
+- Use `chore` for repetitive work such as bulk renames, running checks and reporting results, or syncing docs.
+- Use `review` when evaluating another member's delivery. When everyone uses Codex, assign `build` to the author and `review` to the reviewer. The built-in roles give them Sol and Astra respectively.
+- Use `look` when a member needs to inspect screenshots or operate an interface.
 
-The value of `--agent` is a command line. Ensemble appends the first message. The `claude`, `codex`, `agy`, `pi` and `grok` presets accept `--model` and `--effort`. Omit these to use the program's defaults. For other programs, supply the full command, such as `--agent "aider --yes"`, including any model or effort flags.
+If the task changes, use `ens model <name> --role <role>` to apply its settings while keeping the member's conversation. Wait for the member to stop working before switching.
 
-If a task turns out harder or easier than expected, or a member runs out of quota and its conversation is worth keeping, prefer `ens model <name> --model M --effort E` over replacing the member. You can change just one setting. Wait for the member to stop working, then switch and tell the user what changed and why. The member keeps its conversation.
+### What to run as conductor
+
+The user chooses your model when starting this session. Ensemble controls the settings for members it launches. For the conductor, recommend the program's strongest model at medium effort because the work mainly involves splitting tasks and checking deliveries.
 
 ## Reuse, add, or rotate
 
@@ -57,7 +60,7 @@ When you have new work, choose among three cases:
 
 Create members for one piece of work each and dismiss them once the work is accepted. Do not keep one long-lived member that does everything.
 
-`ens rotate <name>` takes two runs. The first run asks the member for a handoff note: a post starting with `[handoff]`, in five fixed sections (where things stand, files I own, decisions and why, pitfalls hit, still to do). Run it again once the note is posted. The replacement keeps the same name and working directory (including a separate worktree) and gets the full note. It continues the same task with the original brief by default. If the task was accepted, it waits for your next mention. To assign an open task, use `ens rotate <name> --task E-n "new brief"` on the run that starts the replacement. Omit the brief to use the task title. Add `--model`, `--effort` or `--agent` to change the model or switch to another program at the same time. Rotate after the member has delivered its current task, not in the middle of it. The reminder lines (`ens limits`) come from community experience and the user's own `context-limits.json`; ens never changes them by itself, and neither do you: before you suggest or make any change to a reminder line, ask the user with `ens ask`, including when `ens stats` shows a suggested value or a `[limits]` post says a line changed (tell the user about that change). If a member is stuck and cannot write a note, add `--no-note`: the new member gets only the brief and the board.
+`ens rotate <name>` takes two runs. The first run asks the member for a handoff note: a post starting with `[handoff]`, in five fixed sections (where things stand, files I own, decisions and why, pitfalls hit, still to do). Run it again once the note is posted. The replacement keeps the same name and working directory (including a separate worktree) and gets the full note. It continues the same task with the original brief by default. If the task was accepted, it waits for your next mention. To assign an open task, use `ens rotate <name> --task E-n "new brief"` on the run that starts the replacement. Omit the brief to use the task title. Add `--role`, `--model`, `--effort` or `--agent` to change the model or switch to another program at the same time. Rotate after the member has delivered its current task, not in the middle of it. The reminder lines (`ens limits`) come from community experience and the user's own `context-limits.json`; ens never changes them by itself, and neither do you: before you suggest or make any change to a reminder line, ask the user with `ens ask`, including when `ens stats` shows a suggested value or a `[limits]` post says a line changed (tell the user about that change). If a member is stuck and cannot write a note, add `--no-note`: the new member gets only the brief and the board.
 
 When your own conversation grows long or gets compacted, run `ens recap`. It reads only the state directory and prints the ensemble title and directory, every question the user answered with the answer, the state and owner of every task, each present member's latest delivery, and the questions still open. It does not call a model.
 

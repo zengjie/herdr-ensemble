@@ -103,8 +103,10 @@ def main():
                 out = {"removed": target}
         else:
             err = ("usage", f"fake hc: unknown command {cmd}", 2)
-        with open(STATE, "w") as f:
+        # 先写临时文件再改名：测试不拿锁直接读这个文件，不能让它读到写了一半的内容
+        with open(STATE + ".tmp", "w") as f:
             json.dump(st, f)
+        os.replace(STATE + ".tmp", STATE)
     if err:
         fail(*err)
     print(json.dumps(out))

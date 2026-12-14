@@ -179,10 +179,13 @@ def test_agent_errors_are_explained(w):
     assert w.calls("run") == [] and w.board() == []
 
 
-def test_conductor_prompt_gives_role_principles_without_naming_vendors_as_rules(w):
+def test_conductor_prompt_prefers_roles_and_explains_overrides(w):
     from importlib import resources
     text = (resources.files("ensemble") / "prompts" / "conductor.md").read_text()
-    assert "--model" in text and "--effort" in text and "review" in text and "different model" in text
+    assert "specify just `--agent` and `--role`" in text
+    assert "`--model` or `--effort` only when the user asks or a member runs out of quota" in text
+    assert "`build` to the author and `review` to the reviewer" in text
+    assert "Sol and Astra respectively" in text
 
 
 def test_conductor_prompt_covers_review_scaling_roster_board_and_closing(w):
@@ -192,7 +195,8 @@ def test_conductor_prompt_covers_review_scaling_roster_board_and_closing(w):
                    "--task E-n", "without any mentions", "one per three to four"):
         assert needle in text, needle
     assert "ens model" in text
-    assert "## Choose a program, model, and effort" in text and "midrange model and medium effort" in text
+    assert "## Choose a program, model, and effort" in text
+    assert "strongest model at medium effort" in text
 
 
 def test_dismiss_ends_only_that_members_terminal(w):

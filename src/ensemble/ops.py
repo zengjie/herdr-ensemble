@@ -7,7 +7,7 @@ import sys
 import time
 from contextlib import nullcontext
 
-from . import agents, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
+from . import agents, roles, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
 from .messages import agent_msg, environment_language, language, msg
 from .hc import Hc, HcError
 from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, leading_tag, parse_mentions, state_root
@@ -367,7 +367,8 @@ def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[
 
 
 def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
-               effort: str | None = None, workspace: str = "inherit", task_id: str | None = None) -> dict:
+               effort: str | None = None, workspace: str = "inherit", task_id: str | None = None,
+               role: str | None = None) -> dict:
     """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。"""
     if workspace not in ("inherit", "worktree"):
         raise EnsembleError(msg("bad_workspace"))
@@ -378,6 +379,12 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
     brief = brief.strip()
     if not brief:
         raise EnsembleError(msg("empty_brief"))
+    defaults = {}
+    from_role = False
+    if role:
+        explicit_model = model is not None
+        model, effort, defaults = roles.select(agent, role, model, effort)
+        from_role = not explicit_model and "model" in defaults
     meta = e.meta()
     with e.lock():
         members, tasks = e.members(), e.tasks()
@@ -396,6 +403,10 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         isolated = workspace == "worktree"
         member = members[name]
         member["parent"] = members[who]["terminal"]
+        if defaults and agent not in agents.PRESETS:
+            member["role_options"] = True
+        if from_role and agent == "codex":
+            member["model_role"] = role
         if "session" in agents.PRESETS.get(agent, {}):
             import uuid
             member["session_id"] = str(uuid.uuid4())
@@ -438,7 +449,10 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         members = e.members()
         members[name]["terminal"] = terminal
         e.save_members(members)
-        return dict(members[name], name=name)
+        result = dict(members[name], name=name)
+    if role and not defaults:
+        result["role_notice"] = msg("role_missing", agent, role)
+    return result
 
 
 def _marker(e: Ensemble, name: str) -> str:
@@ -448,7 +462,8 @@ def _marker(e: Ensemble, name: str) -> str:
 def _member_command(e: Ensemble, m: dict, resume: bool = False) -> str:
     dirs = worktrees.git_dirs(m["workspace"]) if m.get("branch") and m["agent"] == "codex" else None
     return agents.command_line(m["agent"], model=m["model"], effort=m.get("effort"), state_dir=str(e.path),
-                               git_dirs=dirs, session_id=m.get("session_id"), resume=resume)
+                               git_dirs=dirs, session_id=m.get("session_id"), resume=resume,
+                               role_options=m.get("role_options", False))
 
 
 def _run_member(e: Ensemble, hc: Hc, name: str, m: dict, command: str, message: str | None) -> str:
@@ -457,12 +472,13 @@ def _run_member(e: Ensemble, hc: Hc, name: str, m: dict, command: str, message: 
                   parent=m["parent"], cwd=m["workspace"], argv=argv)
 
 
-def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, effort: str | None, force: bool) -> str:
+def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, effort: str | None, force: bool,
+                 *, role: str | None = None) -> str:
     if name == CONDUCTOR:
         raise EnsembleError(msg("switch_conductor"))
     if who not in (CONDUCTOR, name):
         raise EnsembleError(msg("switch_self"))
-    if not (model or effort):
+    if not (model or effort or role):
         raise EnsembleError(msg("switch_required"))
     m = e.members().get(name)
     if not m or m["dismissed"]:
@@ -479,7 +495,14 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
     parent = m.get("parent") or (info or {}).get("parent")
     if not isinstance(parent, str) or not parent:
         raise EnsembleError(msg("no_parent", name))
-    new = dict(m, session_id=sid, parent=parent, model=model or m["model"], effort=effort or m.get("effort"))
+    notice = ""
+    if role:
+        model, effort, defaults = roles.select(m["agent"], role, model, effort)
+        if not defaults:
+            notice = msg("role_missing", m["agent"], role) + "\n"
+    else:
+        model, effort = model or m["model"], effort or m.get("effort")
+    new = dict(m, session_id=sid, parent=parent, model=model, effort=effort)
     command = _member_command(e, new, resume=True)
     # ens wait 收到退出信号后也要拿锁注销，结束旧终端时不能持锁。
     if terminal:
@@ -493,6 +516,7 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
                        last_nudged_seq=current["last_read_seq"])
         current.pop("waiter", None)
         current.pop("startup_prompt", None)
+        current.pop("model_role", None)
         try:
             address = _run_member(e, hc, name, new, command, None)
         except HcError as err:
@@ -503,7 +527,7 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
         note = msg("model_changed", name, m["model"] or msg("default"), m.get("effort") or msg("default"),
                    new["model"] or msg("default"), new["effort"] or msg("default"))
         _append(e, members, who, note, kind="model", notify=[])
-        return msg("new_terminal_address", note, address)
+        return notice + msg("new_terminal_address", note, address)
 
 
 def _dialog_state(info: dict) -> str:
@@ -512,22 +536,44 @@ def _dialog_state(info: dict) -> str:
     return " / ".join(filter(None, [info.get("state"), status.get("state"), status.get("msg"), *blocked])) or msg("terminal_gone")
 
 
+def role_model_error(hc: Hc, m: dict, info: dict) -> str | None:
+    """Codex reports a rejected startup model as a turn error and stays open."""
+    role, model = m.get("model_role"), m.get("model")
+    status = info.get("status") or {}
+    if not (role and model and status.get("app") == "codex" and status.get("state") == "error"):
+        return None
+    try:
+        screen = " ".join(hc.screen(m["terminal"]).split())
+    except HcError:
+        return None
+    if (f"model list doesn't include `{model}`" in screen
+            or f"The '{model}' model is not supported" in screen):
+        return msg("role_model_unavailable", m["name"], role, model)
+    return None
+
+
 def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
     """启动时只观察，除非用户已授权 ens add 确认本场的工作目录。"""
     name, terminal = m["name"], m["terminal"]
     deadline = time.monotonic() + wait
+    accepted_notice = None
     while wait > 0:
         try:
             info = hc.get(terminal) or {}
         except HcError:
             return None
+        if model_error := role_model_error(hc, m, info):
+            raise EnsembleError(model_error)
         agent = agents.trust_prompt(info)
         if agent and m["agent"] == agent:
             cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd") or m["workspace"]
             notice = msg("trust_prompt", name, cwd, terminal)
             if e.meta().get("trust_workspace"):
                 try:
-                    return trust(e, hc, name, automatic=m)
+                    accepted_notice = trust(e, hc, name, automatic=m)
+                    if m.get("model_role"):
+                        continue
+                    return accepted_notice
                 except (EnsembleError, HcError) as err:
                     notice = str(err)
                     # 自动确认失败后，只有仍在等待信任决定时才给看板登记。
@@ -549,10 +595,13 @@ def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
             return msg("startup_update", name, terminal)
         if agent or any(r.get("state") == "blocked" for r in records.values()):
             return msg("startup", name, _dialog_state(info), terminal)
-        if info.get("status") or time.monotonic() >= deadline:
-            return None
+        status = info.get("status") or {}
+        if (time.monotonic() >= deadline
+                or (m.get("model_role") and info.get("state") == "finished")
+                or (status and (not m.get("model_role") or status.get("state") == "done"))):
+            break
         time.sleep(0.3)
-    return None
+    return accepted_notice
 
 
 def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: dict | None = None) -> str:

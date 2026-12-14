@@ -12,7 +12,9 @@ def fake_machine(w, monkeypatch):
     (home / ".config/herdr-app").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERDR_APP_HOME", str(home / ".config/herdr-app"))
-    monkeypatch.setenv("PATH", str(w.tmp))  # 没有 claude、codex、herdr-app
+    monkeypatch.setenv("PATH", str(w.tmp))  # 没有 claude、codex、herdr-app，只有 ens
+    (w.tmp / "ens").write_text("#!/bin/sh\n")
+    (w.tmp / "ens").chmod(0o755)
     for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(key, raising=False)
     return home
@@ -87,9 +89,21 @@ def test_agent_on_path_counts_as_installed(w, home, monkeypatch):
     bin_dir.mkdir()
     (bin_dir / "claude").write_text("#!/bin/sh\n")
     (bin_dir / "claude").chmod(0o755)
-    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("PATH", f"{bin_dir}:{w.tmp}")
     w.ok("setup", term=None)
     assert claude_file(home).is_file()
+
+
+def test_setup_fails_when_ens_is_not_on_path(w, home, monkeypatch):
+    # 用仓库里的虚拟环境或 uvx 运行 ens setup 时，命令文件写好了，但 agent 的 shell 找不到 ens。
+    (home / ".claude").mkdir()
+    empty = w.tmp / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    code, _, err = w.ens("setup", term=None)
+    assert code == 1 and "uv tool install" in err
+    text = claude_file(home).read_text()
+    assert "cannot find `ens`" in text and "uv tool install" in text
 
 
 def test_different_file_is_not_overwritten_without_force(w, home):
@@ -156,3 +170,20 @@ def test_english_output(w, home):
     out = w.ok("setup", term=None, env={"ENSEMBLE_LANG": "en"})
     assert "wrote" in out and "type /ensemble" in out and "restarted" in out
     assert "Run ens guide and follow it" in out
+
+
+def test_blocked_state_folder_is_reported_without_a_traceback(monkeypatch, capsys):
+    # codex 的 workspace-write 沙箱不让写 ~/.local/state：ens 要说清楚原因和出路，不能只甩出调用栈。
+    from ensemble import cli
+
+    def blocked(args):
+        raise PermissionError(1, "Operation not permitted", "/state/lock")
+
+    monkeypatch.setenv("ENSEMBLE_LANG", "en")
+    parser = cli.build_parser()
+    monkeypatch.setattr(cli, "build_parser", lambda: parser)
+    args = parser.parse_args(["guide"])
+    monkeypatch.setattr(parser, "parse_args", lambda argv=None: type(args)(**{**vars(args), "func": blocked}))
+    assert cli.main(["guide"]) == 1
+    err = capsys.readouterr().err
+    assert "/state/lock" in err and "sandbox" in err and "Traceback" not in err

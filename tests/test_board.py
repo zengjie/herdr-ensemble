@@ -230,6 +230,9 @@ def test_tasks_lists_every_task_with_state(w):
 
 
 def test_commands_find_the_ensemble_by_terminal_or_env(w):
+    st = json.loads(w.hc_state.read_text())
+    st["terminals"]["t2"] = {**st["terminals"]["t1"], "address": "t2"}
+    w.hc_state.write_text(json.dumps(st))
     w.ok("new", "甲", term="t1")
     w.ok("new", "乙", term="t2")
     w.ok("post", "甲的帖子", term="t1")

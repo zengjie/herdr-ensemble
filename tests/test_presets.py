@@ -105,10 +105,10 @@ def test_trust_prompts_do_not_mix_up_agents():
 
 @pytest.mark.parametrize("agent,status,keys", [("agy", AGY, ["enter"]), ("pi", PI, ["enter"]), ("grok", GROK, ["y"])])
 def test_user_confirms_trust_with_the_verified_keys(w, agent, status, keys):
-    w.start()
+    w.ok("new", "--ask-trust", "Test")
     w.hc_edit(lambda s: s.update(initial_status=status))
     out = w.ok("add", "dev", "--agent", agent, "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
-    assert "ens trust dev --user" in out
+    assert f"ens trust dev --user -e {w.dir.name}" in out.splitlines()[-1]
     assert not w.calls("keys")
     t = w.members()["dev"]["terminal"]
     w.ok("trust", "dev", "--user", "-e", w.dir.name, term=None)
@@ -118,7 +118,7 @@ def test_user_confirms_trust_with_the_verified_keys(w, agent, status, keys):
 
 @pytest.mark.parametrize("agent,status,keys", [("agy", AGY, ["down", "enter"]), ("grok", GROK, ["n"])])
 def test_declining_trust_ends_the_program_and_reopens_the_task(w, agent, status, keys):
-    w.start()
+    w.ok("new", "--ask-trust", "Test")
     w.hc_edit(lambda s: s.update(initial_status=status, decline_keys=keys))
     w.ok("add", "dev", "--agent", agent, "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
     w.ok("trust", "dev", "--no", "--user", "-e", w.dir.name, term=None)
@@ -128,15 +128,15 @@ def test_declining_trust_ends_the_program_and_reopens_the_task(w, agent, status,
 
 def test_pi_cannot_decline_because_it_keeps_running(w):
     # 实测：pi 选「不信任」后不退出，照样干活；ens 不替用户按这一项
-    w.start()
+    w.ok("new", "--ask-trust", "Test")
     w.hc_edit(lambda s: s.update(initial_status=PI))
     w.ok("add", "dev", "--agent", "pi", "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
     code, _, err = w.ens("trust", "dev", "--user", "--no")
     assert code and "hc attach" in err and not w.calls("keys")
 
 
-def test_pre_authorized_directory_is_answered_for_each_agent(w):
-    w.ok("new", "Test", "--trust-workspace")
+def test_default_workspace_trust_is_answered_for_each_agent(w):
+    w.start()
     for name, agent, status in (("a", "agy", AGY), ("p", "pi", PI), ("g", "grok", GROK)):
         w.hc_edit(lambda s: s.update(initial_status=status))
         w.ok("add", name, "--agent", agent, "test", env={"ENSEMBLE_TRUST_WAIT": "1"})

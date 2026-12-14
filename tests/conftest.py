@@ -60,6 +60,8 @@ class World:
         """以终端 term 的身份在进程内运行 ens，返回 (退出码, 标准输出, 标准错误)。"""
         from ensemble import cli
 
+        if argv[:1] == ("new",) and not any(str(a).startswith(("--request", "--done-when", "--left-out")) for a in argv):
+            argv += ("--request", "Fix it", "--done-when", "Tests pass", "--left-out", "nothing")
         with self.monkeypatch.context() as m:
             if term is None:
                 m.delenv("HC_TERMINAL_ID", raising=False)

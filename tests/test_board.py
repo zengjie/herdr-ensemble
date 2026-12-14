@@ -234,7 +234,7 @@ def test_commands_find_the_ensemble_by_terminal_or_env(w):
     st["terminals"]["t2"] = {**st["terminals"]["t1"], "address": "t2"}
     w.hc_state.write_text(json.dumps(st))
     w.ok("new", "甲", term="t1")
-    w.ok("new", "乙", term="t2")
+    w.ok("new", "--separate", "乙", term="t2")
     w.ok("post", "甲的帖子", term="t1")
     w.ok("post", "乙的帖子", term="t2")
     dirs = {json.loads((d / "ensemble.json").read_text())["title"]: d for d in w.root.iterdir()}

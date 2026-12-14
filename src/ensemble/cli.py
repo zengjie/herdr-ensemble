@@ -32,9 +32,9 @@ def _text(value: str | None) -> str:
 # 各个命令 -------------------------------------------------------------------
 
 
-def _conductor_label(e: store.Ensemble, *, clear: bool = False) -> None:
+def _conductor_label(e: store.Ensemble, *, clear: bool = False, terminal: str | None = None) -> None:
     hc = Hc()
-    terminal = e.members()[CONDUCTOR]["terminal"]
+    terminal = terminal or e.members()[CONDUCTOR]["terminal"]
     key = "ensemble.conductor"
     try:
         if clear:
@@ -92,6 +92,11 @@ def _preflight(terminal: str | None, *, stop: bool) -> None:
     from . import preflight
 
     found = preflight.problems(terminal)
+    if not stop:
+        existing = ops.active_in_directory(os.path.realpath(os.getcwd()))
+        if existing:
+            ids = msg("separator").join(e.id for e in existing)
+            found.append((False, msg("guide_active_ensembles", ids, existing[0].id)))
     fatal = [text for blocks, text in found if blocks]
     # ens guide 把问题接在说明后面，写到同一个输出流：分两个流写，agent 看到的先后顺序就不一定了
     out = sys.stderr if stop else sys.stdout
@@ -105,15 +110,77 @@ def _preflight(terminal: str | None, *, stop: bool) -> None:
     print(f"\nens: {report}", file=out)
 
 
+def _scope(args) -> dict:
+    if not all(value and value.strip() for value in (args.request, args.done_when, args.left_out)):
+        raise EnsembleError(msg("scope_required"))
+    request = _text(args.request)
+    if not request.strip():
+        raise EnsembleError(msg("scope_required"))
+    return {"request": request, "done_when": args.done_when, "left_out": args.left_out}
+
+
+def cmd_scope(args) -> int:
+    e = _ensemble(args)
+    if any(value is not None for value in (args.request, args.done_when, args.left_out)):
+        ops.require_conductor(e, _terminal(), msg("scope_action"))
+        ops.update_scope(e, _scope(args))
+    print(ops.scope_text(e.meta().get("scope")))
+    return 0
+
+
+def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
+    candidates = ops.active_in_directory(cwd)
+    hc = Hc()
+    for index, e in enumerate(candidates):
+        with using_language(e.meta().get("lang", "zh")):
+            others = msg("separator").join(other.id for other in candidates[index + 1:])
+            try:
+                result = ops.reuse_conductor(e, hc, terminal)
+            except EnsembleError:
+                if others:
+                    print(msg("new_other_ensembles", others), file=sys.stderr)
+                raise
+            if result is None:
+                continue
+            action, old = result
+            pid = None
+            if action == "takeover":
+                from . import conductor_activity
+
+                conductor_activity.record(terminal)
+                if old:
+                    _conductor_label(e, clear=True, terminal=old)
+                _conductor_label(e)
+                if not os.environ.get("ENSEMBLE_NO_DELIVERY"):
+                    from . import delivery
+                    previous, pid, note = delivery.restart(e, spawn_delivery)
+                    if previous and note:
+                        print(note, file=sys.stderr)
+            print(msg(f"new_{action}", e.id, terminal))
+            print(msg("new_arguments_ignored", e.id))
+            if others:
+                print(msg("new_other_ensembles", others))
+            return _print_status(e, False, spawned_pid=pid)
+    return None
+
+
 def cmd_new(args) -> int:
     term = _terminal()
     if not term:
         raise EnsembleError(msg("new_terminal"))
+    cwd = os.path.realpath(os.getcwd())
+    if not args.separate and (result := _reuse_ensemble(term, cwd)) is not None:
+        return result
     _preflight(term, stop=True)  # 先查完再建目录、起投递进程，查不过就什么都不留下
-    e = ops.create(args.title, term, os.path.realpath(os.getcwd()), args.check, trust_workspace=args.trust_workspace)
+    scope = _scope(args)
+    with store.creation_lock():
+        if not args.separate and (result := _reuse_ensemble(term, cwd)) is not None:
+            return result
+        e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace)
     _conductor_label(e)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
     print(msg("created", args.title, e.id))
+    print(ops.scope_text(e.meta()["scope"]))
     print(msg("conductor_terminal", term, e.meta()['cwd']))
     print(msg("state_dir", e.path))
     print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
@@ -152,6 +219,22 @@ def cmd_task(args) -> int:
     return 0
 
 
+def _trust_command(e: store.Ensemble, name: str | None) -> str:
+    return f"ens trust {name + ' ' if name else ''}--user -e {e.id}"
+
+
+def _print_trust_hint(e: store.Ensemble, members: dict, get_info, key: str) -> None:
+    try:
+        waiting = list(ops.waiting_for_trust(members, get_info))
+    except HcError as err:
+        print(f"ens: {err}", file=sys.stderr)
+        return
+    if waiting:
+        targets = msg("separator").join(f"{name} ({cwd})" for name, _, cwd in waiting)
+        command = _trust_command(e, waiting[0][0] if len(waiting) == 1 else None)
+        print(msg(key, targets, command))
+
+
 def cmd_add(args) -> int:
     e = _ensemble(args)
     who = ops.require_member(e, _terminal())
@@ -164,24 +247,49 @@ def cmd_add(args) -> int:
     print(msg("joined", args.name, m['agent'], m['terminal'], m['task'], m['last_read_seq']))
     if m.get("branch"):
         print(msg("workspace", m['workspace'], m['branch'], m['base_branch']))
+    if m.get("workspace_notice"):
+        print(m["workspace_notice"])
     if notice:
         print(notice)
+    _print_trust_hint(e, e.members(), hc.get, "trust_prompt")
     return 0
 
 
 def cmd_trust(args) -> int:
     e = _ensemble(args)
+    if args.no and args.name is None:
+        raise EnsembleError(msg("trust_no_member"))
     if not args.user:
-        raise EnsembleError(msg("trust_user", args.name))
+        command = _trust_command(e, args.name)
+        if args.no:
+            command += " --no"
+        raise EnsembleError(msg("trust_user", command))
     hc = Hc()
-    print(ops.trust(e, hc, args.name, decline=args.no))
-    member = e.members().get(args.name, {})
+    if args.name is not None:
+        _confirm_trust(e, hc, args.name, decline=args.no)
+        return 0
+    waiting = list(ops.waiting_for_trust(e.members(), hc.get))
+    if not waiting:
+        print(msg("trust_none"))
+    result = 0
+    for name, member, cwd in waiting:
+        try:
+            _confirm_trust(e, hc, name, expected=member, expected_cwd=cwd)
+        except (EnsembleError, HcError) as err:
+            print(f"ens: {name}: {err}", file=sys.stderr)
+            result = 1
+    return result
+
+
+def _confirm_trust(e: store.Ensemble, hc: Hc, name: str, *, decline: bool = False,
+                   expected: dict | None = None, expected_cwd: str | None = None) -> None:
+    print(ops.trust(e, hc, name, decline=decline, expected=expected, expected_cwd=expected_cwd))
+    member = e.members().get(name, {})
     if member.get("model_role"):
-        notice = ops.startup_notice(e, hc, dict(member, name=args.name),
-                                    float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
+        notice = ops.startup_notice(e, hc, dict(member, name=name),
+                                    float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")), allow_automatic=False)
         if notice:
             print(notice)
-    return 0
 
 
 def cmd_model(args) -> int:
@@ -214,6 +322,7 @@ def cmd_rotate(args) -> int:
         notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
         if notice:
             print(notice)
+        _print_trust_hint(e, e.members(), hc.get, "trust_prompt")
     return 0
 
 
@@ -357,23 +466,26 @@ def cmd_read(args) -> int:
 
 
 def cmd_status(args) -> int:
+    return _print_status(_ensemble(args), args.all)
+
+
+def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None = None) -> int:
     from . import context
 
-    e = _ensemble(args)
     meta, members = e.meta(), e.members()
     hc = Hc()
-    last_post, pending, warning, questions = waits.summary(e, members, args.all)
+    last_post, pending, warning, questions = waits.summary(e, members, show_all)
     print(msg("status_header", meta['title'], e.id, msg("ended_suffix") if meta.get('ended') else '', e.last_seq()))
     print(msg("questions_pending", questions))
     print(msg("trust_enabled" if meta.get("trust_workspace") else "trust_disabled"))
-    pid = ops.delivery_pid(e)
+    pid = spawned_pid or ops.delivery_pid(e)
     if not meta.get("ended"):
         print(msg("delivery", msg("running") + str(pid) if pid else msg("delivery_missing")))
     rows = [(msg("name"), msg("program"), msg("terminal"), msg("state"), msg("task"), msg("read_to"), msg("last_post"),
              msg("pending_replies"), msg("context"))]
     infos, states = {}, {}
     for name, m in members.items():
-        if m["dismissed"] and not args.all:
+        if m["dismissed"] and not show_all:
             continue
         if m["dismissed"]:
             states[name] = msg("dismissed")
@@ -394,14 +506,14 @@ def cmd_status(args) -> int:
                      f"#{m['last_read_seq']}", f"#{last_post[name]}" if name in last_post else "-",
                      pending.get(name, "-"), context.cell(used.get(name))))
     _table(rows)
+    print(ops.scope_text(meta.get("scope")))
     if warning:
         print(warning)
     for name, m in members.items():
-        prompt = m.get("startup_prompt") or {}
-        if prompt.get("kind") == "trust" and not m["dismissed"]:
-            print(msg("status_trust", name, prompt.get("cwd") or "-"))
         if not m["dismissed"] and (error := ops.role_model_error(hc, dict(m, name=name), infos.get(name) or {})):
             print(error)
+    by_terminal = {members[name]["terminal"]: info for name, info in infos.items()}
+    _print_trust_hint(e, members, by_terminal.get, "status_trust")
     return 0
 
 
@@ -568,9 +680,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("new", cmd_new, msg("new_help"))
     s.add_argument("title")
-    s.add_argument("--trust-workspace", action="store_true", help=msg("trust_workspace_help"))
+    s.add_argument("--separate", action="store_true", help=msg("new_separate_help"))
+    trust = s.add_mutually_exclusive_group()
+    trust.add_argument("--trust-workspace", action="store_true", help=msg("trust_workspace_help"))
+    trust.add_argument("--ask-trust", dest="trust_workspace", action="store_false", help=msg("ask_trust_help"))
+    s.set_defaults(trust_workspace=True)
     s.add_argument("--lang", choices=("zh", "en"), help=msg("lang_help"))
     s.add_argument("--check", help=msg("check_help"))
+
+    scope = command("scope", cmd_scope, msg("scope_help"))
+    for parser in (s, scope):
+        parser.add_argument("--request", help=msg("request_help"))
+        parser.add_argument("--done-when", help=msg("done_when_help"))
+        parser.add_argument("--left-out", help=msg("left_out_help"))
 
     s = command("task", cmd_task, msg("task_help"))
     s.add_argument("title")
@@ -582,12 +704,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("model_help"))
     s.add_argument("--effort", help=msg("effort_help"))
-    s.add_argument("--workspace", default="inherit", help=msg("workspace_help"))
+    s.add_argument("--workspace", help=msg("workspace_help"))
     s.add_argument("--task", metavar="E-n", help=msg("existing_task"))
     s.add_argument("brief", nargs="?", help=msg("brief_help"))
 
     s = command("trust", cmd_trust, msg("trust_help"))
-    s.add_argument("name")
+    s.add_argument("name", nargs="?", help=msg("trust_name_help"))
     s.add_argument("--user", action="store_true", help=msg("trust_user_help"))
     s.add_argument("--no", action="store_true", help=msg("trust_no_help"))
 
@@ -689,10 +811,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import conductor_activity
+
+    activity = conductor_activity.record(_terminal())
     args = build_parser().parse_args(argv)
     try:
         with using_language(getattr(args, "lang", None) or environment_language()):
             try:
+                if args.func is cmd_wait:
+                    with conductor_activity.hold_wait(activity, follow=args.follow):
+                        return args.func(args)
                 return args.func(args)
             except PermissionError as err:
                 # 常见原因：agent 的沙箱（例如 codex 的 workspace-write）不让写 ens 的状态目录。

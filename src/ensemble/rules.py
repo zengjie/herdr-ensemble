@@ -4,9 +4,13 @@ from __future__ import annotations
 from .messages import agent_msg, language_rule
 
 
-def first_message(*, title: str, name: str, task: str, seq: int | None, brief: str, branch: str | None = None) -> str:
+def first_message(*, title: str, name: str, task: str, seq: int | None, brief: str, branch: str | None = None,
+                  scope: dict | None = None) -> str:
     workspace_rule = agent_msg("worktree_rule", branch) if branch else ""
     assignment = agent_msg("accepted_assignment", task) if seq is None else agent_msg("assignment", task, seq)
+    if scope:
+        criteria = " ".join(scope["done_when"].splitlines())
+        assignment += f"\nEnsemble done when: {criteria} (Flag conflicting briefs to @conductor.)"
     return agent_msg("member_rules").format(title=title, name=name, task=task, assignment=assignment, brief=brief,
                                             workspace_rule=workspace_rule, language_rule=language_rule())
 

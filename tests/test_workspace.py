@@ -61,6 +61,45 @@ def test_create_and_launch(w, repo):
     assert t["argv"][2].count("--add-dir") == 3
 
 
+@pytest.mark.parametrize("agent,options,isolated", [
+    ("claude", ("--role", "build"), True),
+    ("claude", ("--role", "hard"), True),
+    ("echo", ("--role", "chore"), True),
+    ("claude", ("--role", "review"), False),
+    ("claude", ("--role", "look"), False),
+    ("claude", (), False),
+    ("echo", (), False),
+    ("claude", ("--role", "build", "--workspace", "inherit"), False),
+    ("claude", ("--role", "review", "--workspace", "worktree"), True),
+])
+def test_workspace_defaults_and_overrides(w, repo, agent, options, isolated):
+    w.start()
+    out = w.ok("add", "dev", "--agent", agent, *options, "test")
+    member = w.members()["dev"]
+    actual = w.hc()["terminals"][member["terminal"]]["cwd"]
+    assert actual == member["workspace"]
+    if isolated:
+        assert actual != str(repo.resolve())
+        assert git(actual, "branch", "--show-current") == member["branch"] == f"ens/{w.dir.name}/dev"
+    else:
+        assert actual == str(repo.resolve()) and "branch" not in member
+    assert "没有可用的 Git 提交" not in out
+
+
+@pytest.mark.parametrize("initialized,lang,notice", [
+    (True, "zh", "dev 与指挥共用目录，因为当前目录没有可用的 Git 提交。"),
+    (False, "en", "dev shares the conductor’s directory because there is no Git commit checked out there."),
+])
+def test_workspace_default_falls_back_without_commit(w, initialized, lang, notice):
+    if initialized:
+        git(w.workdir, "init", "-b", "base")
+    w.ok("new", "--lang", lang, "test")
+    out = w.ok("add", "dev", "--agent", "claude", "--role", "build", "test")
+    member = w.members()["dev"]
+    assert w.hc()["terminals"][member["terminal"]]["cwd"] == member["workspace"] == str(w.workdir.resolve())
+    assert "branch" not in member and out.splitlines().count(notice) == 1
+
+
 def test_non_repo(w, monkeypatch):
     monkeypatch.setenv("HOME", str(w.tmp))
     w.start()
@@ -83,7 +122,8 @@ def test_add_failure_cleans_up(w, repo, failure):
 def test_land_rebases_checks_twice_and_dismisses(w, repo, lang):
     log = w.tmp / "checks"
     w.ok("new", "--lang", lang, "--check", f'pwd >> "{log}"', "test")
-    path = add(w)
+    w.add("author", role="build")
+    path = Path(w.members()["author"]["workspace"])
     assert path.parent == w.tmp / ".herdr/worktrees/work"
     original = commit(path, "a", "author")
     base = commit(repo, "b", "base")
@@ -208,13 +248,20 @@ def test_no_land_for_shared_workspace(w, repo):
     assert "独立工作区" in fails(w, "land", "shared")
 
 
-def test_preapproved_worktree_trust(w, repo):
-    w.ok("new", "test", "--trust-workspace")
+@pytest.mark.parametrize("ask_trust", [False, True])
+def test_default_worktree_trust(w, repo, ask_trust):
+    w.ok("new", *(["--ask-trust"] if ask_trust else []), "test")
     w.hc_edit(lambda s: s.update(initial_records={"startup/trust": {"app": "codex", "state": "blocked"}}))
-    w.ok("add", "dev", "--agent", "codex", "--workspace", "worktree", "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
+    out = w.ok("add", "dev", "--agent", "codex", "--role", "build", "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
     m = w.members()["dev"]
-    assert m["workspace"] != str(repo) and m["workspace"] in w.board()[-1]["text"]
-    assert w.calls("keys")[0]["argv"][-1] == "enter"
+    assert m["workspace"] != str(repo.resolve())
+    if ask_trust:
+        assert not w.calls("keys")
+        assert m["startup_prompt"]["cwd"] == m["workspace"]
+        assert f"ens trust dev --user -e {w.dir.name}" in out
+    else:
+        assert w.board()[-1]["automatic"] and m["workspace"] == w.board()[-1]["cwd"]
+        assert [call["argv"][-1] for call in w.calls("keys")] == ["enter"]
     w.ok("dismiss", "dev")
 
 
@@ -227,7 +274,8 @@ def test_guard_tracks_dirty_and_committed_across_land(w, repo):
     (repo / "old").touch()
     d.check_guard(0)
     assert not (w.dir / "guard.json").exists()
-    path = add(w)
+    w.add("author", role="build")
+    path = Path(w.members()["author"]["workspace"])
     (repo / "新 @all").touch()
     d.check_guard(59)
     assert w.board()[-1]["kind"] == "brief"
@@ -252,7 +300,7 @@ def test_guard_skips_shared_and_busy_worktree(w, repo):
     from ensemble import guard, workspace
     from ensemble.store import Ensemble
     w.start()
-    w.add("shared", workspace="inherit")
+    w.add("shared", role="build", workspace="inherit")
     e = Ensemble(w.dir)
     (repo / "shared").write_text("member")
     w.ok("dismiss", "shared", "--force")

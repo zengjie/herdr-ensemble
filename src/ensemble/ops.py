@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from . import agents, roles, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
 from .messages import agent_msg, environment_language, language, msg
 from .hc import Hc, HcError
-from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, leading_tag, parse_mentions, state_root
+from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, all_ensembles, leading_tag, parse_mentions, state_root
 
 MAX_MEMBERS = 5
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
@@ -24,7 +24,7 @@ def now() -> str:
 # 开场和收场 -----------------------------------------------------------------
 
 
-def create(title: str, terminal: str, cwd: str, check: str | None = None, *, trust_workspace: bool = False) -> Ensemble:
+def create(title: str, terminal: str, cwd: str, check: str | None = None, *, scope: dict, trust_workspace: bool = True) -> Ensemble:
     import secrets
 
     root = state_root()
@@ -39,7 +39,7 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, tru
             continue
     e = Ensemble(path)
     with e.lock():
-        e.save_meta({"id": ens_id, "title": title, "created": now(), "cwd": cwd, "check": check,
+        e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": now(), "cwd": cwd, "check": check,
                      "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False})
         e.save_members({CONDUCTOR: _member_record(role="conductor", terminal=terminal, agent=None, model=None,
                                                   workspace=cwd, task=None, seq=0, launched=False)})
@@ -47,6 +47,68 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, tru
         e.board_path.touch()
     _write_shims(e)
     return e
+
+
+def _project_root(cwd: str) -> str:
+    import subprocess
+
+    path = os.path.realpath(cwd)
+    try:
+        top = subprocess.check_output(["git", "-C", path, "rev-parse", "--show-toplevel"],
+                                      stderr=subprocess.DEVNULL, text=True, timeout=3).rstrip("\n")
+    except (OSError, subprocess.SubprocessError):
+        return path
+    return os.path.realpath(top)
+
+
+def active_in_directory(cwd: str) -> list[Ensemble]:
+    cwd = os.path.realpath(cwd)
+    candidates = []
+    project = None
+    for e in all_ensembles():
+        meta = e.meta()
+        directory = meta.get("cwd")
+        if meta.get("ended") or not directory:
+            continue
+        if os.path.realpath(directory) != cwd:
+            if project is None:
+                project = _project_root(cwd)
+            if _project_root(directory) != project:
+                continue
+        try:
+            modified = e.board_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            modified = (e.path / "ensemble.json").stat().st_mtime_ns
+        candidates.append((modified, e.id, e))
+    return [e for _, _, e in sorted(candidates, reverse=True)]
+
+
+def reuse_conductor(e: Ensemble, hc: Hc, terminal: str) -> tuple[str, str | None] | None:
+    """返回处理结果和原指挥终端。合奏刚结束时，由调用方再找其他合奏。"""
+    with e.lock():
+        if e.meta().get("ended"):
+            return None
+        members = e.members()
+        conductor = members.get(CONDUCTOR)
+        if not conductor:
+            return None
+        old = conductor["terminal"]
+        if old == terminal:
+            return "reused", old
+        info = hc.get(old) if old else None
+        if info is not None and info.get("state") != "finished":
+            raise EnsembleError(msg("new_active_conductor", e.id, old))
+        caller = hc.get(terminal)
+        if not caller or caller.get("state") != "live":
+            raise EnsembleError(msg("preflight_terminal_unknown", terminal))
+        if any(name != CONDUCTOR and member["terminal"] == terminal and not member["dismissed"]
+               for name, member in members.items()):
+            raise EnsembleError(msg("new_takeover_member", e.id, terminal))
+        conductor.update(terminal=terminal, last_nudged_seq=conductor["last_read_seq"])
+        for key in ("last_push", "waiter"):
+            conductor.pop(key, None)
+        e.save_members(members)
+        return "takeover", old if info is not None else None
 
 
 def _write_shims(e: Ensemble) -> None:
@@ -227,6 +289,25 @@ def _append(e: Ensemble, members: dict, who: str, text: str, *, task: str | None
     return post
 
 
+def scope_text(scope: dict | None) -> str:
+    if not scope:
+        return msg("scope_missing")
+    return msg("scope_text", scope["request"], scope["done_when"], scope["left_out"])
+
+
+def update_scope(e: Ensemble, scope: dict) -> None:
+    with e.lock():
+        meta = e.meta()
+        if meta.get("ended"):
+            raise EnsembleError(msg("ensemble_ended", e.id))
+        text = scope_text(scope)
+        if meta.get("scope"):
+            text += "\n\n" + msg("scope_previous") + "\n" + scope_text(meta["scope"])
+        _append(e, e.members(), CONDUCTOR, text, kind="scope", notify=[], scope=scope)
+        meta["scope"] = scope
+        e.save_meta(meta)
+
+
 def _present(members: dict) -> str:
     return msg("separator").join(n for n, m in members.items() if not m["dismissed"])
 
@@ -370,10 +451,10 @@ def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[
 
 
 def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
-               effort: str | None = None, workspace: str = "inherit", task_id: str | None = None,
+               effort: str | None = None, workspace: str | None = None, task_id: str | None = None,
                role: str | None = None) -> dict:
     """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。"""
-    if workspace not in ("inherit", "worktree"):
+    if workspace not in (None, "inherit", "worktree"):
         raise EnsembleError(msg("bad_workspace"))
     if name in RESERVED_NAMES or name == "user":
         raise EnsembleError(msg("reserved", name))
@@ -388,8 +469,10 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         explicit_model = model is not None
         model, effort, defaults = roles.select(agent, role, model, effort)
         from_role = not explicit_model and "model" in defaults
-    meta = e.meta()
     with e.lock():
+        meta = e.meta()
+        if not meta.get("scope"):
+            raise EnsembleError(msg("scope_missing"))
         members, tasks = e.members(), e.tasks()
         if name in members:
             raise EnsembleError(msg("name_taken", name))
@@ -403,7 +486,8 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         # 名册里先记下这位成员（终端还没有），任务说明才能点它的名
         members[name] = _member_record(role="member", terminal=None, agent=agent, model=model,
                                        workspace=meta["cwd"], task=task["id"], seq=0, launched=True, effort=effort)
-        isolated = workspace == "worktree"
+        default_worktree = workspace is None and role in ("build", "hard", "chore")
+        isolated = workspace == "worktree" or (default_worktree and worktrees.has_head_commit(meta["cwd"]))
         member = members[name]
         member["parent"] = members[who]["terminal"]
         if defaults and agent not in agents.PRESETS:
@@ -434,7 +518,7 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         e.save_members(members)
 
     message = rules.first_message(title=meta["title"], name=name, task=task["id"], seq=p["seq"], brief=brief,
-                                  branch=member.get("branch"))
+                                  branch=member.get("branch"), scope=meta["scope"])
     if agent == "codex":
         message = _marker(e, name) + message
     try:
@@ -458,6 +542,8 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         result = dict(members[name], name=name)
     if role and not defaults:
         result["role_notice"] = msg("role_missing", agent, role)
+    if default_worktree and not isolated:
+        result["workspace_notice"] = msg("workspace_shared_no_commit", name)
     return result
 
 
@@ -558,8 +644,8 @@ def role_model_error(hc: Hc, m: dict, info: dict) -> str | None:
     return None
 
 
-def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
-    """启动时只观察，除非用户已授权 ens add 确认本场的工作目录。"""
+def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float, *, allow_automatic: bool = True) -> str | None:
+    """自动确认本场的工作目录，或记录启动信任提示供看板显示。"""
     name, terminal = m["name"], m["terminal"]
     deadline = time.monotonic() + wait
     accepted_notice = None
@@ -572,9 +658,10 @@ def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
             raise EnsembleError(model_error)
         agent = agents.trust_prompt(info)
         if agent and m["agent"] == agent:
-            cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd") or m["workspace"]
-            notice = msg("trust_prompt", name, cwd, terminal)
-            if e.meta().get("trust_workspace"):
+            actual = _terminal_cwd(info)
+            cwd = actual or m["workspace"]
+            notice = None
+            if allow_automatic and _can_auto_trust(e, e.meta(), name, m, actual):
                 try:
                     accepted_notice = trust(e, hc, name, automatic=m)
                     if m.get("model_role"):
@@ -610,28 +697,55 @@ def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float) -> str | None:
     return accepted_notice
 
 
-def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: dict | None = None) -> str:
+def _terminal_cwd(info: dict) -> str | None:
+    return (info.get("foreground") or {}).get("cwd") or info.get("cwd")
+
+
+def _can_auto_trust(e: Ensemble, meta: dict, name: str, member: dict, actual: str | None) -> bool:
+    cwd = member["workspace"]
+    return (bool(meta.get("trust_workspace")) and bool(actual)
+            and (cwd == meta["cwd"] or member.get("branch") == f"ens/{e.id}/{name}")
+            and os.path.realpath(actual) == os.path.realpath(cwd))
+
+
+def waiting_for_trust(members: dict, get_info):
+    for name, member in members.items():
+        terminal = member["terminal"]
+        if name == CONDUCTOR or member["dismissed"] or not terminal or member["agent"] not in agents.PRESETS:
+            continue
+        info = get_info(terminal) or {}
+        if agents.trust_prompt(info) == member["agent"]:
+            cwd = _terminal_cwd(info) or member["workspace"]
+            yield name, member, cwd
+
+
+def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: dict | None = None,
+          expected: dict | None = None, expected_cwd: str | None = None) -> str:
     """核对当前提示，只发送一次按键。自动确认只用于刚由 ens add 启动的终端。"""
     with e.lock():
         members, meta = e.members(), e.meta()
         m = members.get(name)
         if name == CONDUCTOR or not m or m["dismissed"] or not m["terminal"] or meta.get("ended"):
             raise EnsembleError(msg("trust_target", name))
+        if expected and any(m[key] != expected[key] for key in ("terminal", "agent", "workspace")):
+            raise EnsembleError(msg("terminal_changed", name))
         terminal, agent, cwd = m["terminal"], m["agent"], m["workspace"]
         if agent not in agents.PRESETS:
             raise EnsembleError(msg("trust_custom", name, terminal))
         info = hc.get(terminal) or {}
         if agents.trust_prompt(info) != agent:
             raise EnsembleError(msg("trust_wrong", name, _dialog_state(info)))
-        actual = (info.get("foreground") or {}).get("cwd") or info.get("cwd")
+        actual = _terminal_cwd(info)
         if automatic is not None:
-            authorized = (meta.get("trust_workspace") and terminal == automatic["terminal"]
-                          and cwd == automatic["workspace"]
-                          and (cwd == meta["cwd"] or automatic.get("branch") == f"ens/{e.id}/{name}"))
-            if not authorized or not actual:
+            if (terminal != automatic["terminal"] or cwd != automatic["workspace"]
+                    or not _can_auto_trust(e, meta, name, m, actual)):
                 raise EnsembleError(msg("trust_mismatch", name, cwd, actual or msg("unavailable")))
-        if actual and os.path.realpath(actual) != os.path.realpath(cwd):
-            raise EnsembleError(msg("trust_mismatch", name, cwd, actual))
+        else:
+            recorded_cwd = (m.get("startup_prompt") or {}).get("cwd")
+            expected_cwd = expected_cwd or recorded_cwd
+            cwd = actual or cwd
+            if expected_cwd and os.path.realpath(cwd) != os.path.realpath(expected_cwd):
+                raise EnsembleError(msg("trust_mismatch", name, expected_cwd, cwd))
         prompt = agents.PRESETS[agent]["trust"]
         if decline and "no" not in prompt:
             raise EnsembleError(msg("trust_manual_decline", terminal))

@@ -136,11 +136,12 @@ def test_add_failure_leaves_no_member_and_reopens_the_task(w):
 
 
 def test_add_warns_when_member_waits_on_a_startup_dialog(w):
-    w.start()
+    w.ok("new", "--ask-trust", "Test")
     w.hc_edit(lambda st: st.update(
         initial_records={"startup/trust": {"app": "codex", "kind": "permission", "state": "blocked"}}))
     out = w.ok("add", "rev", "--agent", "codex", "审阅", env={"ENSEMBLE_TRUST_WAIT": "1"})
-    assert "startup/trust" in out and "hc attach " + w.members()["rev"]["terminal"] in out
+    assert f"ens trust rev --user -e {w.dir.name}" in out.splitlines()[-1]
+    assert not w.calls("keys")
 
 
 def test_add_passes_effort_the_way_each_agent_takes_it(w):
@@ -287,7 +288,7 @@ def test_conductor_label_follows_latest_ensemble(w):
     w.start()
     first = w.dir.name
     assert w.hc()["terminals"]["t1"]["labels"] == {"other": "keep", "ensemble.conductor": first}
-    w.ok("new", "第二场")
+    w.ok("new", "--separate", "第二场")
     second = next(p.name for p in w.root.iterdir() if p.name != first and (p / "ensemble.json").exists())
     w.ok("end", "-e", first)
     assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == second

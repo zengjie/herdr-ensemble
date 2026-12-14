@@ -46,6 +46,18 @@ def language_rule() -> str:
 
 
 MESSAGES = {
+    "scope_help": {"zh": "查看范围，指挥可同时提供三项来更新", "en": "Show scope. The conductor can supply all three fields to update it."},
+    "scope_action": {"zh": "更新范围", "en": "update the scope"},
+    "request_help": {"zh": "用户原话，写 - 从标准输入读取", "en": "Verbatim user request. Use - to read stdin."},
+    "done_when_help": {"zh": "用一两句话说明怎样才算完成", "en": "What counts as done, in one or two sentences."},
+    "left_out_help": {"zh": "不做的部分及原因，没有则填「无」", "en": "What is left out and why. Enter “nothing” if all is included."},
+    "scope_required": {"zh": "请同时填写 --request、--done-when 和 --left-out，三项都不能为空。",
+                       "en": "Provide --request, --done-when and --left-out together. None can be blank."},
+    "scope_missing": {"zh": "尚未记录范围。请指挥先运行 ens scope --request … --done-when … --left-out …",
+                      "en": "Scope missing. The conductor must run ens scope --request … --done-when … --left-out … first."},
+    "scope_text": {"zh": "用户原话：{0}\n完成标准：{1}\n不做的部分：{2}",
+                   "en": "User request: {0}\nDone when: {1}\nLeft out: {2}"},
+    "scope_previous": {"zh": "上一次的范围", "en": "Previous scope"},
     "role_help": {"zh": '按成员的工作选模型和思考强度', "en": 'Select model and reasoning effort for the member’s role.'},
     "roles_help": {"zh": '显示按角色选模型和思考强度的设置', "en": 'Show model and reasoning effort settings by role.'},
     "role_column": {"zh": '角色', "en": 'Role'},
@@ -148,6 +160,32 @@ MESSAGES = {
         "zh": 'ens new 要在 hc 终端里运行：它把当前终端登记为指挥，但环境里没有 HC_TERMINAL_ID',
         "en": 'Run ens new in an hc terminal. It needs HC_TERMINAL_ID to register the conductor.',
     },
+    "new_separate_help": {
+        "zh": "在同一目录另开一场独立合奏",
+        "en": "Start an independent ensemble in the same directory.",
+    },
+    "new_reused": {"zh": "正在复用合奏 {0}。", "en": "Reusing ensemble {0}."},
+    "new_takeover": {"zh": "终端 {1} 已接任合奏 {0} 的指挥。", "en": "Terminal {1} took over as conductor of ensemble {0}."},
+    "new_active_conductor": {
+        "zh": "合奏 {0} 仍由终端 {1} 指挥。若确实要另开一场，请使用 ens new --separate。",
+        "en": "Ensemble {0} still has a conductor in terminal {1}. Use ens new --separate to start an independent ensemble.",
+    },
+    "new_takeover_member": {
+        "zh": "终端 {1} 已是合奏 {0} 的成员。请从新的终端接任指挥，以保留成员的身份和任务。",
+        "en": "Terminal {1} already belongs to a member of ensemble {0}. Take over from a new terminal to preserve the member’s identity and tasks.",
+    },
+    "new_other_ensembles": {
+        "zh": "同一目录里其他未结束的合奏：{0}",
+        "en": "Other open ensembles in this directory: {0}",
+    },
+    "new_arguments_ignored": {
+        "zh": "本次开场参数未应用，沿用原有标题、范围和设置。后续命令请带 -e {0}。要更新范围，可用 ens scope -e {0}。",
+        "en": "The existing title, scope, and settings were kept. The new arguments were not applied. Use -e {0} on follow-up commands. Update the scope with ens scope -e {0}.",
+    },
+    "guide_active_ensembles": {
+        "zh": "当前目录已有未结束的合奏：{0}。开始计划前先运行 ens status -e {1} 和 ens read -e {1}。",
+        "en": "This directory already has open ensembles: {0}. Before planning, run ens status -e {1} and ens read -e {1}.",
+    },
     "created": {"zh": '合奏「{0}」已建立，编号 {1}', "en": 'Created ensemble “{0}” with ID {1}.'},
     "conductor_terminal": {
         "zh": '指挥：当前终端 {0}；成员的工作目录：{1}',
@@ -176,8 +214,12 @@ MESSAGES = {
         "en": "Could not verify that Codex has Trust selected. No keys sent. Ask the user to run hc attach {0} and choose in the terminal.",
     },
     "trust_workspace_help": {
-        "zh": "预先授权 ens add 自动确认信任本场目录及 ens 创建的独立工作区",
-        "en": "Allow ens add to trust this directory and worktrees created by ens for this ensemble",
+        "zh": "自动确认本场目录及 ens 创建的独立工作区（默认）",
+        "en": "Automatically trust this directory and worktrees created for this ensemble (default).",
+    },
+    "ask_trust_help": {
+        "zh": "本场合奏的所有启动信任提示都由用户确认",
+        "en": "Ask the user to confirm all startup trust prompts in this ensemble.",
     },
     "trust_help": {
         "zh": "由用户确认成员启动时的信任目录提示（仅支持自带的简写）",
@@ -187,12 +229,21 @@ MESSAGES = {
         "zh": "仅限用户本人或看板调用，指挥不能代为决定",
         "en": "Required for a direct user decision in the terminal or on the board",
     },
-    "trust_no_help": {"zh": "仅 Claude 可用，拒绝信任，等待成员退出并退回任务", "en": "Claude only. Decline trust, wait for the member to exit and reopen its task"},
-    "trust_enabled": {"zh": "信任工作目录：已预先授权", "en": "Workspace trust: pre-authorized"},
-    "trust_disabled": {"zh": "信任工作目录：未授权，由用户逐次确认", "en": "Workspace trust: ask the user each time"},
+    "trust_name_help": {
+        "zh": "成员名字，省略时确认所有正在等待启动信任的成员",
+        "en": "Member name. Omit to confirm all pending startup trust prompts.",
+    },
+    "trust_no_help": {
+        "zh": "拒绝一位成员的信任请求并退回任务（仅 Claude、agy、grok）",
+        "en": "Decline one member's trust prompt and reopen its task (Claude, agy, and grok only).",
+    },
+    "trust_no_member": {"zh": "使用 --no 时，请指定一位成员。", "en": "Specify one member when using --no."},
+    "trust_none": {"zh": "没有成员在等待启动信任。", "en": "No members are waiting for startup trust."},
+    "trust_enabled": {"zh": "信任工作目录：本场目录及本场创建的独立工作区自动确认", "en": "Workspace trust: automatic for the ensemble folder and its worktrees"},
+    "trust_disabled": {"zh": "信任工作目录：由用户逐次确认", "en": "Workspace trust: ask the user each time"},
     "trust_user": {
-        "zh": "只有用户能决定是否信任目录。请用户在看板上选择，或本人运行 ens trust {0} --user。",
-        "en": "Only the user can decide whether to trust a folder. Ask them to choose on the board or run ens trust {0} --user themselves.",
+        "zh": "只有用户能决定是否信任目录。请用户在 Herdr 合奏看板上选择，或从另一终端亲自运行 `{0}`",
+        "en": "Only the user can decide whether to trust a folder. Ask them to choose on the Herdr Ensemble board or run `{0}` themselves from another terminal.",
     },
     "trust_target": {"zh": "{0} 不是在场的普通成员", "en": "{0} is not an active worker."},
     "trust_custom": {
@@ -200,20 +251,20 @@ MESSAGES = {
         "en": "{0} joined with a custom command. Ask the user to run hc attach {1} and respond in the terminal.",
     },
     "trust_prompt": {
-        "zh": "{0} 正在询问是否信任目录 {1}（startup/trust）。请用户在看板上选择，或运行 ens trust {0} --user（Claude 可加 --no 拒绝，Codex 需在终端拒绝）。也可用 hc attach {2} 查看。用户可在建合奏时用 ens new --trust-workspace 预先授权。",
-        "en": "{0} is asking whether to trust {1} (startup/trust). Ask the user to choose on the board or run ens trust {0} --user (to decline, use --no for Claude or the terminal for Codex). Inspect with hc attach {2}. The user can pre-authorize workspace trust with ens new --trust-workspace.",
+        "zh": "正在等待启动信任（成员和目录）：{0}。请用户在 Herdr 合奏看板上点「信任并继续」，或从另一终端运行 `{1}`",
+        "en": "Waiting for startup folder trust (members and folders): {0}. Ask the user to click “Trust and continue” on the Herdr Ensemble board or run `{1}` from another terminal.",
     },
     "status_trust": {
-        "zh": "{0} 停在「是否信任目录」的对话框上，问的是 {1}。请用户运行 ens trust {0} --user。",
-        "en": "{0} is stopped at the “trust this folder?” dialog for {1}. Ask the user to run ens trust {0} --user.",
+        "zh": "停在「是否信任目录」的对话框上（成员和目录）：{0}。请用户从另一终端运行 `{1}`",
+        "en": "Stopped at the “trust this folder?” dialog (members and folders): {0}. Ask the user to run `{1}` from another terminal.",
     },
     "trust_wrong": {
         "zh": "{0} 当前没有可确认的启动信任目录提示。当前状态为 {1}。未发送按键。",
         "en": "{0} has no matching startup folder trust prompt. Current state: {1}. No keys sent.",
     },
     "trust_mismatch": {
-        "zh": "无法核实 {0} 的工作目录。登记目录为 {1}，终端目录为 {2}。未发送按键。",
-        "en": "Cannot verify the workspace for {0}. Registered folder: {1}. Terminal folder: {2}. No keys sent.",
+        "zh": "无法核实 {0} 的工作目录。预期目录为 {1}，终端目录为 {2}。未发送按键。",
+        "en": "Cannot verify the workspace for {0}. Expected folder: {1}. Terminal folder: {2}. No keys sent.",
     },
     "trust_unchanged": {
         "zh": "{0} 的信任目录提示仍未关闭，请用 hc attach {1} 查看。",
@@ -232,8 +283,8 @@ MESSAGES = {
         "en": "The user confirmed trust in {1} for {0}.",
     },
     "trust_auto": {
-        "zh": "根据建合奏时的 --trust-workspace 授权，ens 已为 {0} 自动确认信任目录 {1}。",
-        "en": "Ensemble automatically trusted {1} for {0} under the --trust-workspace authorization given at startup.",
+        "zh": "ens 已为 {0} 自动确认信任本场工作目录 {1}。",
+        "en": "Ensemble automatically trusted the ensemble workspace {1} for {0}.",
     },
     "trust_no": {
         "zh": "用户拒绝信任目录 {1}，{0} 入场失败并已退出。任务 {2} 退回 open。",
@@ -337,8 +388,8 @@ MESSAGES = {
     "mod_install_help": {"zh": '安装合奏看板并运行 herdr-app check', "en": 'Install the board and run herdr-app check'},
     "mod_force_help": {"zh": '先备份再覆盖内容不同的旧目录', "en": 'Back up the old directory before replacing different files'},
     "new_help": {
-        "zh": '建一场合奏，把当前终端登记为指挥，启动投递进程',
-        "en": 'Start an ensemble with this terminal as conductor and enable delivery',
+        "zh": '建一场合奏，把当前终端登记为指挥，启动投递进程。新建时必须填写 --request、--done-when 和 --left-out。',
+        "en": 'Start an ensemble with this terminal as conductor and enable delivery. New ensembles require --request, --done-when and --left-out.',
     },
     "check_help": {"zh": '合入前后默认运行的检查命令', "en": 'Default command to run before and after merging'},
     "task_help": {"zh": '往任务清单加一条还没人接的任务', "en": 'Add an unassigned task'},
@@ -357,8 +408,12 @@ MESSAGES = {
         "en": 'Reasoning effort such as low, medium, or high (built-in presets only)',
     },
     "workspace_help": {
-        "zh": 'inherit 共用指挥目录，worktree 使用独立 Git 分支',
-        "en": 'inherit shares the conductor’s directory. worktree uses a separate Git branch.',
+        "zh": 'inherit 共用指挥目录，worktree 使用独立 Git 工作区（有 Git 提交时 build、hard、chore 默认选用）',
+        "en": 'inherit shares the conductor’s directory. worktree creates a separate Git worktree (default for build, hard, and chore when a Git commit is checked out).',
+    },
+    "workspace_shared_no_commit": {
+        "zh": '{0} 与指挥共用目录，因为当前目录没有可用的 Git 提交。',
+        "en": '{0} shares the conductor’s directory because there is no Git commit checked out there.',
     },
     "existing_task": {"zh": '交给它的现有任务；不写就新建一条', "en": 'Assign an existing task (defaults to creating one)'},
     "brief_help": {"zh": '任务说明；省略或写 - 时从标准输入读', "en": 'Task brief. Omit or use - to read from stdin.'},
@@ -419,8 +474,8 @@ MESSAGES = {
         "en": 'For observers using -e. Wait for a closing post or the end of the ensemble and show the opening line.',
     },
     "board_help": {
-        "zh": '在当前终端显示实时看板、名册和任务清单（只读；q 或 Ctrl-C 退出）',
-        "en": 'Show the live board, members, and tasks in this terminal (read-only, q or Ctrl-C to quit)',
+        "zh": '合奏看板的终端备用入口。显示实时看板、名册和任务清单（只读，按 q 或 Ctrl-C 退出）。',
+        "en": 'Terminal fallback for the Ensemble board. Shows the live board, members, and tasks (read-only, q or Ctrl-C to quit).',
     },
     "once_help": {
         "zh": '只打印一帧就退出；输出不是终端时自动如此',

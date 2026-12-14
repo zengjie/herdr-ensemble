@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import context, limits, ops, rules, stall, wait
+from . import conductor_activity, context, limits, ops, rules, stall, wait
 from .messages import agent_msg, msg, using_language
 from .hc import Hc, HcError
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
@@ -58,6 +58,48 @@ class Delivery:
         self._next_guard = 0
         self._next_context = None
         self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
+        self._conductor_work_after = float(os.environ.get("ENSEMBLE_CONDUCTOR_WORK_AFTER", "600"))
+        self._working_since: float | None = None
+        self._conductor_turn: int | None = None
+        self._reminded_activity: int | None = None
+
+    def check_conductor_work(self, now: float, info: dict | None) -> None:
+        status = (info or {}).get("status") or {}
+        if not info or info.get("state") != "live" or status.get("state") != "working":
+            self._working_since = None
+            return
+        turn = info.get("turn")
+        if self._working_since is None or turn != self._conductor_turn:
+            self._working_since = now
+            self._conductor_turn = turn
+        snapshot = conductor_activity.snapshot(self.ens)
+        if snapshot is None or snapshot[1]:
+            self._working_since = None
+            return
+        activity, _ = snapshot
+        elapsed = min(now - self._working_since, (time.time_ns() - activity) / 1e9)
+        if elapsed <= self._conductor_work_after or activity == self._reminded_activity:
+            return
+
+        with self.ens.lock(), using_language(self.lang):
+            if self.ens.meta().get("ended"):
+                return
+            # 帖子同时记录提醒对应的调用时间，投递进程重启后也只发一次。
+            if self._reminded_activity is None and any(
+                p.get("kind") == "conductor_work" and p.get("activity") == activity
+                for p in self.ens.posts()
+            ):
+                self._reminded_activity = activity
+                return
+            if conductor_activity.snapshot(self.ens) != (activity, False):
+                return
+            minutes, seconds = divmod(int(elapsed), 60)
+            duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+            text = (f"@{CONDUCTOR} You have been working for {duration} without running an ens command. "
+                    "Put investigation, experiments and edits in a brief for a member.")
+            ops._append(self.ens, self.ens.members(), msg("scribe"), text,
+                        kind="conductor_work", activity=activity)
+            self._reminded_activity = activity
 
     def check_guard(self, now: float) -> None:
         if now >= self._next_guard:
@@ -287,9 +329,14 @@ def _process(pid: int) -> tuple[str, str] | None:
     return stat, command.strip()
 
 
-def _is_delivery(command: str) -> bool:
+def _is_delivery(command: str, ensemble_id: str) -> bool:
     """这条命令行是不是 ens deliver：前几个词里有 ens 或 ensemble（直接运行，或 python -m ensemble），并且带 deliver。"""
     words = command.split()
+    for flag in ("-e", "--ensemble"):
+        if flag in words:
+            target = words[words.index(flag) + 1:][:1]
+            if target != [ensemble_id]:
+                return False
     return "deliver" in words and any(w.endswith(("/ens", "/ensemble")) or w in ("ens", "ensemble") for w in words[:4])
 
 
@@ -309,12 +356,15 @@ def restart(ens: Ensemble, spawn, timeout: float = 10.0) -> tuple[int | None, in
         recorded = None
     info = _process(recorded) if recorded else None
     if info and not info[0].startswith("Z"):
-        if not _is_delivery(info[1]):
+        if not _is_delivery(info[1], ens.id):
             note = msg("restart_foreign", recorded, info[1])
             pid_file.unlink(missing_ok=True)
         else:
             old = recorded
-            os.kill(old, signal.SIGTERM)
+            try:
+                os.kill(old, signal.SIGTERM)
+            except ProcessLookupError:
+                pass  # 旧指挥已经退出时，投递进程可能正在自行退出。
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 info = _process(old)
@@ -322,8 +372,11 @@ def restart(ens: Ensemble, spawn, timeout: float = 10.0) -> tuple[int | None, in
                     break
                 time.sleep(0.05)
             else:
-                os.kill(old, signal.SIGKILL)
-                note = msg("restart_killed", old)
+                try:
+                    os.kill(old, signal.SIGKILL)
+                    note = msg("restart_killed", old)
+                except ProcessLookupError:
+                    pass
             pid_file.unlink(missing_ok=True)
     elif recorded:
         pid_file.unlink(missing_ok=True)  # 记着的进程已经不在了
@@ -375,8 +428,10 @@ def run(ens: Ensemble) -> int:
             if ens.meta().get("ended", True):
                 log(msg("delivery_ended"))
                 return 0
-            if time.monotonic() >= next_conductor_check:
+            check_conductor = time.monotonic() >= next_conductor_check
+            if check_conductor:
                 next_conductor_check = time.monotonic() + conductor_check
+                info = None
                 try:
                     info = hc.get(conductor)
                     if info is None or info.get("state") != "live":
@@ -385,6 +440,8 @@ def run(ens: Ensemble) -> int:
                 except HcError as err:
                     log(msg("conductor_error", err.message))
             try:
+                if check_conductor:
+                    d.check_conductor_work(time.monotonic(), info)
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())

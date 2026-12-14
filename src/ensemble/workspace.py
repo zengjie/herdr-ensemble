@@ -39,6 +39,14 @@ def _common(cwd):
     return _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
+def has_head_commit(cwd):
+    try:
+        _git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
+    except EnsembleError:
+        return False
+    return True
+
+
 def create(cwd, ens_id, name):
     repo = Path(_git(cwd, "rev-parse", "--show-toplevel"))
     base = _branch(cwd)

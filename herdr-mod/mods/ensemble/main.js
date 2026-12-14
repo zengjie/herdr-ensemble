@@ -86,6 +86,7 @@ const STR = {
     ensemble: "合奏", ended: "已结束",
     headRight: (n, m, k) => `${n} 位成员在场，${m} 位在工作 · 看板共 ${k} 条`,
     headRightEnded: (n, k) => `共 ${n} 位成员参加 · 看板共 ${k} 条`,
+    scope: ["用户原话", "完成标准", "不做的部分"],
     headRightNarrow: (k) => `看板共 ${k} 条`,
     staleRead: (n) => `读不到最新的记录，下面是 ${n} 分钟前的`,
     missing: "这场合奏的记录已经不在了，下面是最后一次读到的",
@@ -114,7 +115,7 @@ const STR = {
     trustWsCwd: "这场合奏的工作目录", trustWsTree: "ens 为它建的独立工作区", trustOther: "其他目录",
     trustSending: (n) => `正在替 ${n} 确认信任……`, trustFail: (m) => `没确认成：${m}。可以再试一次，或去它的终端自己选。`,
     trustRefused: (n) => `${n} 没有被信任，它会退出`,
-    trustEvent: (n, d, auto) => auto ? `ens 按建合奏时的授权，替 ${n} 信任了 ${d}` : `你让 ${n} 信任了 ${d}`, trustRefuseTerm: "要拒绝，请去它的终端自己选",
+    trustEvent: (n, d, auto) => auto ? `ens 为 ${n} 自动确认信任本场工作目录 ${d}` : `你让 ${n} 信任了 ${d}`, trustRefuseTerm: "要拒绝，请去它的终端自己选",
     workingOn: (n, first) => `在处理 #${n}：${first}`, working: "正在工作",
     justFinished: "刚做完这一轮，等有人点它的名", idle: "歇着，等有人点它的名",
     termClosed: "它的终端已经关了", noReport: "这个程序不报告自己在不在工作",
@@ -184,6 +185,7 @@ const STR = {
     ensemble: "Ensemble", ended: "Ended",
     headRight: (n, m, k) => `${plural(n, "member", "members")} here, ${m} working · ${plural(k, "post", "posts")}`,
     headRightEnded: (n, k) => `${plural(n, "member", "members")} took part · ${plural(k, "post", "posts")}`,
+    scope: ["User request", "Done when", "Left out"],
     headRightNarrow: (k) => plural(k, "post", "posts"),
     staleRead: (n) => `Can't read the latest records. Showing what was here ${n} min ago.`,
     missing: "This ensemble's records are gone. Showing the last copy read.",
@@ -212,7 +214,7 @@ const STR = {
     trustWsCwd: "this ensemble's working folder", trustWsTree: "the separate workspace ens made for it", trustOther: "another folder",
     trustSending: (n) => `Confirming trust for ${n}...`, trustFail: (m) => `Couldn't confirm: ${m}. Try again, or choose in its terminal.`,
     trustRefused: (n) => `${n} wasn't trusted and will quit`,
-    trustEvent: (n, d, auto) => auto ? `ens trusted ${d} for ${n}, as allowed when the ensemble was created` : `You let ${n} trust ${d}`, trustRefuseTerm: "To refuse, choose in its terminal",
+    trustEvent: (n, d, auto) => auto ? `ens automatically trusted the ensemble workspace ${d} for ${n}` : `You let ${n} trust ${d}`, trustRefuseTerm: "To refuse, choose in its terminal",
     workingOn: (n, first) => `Working on #${n}: ${first}`, working: "Working",
     justFinished: "Just finished a turn, waiting to be called on", idle: "Idle, waiting to be called on",
     termClosed: "Its terminal has closed", noReport: "This program doesn't report whether it's working",
@@ -824,18 +826,25 @@ export default class EnsembleBoard extends View {
     this.tab = "feed";
   }
 
-  // 去这一场的看板 tab：已经有就切过去，没有就在当前 space 新开一个
+  // 状态栏在当前空间打开这场合奏，和终端面板头用相同的标签名。
   openBoardTab(id, title) {
     this.useLang();
-    const name = W.tabName(title);
-    for (const space of spaces()) {
-      const tab = space.tabs.find((x) => x.name === name && panes().some((p) => p.tab === x.id && p.mod === "ensemble"));
-      if (!tab) continue;
-      if (!space.active) run("space.select", { id: space.id });
+    const space = spaces().find((s) => s.active);
+    if (!space) return;
+    const suffix = ` [${id}]`;
+    const boardTabs = new Set(panes().filter((p) => p.mod === "ensemble").map((p) => p.tab));
+    const tabs = space.tabs.filter((tab) => boardTabs.has(tab.id));
+    const legacy = W.tabName(title);
+    const views = shared("ensemble.view") ?? {};
+    const legacyOwners = Object.entries(views).filter(([, v]) => v &&
+      (v.tabName === legacy || STR.zh.tabName(v.title) === legacy || STR.en.tabName(v.title) === legacy));
+    const tab = tabs.find((x) => x.name.endsWith(suffix)) ??
+      (legacyOwners.length === 1 && legacyOwners[0][0] === id ? tabs.find((x) => x.name === legacy) : null);
+    if (tab) {
       run("tab.select", { id: tab.id });
       return;
     }
-    run("tab.new", { name, mod: "ensemble", props: { ensemble: id }, focus: true });
+    run("tab.new", { space: space.id, name: legacy + suffix, mod: "ensemble", props: { ensemble: id }, focus: true });
   }
 
   // 画：通用小部件 ---------------------------------------------------------------
@@ -2099,6 +2108,19 @@ export default class EnsembleBoard extends View {
 
   // 标题栏 ------------------------------------------------------------------
 
+  scopeView(t) {
+    const scope = this.meta?.scope;
+    if (!scope) return div();
+    const box = v_flex().flex_none().px(14).py(4).bg(t.chrome).border_b(1).border_color(t.border);
+    [scope.request, scope.done_when, scope.left_out].forEach((value, i) => {
+      const omitted = i === 2 && !/^(nothing|无)[.。]?$/i.test(value.trim());
+      box.child(h_flex().id(`scope-${i}`).gap(8).items_center().text_size(12).tooltip(value)
+        .child(div().flex_none().text_color(omitted ? t.ansi3 : t.muted).child(W.scope[i]))
+        .child(div().min_w(0).truncate().text_color(omitted ? t.ansi3 : t.foreground).child(value.replace(/\s+/g, " "))));
+    });
+    return box;
+  }
+
   header(t, narrow) {
     const ended = Boolean(this.meta?.ended);
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
@@ -2214,6 +2236,6 @@ export default class EnsembleBoard extends View {
         : this.feedView(t, true);
       body = v_flex().flex_1().min_h(0).child(this.tabsRow(t)).child(page);
     }
-    return root.child(this.header(t, narrow)).child(this.attentionView(t, narrow) ?? div()).child(body);
+    return root.child(this.header(t, narrow)).child(this.scopeView(t)).child(this.attentionView(t, narrow) ?? div()).child(body);
   }
 }

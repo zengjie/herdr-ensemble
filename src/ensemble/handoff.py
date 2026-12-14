@@ -122,7 +122,7 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
             brief = _original_brief(name, task, posts)
         accepted = task["state"] == "accepted"
         message = rules.first_message(title=meta["title"], name=name, task=task["id"],
-                                      seq=None if accepted else seq, branch=m.get("branch"),
+                                      seq=None if accepted else seq, branch=m.get("branch"), scope=meta.get("scope"),
                                       brief=agent_msg("accepted_wait") if accepted else brief)
         if note:
             message += agent_msg("handoff_intro", handoff["seq"], handoff["text"].strip(), old_task)

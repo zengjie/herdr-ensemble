@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from ensemble import delivery, store
+from ensemble import conductor_activity, delivery, store
 from ensemble.hc import Hc
 
 
@@ -151,6 +151,106 @@ def wait_for(cond, timeout=10):
     return False
 
 
+def work_reminders(w):
+    return [p for p in w.board() if p.get("kind") == "conductor_work"]
+
+
+def test_conductor_work_reminder_needs_a_new_command_to_repeat(w):
+    w.start()
+    parser = w.add("parser")
+    ens = store.Ensemble(w.dir)
+    activity = w.dir / conductor_activity.FILE
+    working = Hc().get("t1")
+    d = delivery.Delivery(ens, Hc())
+
+    old = time.time_ns() - 700 * 10**9
+    os.utime(activity, ns=(old, old))
+    w.ok("--help", term=parser)
+    w.ok("--help", term=None)
+    assert activity.stat().st_mtime_ns == old
+
+    d.check_conductor_work(0, working)
+    d.check_conductor_work(600, working)
+    assert not work_reminders(w)
+    d.check_conductor_work(601, working)
+    reminder, = work_reminders(w)
+    assert "10m 1s" in reminder["text"] and "brief for a member" in reminder["text"]
+    assert reminder["agent"] == "场记" and reminder["mentions"] == ["conductor"]
+    assert once(w) == []
+    w.set_status("t1", "idle")
+    assert once(w)[0][0] == "t1"
+
+    restarted = delivery.Delivery(ens, Hc())
+    restarted.check_conductor_work(0, working)
+    restarted.check_conductor_work(601, working)
+    assert work_reminders(w) == [reminder]
+
+    w.ok("--help")
+    assert activity.stat().st_mtime_ns > old
+    d.check_conductor_work(602, working)
+    assert work_reminders(w) == [reminder]
+    os.utime(activity, ns=(old, old))
+    assert w.ens("unknown-command")[0] == 2
+    assert activity.stat().st_mtime_ns > old
+    os.utime(activity, ns=(old + 1, old + 1))
+    d.check_conductor_work(1203, working)
+    assert len(work_reminders(w)) == 2
+
+
+def test_conductor_needs_continuous_working_status(w):
+    w.start()
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc())
+    working = Hc().get("t1")
+    d.check_conductor_work(0, working)
+    for index, state in enumerate(("idle", "blocked", None)):
+        now = 601 * (index + 1)
+        w.set_status("t1", state)
+        d.check_conductor_work(now, Hc().get("t1"))
+        d.check_conductor_work(now + 1, working)
+        assert not work_reminders(w)
+    d.check_conductor_work(2404, {**working, "turn": working["turn"] + 1})
+    d.check_conductor_work(3005, None)
+    assert not work_reminders(w)
+
+
+def test_delivery_checks_foreground_wait_for_its_full_duration(w):
+    w.start()
+    parser = w.add("parser")
+    ens = store.Ensemble(w.dir)
+    cmd = [sys.executable, "-m", "ensemble"]
+    wait_env = dict(os.environ, HC_TERMINAL_ID="t1", ENSEMBLE_WAIT_POLL="0.02")
+    delivery_env = dict(os.environ, ENSEMBLE_TICK="0.05", ENSEMBLE_CONDUCTOR_CHECK="0.05",
+                        ENSEMBLE_CONDUCTOR_WORK_AFTER="0.3", ENSEMBLE_WAIT_GRACE="0")
+    with subprocess.Popen([*cmd, "wait"], env=wait_env, start_new_session=True) as waiter:
+        try:
+            assert wait_for(lambda: conductor_activity.snapshot(ens)[1])
+            started, _ = conductor_activity.snapshot(ens)
+            with subprocess.Popen([*cmd, "deliver", "-e", ens.id], env=delivery_env) as proc:
+                try:
+                    assert wait_for(lambda: len(w.calls("get")) >= 3)
+                    time.sleep(0.5)
+                    assert not work_reminders(w)
+                    w.ok("post", "@conductor 继续", term=parser)
+                    assert waiter.wait(timeout=10) == 0
+                    ended, waiting = conductor_activity.snapshot(ens)
+                    assert ended > started and not waiting
+                    assert wait_for(lambda: len(work_reminders(w)) == 1)
+                    assert w.calls("send") == []
+                    w.set_status("t1", "idle")
+                    assert wait_for(lambda: any("#" + str(work_reminders(w)[0]["seq"]) in c["argv"][-1]
+                                                for c in w.calls("send")))
+                    w.ok("end", "--dismiss-all")
+                    assert proc.wait(timeout=10) == 0
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+        finally:
+            if waiter.poll() is None:
+                waiter.terminate()
+                waiter.wait(timeout=10)
+
+
 def test_delivery_process_delivers_and_exits_when_ensemble_ends(w):
     w.start()
     parser = w.add("parser")
@@ -274,6 +374,36 @@ def _kill_delivery(w):
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         raise AssertionError(f"投递进程 {pid} 没有响应 SIGTERM")
+
+
+def test_takeover_restarts_delivery_and_notifies_the_new_conductor(w, monkeypatch):
+    monkeypatch.setenv("ENSEMBLE_TICK", "0.05")
+    w.start()
+    member = w.add("dev")
+    w.ok("post", "@conductor 等待审阅", term=member)
+    w.ok("deliver", "--restart")
+    assert wait_for(lambda: (w.dir / "delivery.pid").exists())
+    first = int((w.dir / "delivery.pid").read_text())
+
+    def update(s):
+        s["terminals"]["t1"]["state"] = "finished"
+        s["terminals"]["t2"] = {"address": "t2", "state": "live", "labels": {},
+                                "status": {"app": "claude-code", "state": "idle"}}
+
+    try:
+        w.hc_edit(update)
+        monkeypatch.delenv("ENSEMBLE_NO_DELIVERY")
+        out = w.ok("new", "接任", term="t2")
+        assert "已接任" in out and "投递进程：运行中" in out
+        assert wait_for(lambda: (w.dir / "delivery.pid").exists()
+                        and int((w.dir / "delivery.pid").read_text()) != first)
+        w.ok("post", "@conductor 接任后请审阅", term=member)
+        seq = w.board()[-1]["seq"]
+        assert wait_for(lambda: any(c["argv"][2] == "t2" and f"#{seq}" in c["argv"][3]
+                                   for c in w.calls("send")))
+        assert not _alive(first)
+    finally:
+        _kill_delivery(w)
 
 
 def test_deliver_restart_replaces_the_running_delivery_process(w, monkeypatch):

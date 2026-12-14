@@ -33,6 +33,17 @@ def state_root() -> Path:
     return Path(custom) if custom else Path.home() / ".local" / "state" / "herdr-ensemble"
 
 
+@contextmanager
+def creation_lock():
+    """保护查重和开场，锁住状态根目录，不在里面添文件。"""
+    fd = os.open(state_root(), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def table_lines(rows: list[tuple]) -> list[str]:
     """对齐的表格，每行一个字符串；中文字符算两格宽。"""
     def width(s: str) -> int:

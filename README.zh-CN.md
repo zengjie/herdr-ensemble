@@ -222,7 +222,7 @@ ens end
 | `ens limits` | 列出每种程序和模型现在的两道对话长度提醒线、每条线从哪来（内置基础值、你的 `context-limits.json`、`ENSEMBLE_CONTEXT_LIMIT`）和最后一次变化的时间。不需要有合奏（见「对话太长怎么办」）。 |
 | `ens stats [--bin TOKEN数]` | 按状态目录里的交付记录，列出每种程序和模型在每个对话长度档上的交付次数和打回次数（档宽 `--bin`，默认 100000），打回明显集中在某一档时给出第一道线的建议值。只是参考，`ens` 永远不自己改线。不需要有合奏（见「对话太长怎么办」）。 |
 | `ens recap` | 打印这场合奏的摘要：标题、用户回答过的问题、每个任务的负责人和状态、每位在场成员最近一次的报告、还没回答的问题。对话被压缩或重新开的指挥用它接着干。它只读状态目录，不调用模型。 |
-| `ens play [--instrument 名字] [--midi]` | 把看板上那行五线谱演奏出来。每个任务一个音，高低和谱上画的一样：已通过的任务是四个一组的八分音符，正在做的是二分音符，做完等检查的是四分音符，退回修改的升高半音（就是谱上的升号），还没人接的演奏成全音符（最多四个）。发声需要 macOS：`ens` 把音符交给系统自带的 `osascript` 和乐器音色库，不写任何文件。`--instrument` 可选 harp（默认）、piano、celesta、musicbox、vibes、marimba、guitar、flute。想换默认音色（看板上的按钮也用它），把其中一个名字写进 `~/.local/state/herdr-ensemble/instrument`，例如 `echo piano > ~/.local/state/herdr-ensemble/instrument`。`--midi` 不发声，把标准 MIDI 文件写到标准输出。看板上任务标题旁边的三角形按钮运行的就是这条命令。 |
+| `ens play [--instrument 名字] [--save] [--midi]` | 把看板上那行五线谱演奏出来。每个任务一个音，高低和谱上画的一样：已通过的任务是四个一组的八分音符，正在做的是二分音符，做完等检查的是四分音符，退回修改的升高半音（就是谱上的升号），还没人接的演奏成全音符（最多四个）。发声需要 macOS：`ens` 把音符交给系统自带的 `osascript` 和乐器音色库，不写任何文件。`--instrument` 可选 harp（默认）、piano、celesta、musicbox、vibes、marimba、guitar、flute。想换默认音色（看板上的按钮也用它），把其中一个名字写进 `~/.local/state/herdr-ensemble/instrument`，例如 `echo piano > ~/.local/state/herdr-ensemble/instrument`；`ens play --instrument piano --save` 会替你写好这个文件再演奏。这八种也是看板分给成员的乐器：每张成员卡上的图标是其中一种。`--midi` 不发声，把标准 MIDI 文件写到标准输出。看板上任务标题旁边的三角形按钮运行的就是这条命令。 |
 | `ens land name [--check "命令"]` | 只有指挥能用：必要时先变基，在成员工作区检查，快进合入，再检查一次。 |
 | `ens ask "问题" [--option "选项"]... [--task E-n]` | 只有指挥能用：把需要用户决定的问题记到看板上。 |
 | `ens questions [--all]` | 列出还在等用户的问题（加 `--all` 连已回答的也列出）。 |

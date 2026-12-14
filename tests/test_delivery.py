@@ -213,6 +213,32 @@ def test_conductor_needs_continuous_working_status(w):
     assert not work_reminders(w)
 
 
+def test_conductor_work_with_claude_background_tasks(w):
+    w.start()
+    w.ok("--help")
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc())
+    activity = w.dir / conductor_activity.FILE
+    old = time.time_ns() - 700 * 10**9
+    os.utime(activity, ns=(old, old))
+
+    # Claude Code 的后台记录、turn 和 status_ms 在开始新回合时也可能不变。
+    status = {"app": "claude-code", "state": "working"}
+    working = {**Hc().get("t1"), "status": status, "status_ms": 123,
+               "records": {"monitor": {**status, "title": "ens wait --follow"}}}
+    for now, summary in enumerate(("1 monitor", "1 shell, 1 monitor", "1 shell")):
+        started = now * 700
+        d.check_conductor_work(started, working)
+        waiting = {**working, "status": {**status, "msg": f"{summary} still running"}}
+        d.check_conductor_work(started + 601, waiting)
+        assert not work_reminders(w)
+    d.check_conductor_work(2100, working)
+    d.check_conductor_work(2700, working)
+    assert not work_reminders(w)
+    d.check_conductor_work(2701, working)
+    reminder, = work_reminders(w)
+    assert "10m 1s" in reminder["text"]
+
+
 def test_delivery_checks_foreground_wait_for_its_full_duration(w):
     w.start()
     parser = w.add("parser")

@@ -65,7 +65,11 @@ class Delivery:
 
     def check_conductor_work(self, now: float, info: dict | None) -> None:
         status = (info or {}).get("status") or {}
-        if not info or info.get("state") != "live" or status.get("state") != "working":
+        # Claude Code 的后台任务会让根状态留在 working。只有回合已经结束时，
+        # 根状态的 msg 才写 "1 monitor still running" 或类似的后台任务汇总。
+        claude_waiting = (status.get("app") == "claude-code"
+                          and (status.get("msg") or "").endswith(" still running"))
+        if not info or info.get("state") != "live" or status.get("state") != "working" or claude_waiting:
             self._working_since = None
             return
         turn = info.get("turn")

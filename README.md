@@ -58,7 +58,7 @@ If `ens` is not found after installing, run `uv tool update-shell` and open a ne
 
 Before an ensemble starts, `ens` checks the machine. `ens new` refuses to start, and creates nothing, when it cannot find `hc`, when `hc` does not know this terminal, or when it cannot write `~/.local/state/herdr-ensemble/`; it prints every problem it found and what to do about each. `ens guide` runs the same checks and lists the problems after the guide, so an agent sees them before it plans anything. An agent that runs in a sandbox (Codex with `workspace-write`, for example) cannot write that folder: approve running `ens` outside the sandbox when the agent asks, or add the folder to the sandbox's writable folders.
 
-Open the board in Herdr: open the command palette, type `ensemble`, and pick the entry titled `Ensemble board · 合奏看板`. It opens a tab for the newest running ensemble.
+To watch a specific ensemble in Herdr, click the music-note icon at the top right of its conductor’s or a member’s terminal pane. The icon appears in layouts with a pane header that supports Ensemble. It opens or selects the board in the pane’s space. If the icon is unavailable, run `ens board -e <ID>` in another terminal. The command palette also has an `Ensemble board · 合奏看板` entry for the newest running ensemble.
 
 ### Start an ensemble: one slash command
 
@@ -88,10 +88,10 @@ You type, in a Herdr terminal:
 /ensemble add edge-case tests for parse_mentions in tests/test_rules.py. One claude member is enough.
 ```
 
-The conductor then does something like this:
+At startup the conductor records your exact words with `--request` (use `--request -` for stdin), one or two sentences on completion with `--done-when`, and any omissions and reasons with `--left-out` (write `nothing` if none). All three appear in `ens new`, `ens status` and under the board title. Members receive the completion criteria at startup. The conductor states the criteria and omissions in the first reply after assigning work. Work continues without a reply from you.
 
 ```sh
-ens new "Edge-case tests for parse_mentions"
+ens new "Edge-case tests for parse_mentions" --request "add edge-case tests for parse_mentions in tests/test_rules.py. One claude member is enough." --done-when "New edge-case tests pass" --left-out "nothing"
 ens add tests --agent claude --model sonnet --effort medium - <<'EOF'
 You own tests/test_rules.py and nothing else. Add edge-case tests for parse_mentions.
 Check with: uv run pytest tests/test_rules.py -q
@@ -117,7 +117,7 @@ ens post "[done] tests added and checked"    # no @, so nobody is notified
 ens end
 ```
 
-Meanwhile you can open the board tab, or run `ens board` in another terminal, to watch.
+To watch, click the music note in the conductor’s or a member’s terminal header. If the icon is unavailable, run `ens board -e <ID>` in another terminal.
 
 ### Update and remove
 
@@ -137,7 +137,7 @@ To update, run `uv tool upgrade herdr-ensemble`, then `ens setup --force`. To re
 | The board in Herdr (a Herdr mod) | One tab shows the members (what each is doing right now), the tasks and the posts. Click a member to pop up its terminal. The board, the commands and the instructions each agent receives come in English or Chinese, chosen per ensemble. |
 | Questions that wait for you | The conductor records a decision it needs from you with `ens ask`. You answer in the chat, or by clicking an option (or typing) on the board. |
 | Change a member's model without replacing it | `ens model` restarts a member with another model or reasoning effort and resumes the same conversation. Experimental. |
-| Own working copy and one-at-a-time merging | With `--workspace worktree` a member works on its own Git branch in its own directory. `ens land` rebases it if needed, runs your checks, and fast-forwards it into your branch, one member at a time. Experimental. |
+| Own working copy and one-at-a-time merging | In a Git checkout with a commit, `build`, `hard`, and `chore` members get their own working copies by default. `ens land` rebases each member's branch if needed, runs your checks, and fast-forwards it into your branch, one member at a time. Experimental. |
 | A scribe that notices when everyone is stuck | A script inside the delivery process (no model, no tokens) posts a `[stall]` note when all members are idle but the job is not finished: unread posts, a mention nobody answered, members waiting on each other. Experimental. |
 
 ## Requirements
@@ -167,7 +167,7 @@ For the reasons behind these choices and how the parts fit together, see [docs/d
 
 ## The board in Herdr
 
-The board is a Herdr mod. It only watches and jumps; the one thing it can change is answering the conductor's questions.
+The Herdr board lets you follow the ensemble, open member terminals, answer the conductor's questions, and respond to startup folder trust prompts.
 
 - Top strip, "waiting for you": a member stopped on a permission prompt (button: show its terminal), a member that has not started because it asks whether to trust its folder (buttons "Trust and continue" and "Don't trust"), and the questions the conductor asked you (one card per question with a button for each option and a text box). The strip is not drawn when there is nothing for you to do.
 - "In the conductor's hands": finished reports, `[blocked]` requests, scribe notes (including a note that a member's conversation is getting long) and answers you gave that the conductor has not acted on yet. Quieter than the top strip; once you click one it turns dim.
@@ -187,12 +187,15 @@ Every command takes `-e <id>` (`--ensemble <id>`) to choose the ensemble. Withou
 
 The everyday commands cover a normal session. The advanced ones are for merging work copies, switching models, questions for the user, and running pieces by hand.
 
+Starting in the same directory reuses the most recently active open ensemble, based on when its board was last written. `ens new` lists any other matches. Paths are resolved before comparison. Inside Git, paths with the same working-tree root count as the same directory. If the conductor’s terminal has gone or finished, the current terminal takes over and the board, members, and tasks carry over. If another terminal is still the conductor, use it or start an independent ensemble with `ens new --separate`. Reuse keeps the original title, scope, and settings. Use the selected ensemble ID with `-e` on later commands, and `ens scope -e <ID>` to update the scope.
+
 ### Everyday commands
 
 | Command | What it does |
 |:--|:--|
-| `ens new [--lang en\|zh] [--trust-workspace] [--check "cmd"] title` | Start an ensemble, register this terminal as the conductor, start the delivery process. `--lang` sets the ensemble's language. `--trust-workspace` lets `ens add` confirm a start-up trust dialog for you (see "Start-up dialogs"). `--check` is the default command that `ens land` runs before and after merging. |
-| `ens add --agent PROGRAM [--role ROLE] [--model M] [--effort E] [--workspace inherit\|worktree] [--task E-n] name [brief]` | Start a member. The brief goes on the board and becomes its first message. Use `--role` to choose a model and reasoning effort for the work. |
+| `ens new [--request "…" --done-when "…" --left-out "…"] [--lang en\|zh] [--ask-trust] [--separate] [--check "cmd"] title` | Start or reuse an ensemble in this directory. Supply all three scope fields when starting a new ensemble. Use `--separate` to start an independent one. `--lang` sets the ensemble's language. `--ask-trust` asks you to confirm every startup trust prompt in this ensemble. The default is automatic for the ensemble directory and its worktrees. Existing `--trust-workspace` invocations still work. `--check` is the default command that `ens land` runs before and after merging. |
+| `ens scope [--request "…" --done-when "…" --left-out "…"]` | Show the current scope. For a new request the conductor supplies all three fields. Each update creates a board post. Older ensembles need a scope before `ens add`. |
+| `ens add --agent PROGRAM [--role ROLE] [--model M] [--effort E] [--workspace inherit\|worktree] [--task E-n] name [brief]` | Start a member and send its brief. With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. |
 | `ens task [--blocked-by E-n] title` | Add a task nobody has taken yet. `--blocked-by` can be repeated. |
 | `ens post [--task E-n] [--urgent] [--force] [text]` | Post to the board. Use `ens post - <<'EOF'` for long text. |
 | `ens read [--since N] [--task E-n]` | Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. |
@@ -202,8 +205,8 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `ens drop E-n [reason]` | Conductor only: cancel a task that is no longer needed. Its state becomes `dropped`; the board does not count it in the progress total and it does not show as "not started". Its owner, if still present, is mentioned and told to stop. A task that is already accepted cannot be dropped. |
 | `ens dismiss name [--force]` | End a member's terminal. |
 | `ens end [--dismiss-all]` | End the ensemble and stop the delivery process. While members are still present it refuses and lists their names. `--dismiss-all` dismisses all of them first and then ends; if one of them cannot be dismissed (for example uncommitted work in its worktree) it stops there and the ensemble is not ended. |
-| `ens trust name --user [--no]` | Answer the "trust this folder?" dialog a member is stopped on: trust it, or with `--no` refuse (`claude` only). For you or the board mod; the conductor cannot run it for you. |
-| `ens status [--all]` | Members with program, model, state, task, read position, last post, the mentions each member has not answered yet ("Awaiting reply": how many, and how long the oldest has waited, excluding briefs and system records), and the length of each member's conversation ("Context", see "Long conversations"). Under the table, one line for each member stopped at a "trust this folder?" dialog: who, which directory, and `ens trust <name> --user`. |
+| `ens trust [name] --user -e <ID>` | Confirm a startup “trust this folder?” dialog. Omit the name to confirm all members currently waiting for startup trust. To decline for one named member, add `--no` (Claude, agy, or grok). Run the command yourself or use the Herdr board. |
+| `ens status [--all]` | Members with program, model, state, task, read position, last post, the mentions each member has not answered yet ("Awaiting reply": how many, and how long the oldest has waited, excluding briefs and system records), and the length of each member's conversation ("Context", see "Long conversations"). The last line lists the waiting members and folders with one command to confirm their startup trust prompts. |
 | `ens tasks` | The task list. |
 | `ens board [--once]` | Live read-only board in this terminal; `q` or Ctrl-C quits. |
 | `ens guide [conductor\|member]` | Print the conductor's instructions (default), or the members' rules. |
@@ -302,8 +305,8 @@ Members and names
 - Without `--task`, `ens add` creates a task titled with the first line of the brief (at most 80 characters).
 
 Start-up dialogs
-- A new `claude`, `codex`, `agy`, `pi` or `grok` can stop at a "trust this folder?" dialog the first time it runs in a directory (`pi` asks only when the project has a `.pi` folder). `ens add` notices, says which dialog it is, and tells you how to answer: press the button on the board, or run `ens trust <name> --user`. The conductor never presses it for you; it tells you and waits. `--no` refuses, and works for `claude`, `agy` and `grok`: the member's program quits, which counts as a failed start, and its task goes back to `open`. The dialogs of `codex` and `pi` have no matching choice (`pi` keeps running after "Do not trust"), so to refuse, choose it yourself in the member's terminal. `ens add` starts `codex` with `--sandbox workspace-write` (plus `--add-dir` for the state folder), because in a directory it has never trusted `codex` otherwise defaults to a read-only sandbox, ignores `--add-dir` and quits before the dialog appears. This also overrides any sandbox mode you wrote in your own `codex` configuration, for every `codex` member that `ens` starts. While a member waits at the dialog, `ens status` prints a line under the table naming the member and the directory it asks about. For `codex`, before it trusts, `ens trust` checks that the choice selected on screen starts with "Trust"; if not, it refuses to press anything and tells you to choose in the terminal.
-- If you agree in advance, start the ensemble with `ens new --trust-workspace`. Then `ens add` confirms such a dialog by itself when the member's directory is the ensemble's own working directory or the worktree `ens` created for it, and leaves a note on the board (who, which directory, and that it rests on the permission given at the start). A dialog about any other directory is never confirmed automatically. The permission is stored in `ensemble.json` (`trust_workspace`) and shown by `ens status`. Without the option, `ens add` only gives the hint.
+- A new `claude`, `codex`, `agy`, `pi` or `grok` can stop at a "trust this folder?" dialog the first time it runs in a directory (`pi` asks only when the project has a `.pi` folder). `ens add` notices, says which dialog it is, and tells you how to answer: press “Trust and continue” on the Herdr Ensemble board, or use the command printed by `ens add` or `ens status` from another terminal. The command is `ens trust <name> --user -e <ID>` for one member or `ens trust --user -e <ID>` for all waiting members. The conductor never presses it for you; it tells you and waits. With one member named, `--no` declines trust and works for `claude`, `agy` and `grok`: the member's program quits, which counts as a failed start, and its task goes back to `open`. The dialogs of `codex` and `pi` have no matching choice (`pi` keeps running after "Do not trust"), so to refuse, choose it yourself in the member's terminal. `ens add` starts `codex` with `--sandbox workspace-write` (plus `--add-dir` for the state folder), because in a directory it has never trusted `codex` otherwise defaults to a read-only sandbox, ignores `--add-dir` and quits before the dialog appears. This also overrides any sandbox mode you wrote in your own `codex` configuration, for every `codex` member that `ens` starts. For `codex`, before it trusts, `ens trust` checks that the choice selected on screen starts with "Trust"; if not, it refuses to press anything and tells you to choose in the terminal.
+- By default, `ens add` confirms startup trust for the ensemble’s own directory and worktrees it created for this ensemble. It records the member and folder on the board. You confirm prompts for any other directory. Start with `ens new --ask-trust` to confirm every prompt yourself. The setting is stored as `trust_workspace` in `ensemble.json` and shown by `ens status`.
 - This works only for members started with a built-in shorthand, and only for the trust dialog. It does not cover update questions or permission requests that appear while a member works; for those, use "go to its terminal" on the board or `hc attach`.
 
 Posts and mentions
@@ -324,7 +327,8 @@ Questions for the user
 - `ens ask` gives the question a number such as `Q-1`. You can answer in the chat ("pick the second one for Q-1"); the conductor records it with `ens answer`. Answers recorded in the conductor’s own terminal never notify the conductor, even with `--user`. The board mod calls `ens answer Q-1 "..." --user -e <id>` and notifies the conductor. Every answer stays on the board; changing your mind is fine and the last one counts. `ens status` and `ens board` show how many are open, and the scribe stays quiet while a question waits for you.
 
 Work copies and merging (experimental)
-- `--workspace inherit` (default) shares the conductor's directory; the only protection is that each file belongs to one member. `--workspace worktree` creates branch `ens/<ensemble id>/<name>` from the conductor's current commit in a separate directory, under the worktree folder from `~/.config/herdr-app/settings.json` (default `~/.herdr/worktrees/<repository>/<branch with / replaced by ->`). The conductor must be on a branch in a Git repository; uncommitted changes are not carried over. The member commits on its branch and gives the commit in its `[done]`. For `codex`, the shorthand also lets it write to Git's shared directory so it can commit.
+- `--workspace inherit` shares the conductor's directory. Give each file to one member. When the conductor's directory has no Git commit checked out, `ens add` tells you that a `build`, `hard`, or `chore` member will share it by default.
+- `--workspace worktree` creates branch `ens/<ensemble id>/<name>` from the conductor's current commit in a separate directory, under the worktree folder from `~/.config/herdr-app/settings.json` (default `~/.herdr/worktrees/<repository>/<branch with / replaced by ->`). The conductor must be on a branch in a Git repository. The new directory starts from the commit on that branch. The member commits on its branch and gives the commit in its `[done]`. For `codex`, the shorthand also lets it write to Git's shared directory so it can commit.
 - `ens land` lets one member merge at a time per repository. It checks that the member committed everything and has commits to merge. If the member branch already contains the tip of the local base branch, it skips the rebase and preserves merge commits. Otherwise it rebases onto that tip. In both cases it runs the check in the member's directory, then fast-forwards the conductor's branch and runs the check again. The board records the commit and both check results. On a rebase conflict it aborts the rebase and restores the branch. Any other failure stops in place and lists both directories and what to do next. If the second check fails, the base branch has already moved; fix it and run the checks again.
 - `ens dismiss` keeps the terminal and directory if a worktree member has uncommitted changes or unmerged commits. Commit and `ens land` first. `--force` throws those changes away together with the worktree and branch; it changes nothing for members that share the directory. Members that are dismissed hand their unfinished tasks back to `open`, so `ens add --task E-n` can give them to someone else. The conductor cannot be dismissed. `ens end` refuses while members are present and lists them; `ens end --dismiss-all` dismisses them first.
 
@@ -355,6 +359,8 @@ The conversation length of members started with any of the five built-in shortha
 The scribe (experimental)
 - When all members are idle for 3 minutes (`ENSEMBLE_STALL_AFTER` seconds), and the conductor has not posted its closing `[done]`, the scribe checks in this order and posts one `[stall]` note mentioning the one who should act: the conductor has unread posts (or posts that did not mention it); a member was mentioned and has not replied (first the member is nudged, next time the conductor is told with the member's `hc` state); a member says it is waiting for another, or a task depends on another that is not done (a chain or a cycle is listed); otherwise a summary of where everyone is. The same cause is reported at most 3 times; after 5 rounds without change the scribe sleeps until a new post, or a change in members or tasks, wakes it. It stays quiet while a question waits for the user.
 
+- If `hc` reports that the conductor has been working continuously for over 10 minutes without an `ens` command, the scribe posts one reminder to delegate hands-on work. Any `ens` command from the conductor's terminal resets the timer. A foreground `ens wait` counts until it exits. When there is no controlling terminal, `ens wait --follow` is treated as a background listener. An idle or blocked terminal, or one whose status is unavailable, stops the timer. Running the full test suite before landing is legitimate work that can still trigger a reminder.
+
 Terminal board
 - `ens board` has three parts: the roster (a blocked member is written "!! blocked" and in colour the whole line is red, meaning someone has to `hc attach` and answer), the task list, and the latest posts with "read" or "unread" next to each mentioned name. It redraws when the files or a member's state change (state is polled from `hc` every 2 seconds). `--once` prints one frame and exits; so does any non-terminal output.
 
@@ -367,6 +373,7 @@ Terminal board
 | `ENSEMBLE_STATE_DIR` | Where ensembles are stored. Default `~/.local/state/herdr-ensemble/<id>/`. The board mod looks only at the default place unless its `state_dir` prop says otherwise. |
 | `ENSEMBLE_READ_BUDGET` | Characters `ens read` prints at once (default 12000). |
 | `ENSEMBLE_WAIT_GRACE` | Seconds the delivery process gives agents to read mentions when `ens wait` is running or has already printed a notice (default 45). |
+| `ENSEMBLE_CONDUCTOR_WORK_AFTER` | Seconds of continuous work without an `ens` command before the scribe reminds the conductor (default 600). |
 | `ENSEMBLE_STALL_AFTER` | Seconds of idleness before the scribe looks (default 180). |
 | `ENSEMBLE_CONTEXT_LIMIT` | The first reminder line for all programs: a whole number is a number of tokens, `40%` is a share of the model's context window, `0` turns the reminders off. Beats `context-limits.json` and the built-in base values (see "Long conversations"). |
 | `HERDR_APP_HOME` | Herdr's config folder for `ens mod install` and `ens setup` (default `~/.config/herdr-app`). |
@@ -388,11 +395,11 @@ Herdr asks an agent to tell you this before adding someone else's mod. This is e
 
 - Network: none. It never opens a connection.
 - Files outside its own folder: it reads `~/.local/state/herdr-ensemble/` (the state files of each ensemble: `ensemble.json`, `members.json`, `tasks.json`, `board.jsonl`, and `context.json`, which the delivery process writes with each member's conversation length; plus an optional one-line file `browser` there; see below). It never writes there itself. A different folder can be set with the `state_dir` prop.
-- Programs it runs: `sh` (with `wc`, `tail`, `tr`) to read the new end of the board file, to list ensembles and to read the language variables `ENSEMBLE_LANG`, `LC_ALL` and `LANG`; `ens answer ... --user` when you answer a question on the board, and `ens trust <name> --user` (with `--no` to refuse) when you press a button on a trust-this-folder card (both use `bin/ens` in the ensemble's state folder if that file exists, otherwise `ens` from your PATH; these two are the only things that change anything, and each appends one post); `open <address>` when you click an `http(s)` link inside a post (it opens your system's default browser; see the next paragraph to pick another one). It also calls Herdr's own commands to show a member's terminal or select a tab.
+- Programs it runs: `sh` (with `wc`, `tail`, `tr`) to read the new end of the board file, to list ensembles and to read the language variables `ENSEMBLE_LANG`, `LC_ALL` and `LANG`; `ens answer ... --user` when you answer a question on the board, and `ens trust <name> --user -e <ID>` (with `--no` to decline) when you press a button on a trust-this-folder card (both use `bin/ens` in the ensemble's state folder if that file exists, otherwise `ens` from your PATH; these two are the only things that change anything, and each appends one post); `open <address>` when you click an `http(s)` link inside a post (it opens your system's default browser; see the next paragraph to pick another one). It also calls Herdr's own commands to show a member's terminal or select a tab.
 - Choosing the browser for links: by default links open in the system's default browser. To use another one, write its application name on one line into `~/.local/state/herdr-ensemble/browser` (for example `echo Safari > ~/.local/state/herdr-ensemble/browser`); the mod then runs `open -a <name> <address>`. It reads that file every time you click a link, so a change takes effect at once. The Herdr shared-state key `ensemble.browser` (a string) does the same and wins if both are set. Only links starting with `http://` or `https://` are opened.
 - What it stores: in the mod's own browser-style local storage, a snapshot of the last board it saw (at most the last 60 posts), which items you have already looked at, which instrument icon each member got, answers and trust confirmations that are still being sent, and whether the task list is open; and a small summary in Herdr's shared state under the key `ensemble.view`, which other mods may read.
 
-The `ens` command itself also writes only to `~/.local/state/herdr-ensemble/`, to your project directory (for members you start with `--workspace worktree`, it creates Git worktrees under Herdr's worktree folder), and to `hc` terminals. It makes no network connections.
+The `ens` command itself also writes only to `~/.local/state/herdr-ensemble/`, to your project directory, to member worktrees under Herdr's worktree folder, and to `hc` terminals. It makes no network connections.
 
 ## Status
 

@@ -52,7 +52,7 @@ ens setup
 herdr-app check ~/.config/herdr-app/mods/ensemble
 ```
 
-`ens setup` 装好看板 mod，并把 `ensemble` 这条命令装进本机的 Claude Code 和 Codex（有哪个装哪个）。已经打开的 agent 要重启，才认得新命令。
+`ens setup` 装好看板 mod，并把 `ensemble` 这条命令装进本机的 Claude Code、Codex 和 Antigravity CLI（有哪个装哪个）。已经打开的 agent 要重启，才认得新命令。
 
 装完如果提示找不到 `ens`，运行 `uv tool update-shell` 并重新打开终端。`uv tool install` 会在 PATH 上放两个名字，`ens` 和 `ensemble`，它们是同一条命令，本文一律写 `ens`。
 
@@ -68,7 +68,7 @@ herdr-app check ~/.config/herdr-app/mods/ensemble
 /ensemble 给 parse_mentions 补边界测试
 ```
 
-在 Codex 里输入 `$ensemble`，不是 `/ensemble`。agent 会读指挥的行事说明，当指挥，开一场合奏。它用你说话的语言回你，这场合奏里所有 agent 也用这种语言。
+Claude Code 和 Antigravity CLI（agy）用 `/ensemble`，Codex 用 `$ensemble`。agent 会读指挥的行事说明，当指挥，开一场合奏。它用你说话的语言回你，这场合奏里所有 agent 也用这种语言。
 
 用别的命令启动的 agent 没有这条 slash command，对它说：
 
@@ -207,8 +207,8 @@ ens end
 | `ens tasks` | 任务清单。 |
 | `ens board [--once]` | 在当前终端显示实时的只读看板；按 `q` 或 Ctrl-C 退出。 |
 | `ens guide [conductor\|member]` | 打印指挥的行事说明（默认），或成员的规矩。 |
-| `ens setup [--force] [--claude-guard]` | 装看板 mod（和 `ens mod install` 一样），并把 `ensemble` 命令装进 Claude Code 和 Codex。本机没有的 agent 会跳过；命令会打印写了哪些文件、怎么用。 |
-| `ens guard` | 供 Claude Code 编辑前调用，从标准输入读 JSON，拒绝时退出码为 2。 |
+| `ens setup [--force] [--claude-guard] [--codex-guard]` | 装看板 mod（和 `ens mod install` 一样），并把 `ensemble` 命令装进 Claude Code、Codex 和 Antigravity CLI。本机没有的 agent 会跳过；命令会打印写了哪些文件、怎么用。 |
+| `ens guard` | 供 Claude Code 和 Codex 编辑前调用，从标准输入读 JSON，拒绝时退出码为 2。 |
 | `ens allow-edit -e ID FILE` | 用户允许指挥在十分钟内改一个文件一次。 |
 | `ens mod install` | 把看板 mod 复制到 Herdr 的 mods 目录，并对它运行 `herdr-app check`。 |
 | `ens mod status` | mod 装没装、和安装包里带的是否一致。 |
@@ -232,7 +232,7 @@ ens end
 | `ens wait --follow` | 持续运行，每来一批点名打印一行（给能运行后台任务的 agent 用）。 |
 | `ens wait --done -e <编号>` | 给旁观者：等到指挥发出收尾的 `[done]`。 |
 | `ens deliver [--restart]` | 在前台运行投递进程。`ens new` 已经会启动它。加 `--restart` 则：结束这场合奏正在运行的投递进程，在后台起一个新的，并打印旧、新进程号。它只看 `delivery.pid` 里的进程号，并且先核对那个进程确实是 `ens deliver` 才会结束它。更新了 `ens` 之后用它，因为正在运行的投递进程还在用旧代码。 |
-| `ens setup --remove` | 删除安装的命令文件和可选的 Claude Code 编辑检查。保留其他设置和看板。 |
+| `ens setup --remove` | 删除安装的命令文件和可选的 Claude Code 和 Codex 编辑检查。保留其他设置和看板。 |
 | `ens mod install --force` | 替换已安装的、内容不同的旧版；旧目录会先改名留作备份。 |
 
 ### 内建支持的 agent
@@ -248,7 +248,7 @@ ens end
 | `grok` | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 
 - 当成员的条件是：它向 `hc` 上报状态，并且 `hc send` 能让它开始新一轮。五种都满足。
-- `agy`：启动命令是 `agy ... -i "首条消息"`。模型名已经以强度结尾（如 `gemini-4-neon-low`）时再加 `--effort`，`agy` 会把两个都忽略、改用默认模型，所以 `ens add` 拒绝这种组合；请写 `--model gemini-4-neon --effort low`。`agy` 不能指定会话编号，`ens model` 从运行中的程序一直打开着的日志文件里找。如果人回答信任对话框晚了好几秒，`hc` 不会把首轮算作一个回合（`turn` 一直是 0），这位成员在下一轮开始之前收不到通知，但它自己运行 `ens wait` 不受影响。
+- `agy`：启动命令是 `agy ... -i "首条消息"`。模型名已经以强度结尾（如 `gemini-4-neon-low`）时再加 `--effort`，`agy` 会把两个都忽略、改用默认模型，所以 `ens add` 拒绝这种组合；请写 `--model gemini-4-neon --effort low`。`agy` 不能指定会话编号，`ens model` 从运行中的程序一直打开着的日志文件里找。如果确认信任目录较晚，`hc` 可能一直显示 `idle`、`turn=0`。此时投递进程会查 agy 本地会话记录的最后一步，确认它已经答完且没有待执行的工具调用才发通知。记录缺失或无法判断时，成员仍可自己运行 `ens wait`。agy 当指挥时用前台 `ens wait`，实测后台 `ens wait --follow` 有输出也没有唤醒它。
 - `pi`：`--effort` 对应它的 `--thinking`。只有项目里有 `.pi` 目录时才会问是否信任，`ens` 只能代答「信任」，不能代答拒绝。`pi` 不需要额外的权限设置。只对着自己写的假模型服务试过，没用真实模型。
 - `grok`：启动时带 `--allow 'Bash(ens *)'`，否则它默认的审查会在第一条 `ens` 命令上停下来等人批准。其他命令仍按 `grok` 自己的规则处理。写错模型名或强度时，`grok` 不报错，直接忽略。
 - 对话长度：`ens` 从各程序自己的会话文件里读，位置和格式记在简写的 `context` 字段里。`pi` 的会话文件里没有窗口大小，窗口取自它的 `models.json`；`pi` 自带服务商的模型读不到窗口，按窗口比例定的线就不起作用。
@@ -286,13 +286,14 @@ ens end
 - 合奏的语言存在它的 `ensemble.json` 的 `lang` 字段里，看板 mod 也从那里读。命令的输出和报错、`--help`、指挥的行事说明、成员的规矩、通知，以及 `ens` 自己写到看板上的帖子（离场、换模型、合入、验收、场记的提醒），都跟着它走。一场合奏里不会混用两种语言，因为里面的每个 agent 读的是同一块看板。
 
 `ensemble` 命令
-- Claude Code 得到一个 skill，在 `~/.claude/skills/ensemble/SKILL.md`（设了 `$CLAUDE_CONFIG_DIR` 时在它下面），用 `/ensemble` 调用。Codex 得到一个 skill，在 `~/.agents/skills/ensemble/SKILL.md`，用 `$ensemble` 调用（Codex 没法定义 `/ensemble` 这样的命令：它的自定义 prompt 已经废弃，改用 skill）。判断某个 agent 在不在：它的配置目录（`~/.claude`、`$CODEX_HOME` 或 `~/.codex`）存在，或者它的命令在 PATH 上。
+- Claude Code 得到一个 skill，在 `~/.claude/skills/ensemble/SKILL.md`（设了 `$CLAUDE_CONFIG_DIR` 时在它下面），用 `/ensemble` 调用。Codex 得到一个 skill，在 `~/.agents/skills/ensemble/SKILL.md`，用 `$ensemble` 调用（Codex 没法定义 `/ensemble` 这样的命令：它的自定义 prompt 已经废弃，改用 skill）。Antigravity CLI 和 Codex 共用这份文件，用 `/ensemble` 调用。判断某个 agent 在不在：它的配置目录（`~/.claude`、`$CODEX_HOME` 或 `~/.codex`、`~/.gemini/antigravity-cli`）存在，或者它的命令在 PATH 上。
 - 文件正文是一小段英文，让 agent 运行 `ens guide`、照做，并把命令后面的话当作任务。agent 的 shell 找不到 `ens` 时，文件让 agent 停下来，把安装命令告诉你；PATH 上没有 `ens` 时，`ens setup` 自己也会以退出码 1 结束，并打印这条安装命令。文件里有一行标记。再运行 `ens setup` 时，带标记的文件直接覆盖；同名但没有标记的文件不动，加 `--force` 才覆盖；`ens setup --remove` 只删带标记的文件。
 
 指挥改文件
 - 有了第一个任务，场记每分钟检查一次指挥工作目录里的 Git 改动。它在看板上点名指挥，列出新增的未提交改动和未通过 `ens land` 合入的提交涉及的文件。同一文件从改动到提交只提醒一次。场记跳过合入、变基和解决冲突的过程。有成员共用指挥目录时，场记只记下改动，不发提醒。Git 无法判断是谁动了文件。
 - 要让 Claude Code 提前拦住指挥的 Edit 和 Write，运行 `ens setup --claude-guard`，然后重启 Claude Code。只有加这个参数才会在 `~/.claude/settings.json` 安装检查。它只检查指挥终端对工作目录内文件的编辑，不拦 shell 命令。
-- 例如，你要让指挥改一次 README，在合奏外的终端运行 `ens allow-edit -e 1213-1508-9f21 README.md`，把编号换成看板上的合奏编号。路径相对指挥工作目录。看板会记录许可，十分钟有效，新许可替换旧许可。Claude Code 用一次就失效。其他程序由场记按下一次看到的该文件改动算一次。指挥和成员的终端不能放行。共用系统账号时，这项检查无法防止冒充用户。
+- 要拦住 Codex 的 `apply_patch`，运行 `ens setup --codex-guard`。这会把 PreToolUse 检查写进 `$CODEX_HOME/hooks.json`（默认是 `~/.codex/hooks.json`）。重启 Codex，审阅并信任 `ens guard` 后检查才会运行。补丁只要涉及指挥工作目录内的文件，就会整份被拒绝。一次许可只允许改一个文件，不能移动文件或提交多文件补丁。检查不拦 shell 命令。
+- 例如，你要让指挥改一次 README，在合奏外的终端运行 `ens allow-edit -e 1214-0930-ab12 README.md`，把编号换成看板上的合奏编号。路径相对指挥工作目录。看板会记录许可，十分钟有效，新许可替换旧许可。启用上述检查后，第一次编辑指定文件就会用掉许可。没有启用检查时，场记按下一次看到的该文件改动算一次。指挥和成员的终端不能放行。共用系统账号时，这项检查无法防止冒充用户。
 
 成员和名字
 - 成员的名字用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 24 个字符。`conductor`、`all` 和 `user` 是保留名字。用过的名字，即使那位成员已经离场，也不能再用。
@@ -377,9 +378,9 @@ ens end
 
 1. 安装任何东西之前，先读下面的「看板 mod 会碰什么」一节，用你自己的话告诉用户：这个 mod 会不会访问网络、运行程序、读它自己目录之外的文件。
 2. 安装 ens 命令：`uv tool install git+https://github.com/zengjie/herdr-ensemble`
-3. 运行 `ens setup`。它会把看板 mod 复制到 Herdr 的 mods 目录，对它运行 `herdr-app check`，并把 `ensemble` 命令装进 Claude Code 和 Codex（没装的 agent 会跳过）。
+3. 运行 `ens setup`。它会把看板 mod 复制到 Herdr 的 mods 目录，对它运行 `herdr-app check`，并把 `ensemble` 命令装进 Claude Code、Codex 和 Antigravity CLI（没装的 agent 会跳过）。
 4. 确认它的输出里写着 `herdr-app check` 通过。如果输出说找不到 `herdr-app`，请自己对装好的目录运行 `herdr-app check`（一般是 ~/.config/herdr-app/mods/ensemble）。
-5. 告诉用户怎么在 Herdr 里打开看板（「快速开始」里的「在 Herdr 里打开看板」那一段），以及怎么开一场合奏（「快速开始」里的「开一场合奏」）：重启 agent，然后在 Claude Code 里输入 `/ensemble <你想做的事>`，在 Codex 里输入 `$ensemble <你想做的事>`。
+5. 告诉用户怎么在 Herdr 里打开看板（「快速开始」里的「在 Herdr 里打开看板」那一段），以及怎么开一场合奏（「快速开始」里的「开一场合奏」）：重启 agent，然后在 Claude Code 或 Antigravity CLI 里输入 `/ensemble <你想做的事>`，在 Codex 里输入 `$ensemble <你想做的事>`。
 
 ## 看板 mod 会碰什么
 
@@ -399,7 +400,7 @@ Herdr 约定，agent 在装别人写的 mod 之前，要先告诉你这些。下
 
 - 真实跑过一次：一位指挥（claude）带两位成员（claude 和 codex），用真实的 `hc` 做一件小事，约两分钟：开场、发帖、通知、两条 `[done]` 报告、验收、离场、收场。打回任务、成员互相点名、成员被卡住这几条路径，只有自动测试覆盖。
 - 实验性，只在假的 `hc` 和临时 Git 仓库上用自动测试验证过，还没有在长时间的真实场合里用过：场记、`ens model`、`--workspace worktree` 加 `ens land`、`ens board` 的全屏模式、状态栏小入口。
-- 2026-12-13 已在真实的 claude 成员上跑通：用 `ens rotate` 换人，以及运行中的投递进程发出 `[context]` 提醒。codex 成员的换人没实测。按程序定的提醒线、`ens limits`、`ens stats` 和 `[limits]` 提醒只有自动测试，基础值没有实测。`ens drop` 和 `ens deliver --restart` 只有自动测试。
+- 2026-12-13 已在真实的 claude 成员上跑通：用 `ens rotate` 换人，以及运行中的投递进程发出 `[context]` 提醒。2026-12-14 也在 agy 成员上跑通了两步换人，并确认投递进程把对话长度写进了 `context.json`。codex 成员的换人没实测。按程序定的提醒线、`ens limits`、`ens stats` 和 `[limits]` 提醒只有自动测试，基础值没有实测。`ens drop` 和 `ens deliver --restart` 只有自动测试。
 - 用真实的 `hc` 经 `ens add` 跑过：`agy` 和 `grok` 成员，信任对话框靠 `--trust-workspace` 自动确认，`ens model` 接上原来的对话；`grok` 发出了 `[done]`。`agy` 也运行了 `ens post`，只是因为试验用的状态目录不在默认位置，发帖报错。`pi` 同样入场、换过设置，但试验用的机器上 `pi` 连不上真实的模型，所以 `pi` 的完整回合只对着一个自己写的小假模型服务试过。
 - 上面五个自带简写之外的 agent 没有试过。
 - 看板 mod 通过了 `herdr-app check`，在真实的 Herdr 窗口里回答过问题。界面有中文和英文两种。

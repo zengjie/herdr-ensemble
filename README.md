@@ -52,7 +52,7 @@ ens setup
 herdr-app check ~/.config/herdr-app/mods/ensemble
 ```
 
-`ens setup` installs the board mod and adds the `ensemble` command to Claude Code and Codex, whichever of them you have. Restart an agent that was already open, so it sees the new command.
+`ens setup` installs the board mod and adds the `ensemble` command to Claude Code, Codex and Antigravity CLI, whichever of them you have. Restart an agent that was already open, so it sees the new command.
 
 If `ens` is not found after installing, run `uv tool update-shell` and open a new terminal. `uv tool install` puts two names on your PATH, `ens` and `ensemble`. They are the same command, and this README writes `ens`.
 
@@ -68,7 +68,7 @@ Open a terminal in Herdr, start your agent in it, and type:
 /ensemble add edge-case tests for parse_mentions
 ```
 
-In Codex, type `$ensemble` instead of `/ensemble`. The agent reads the conductor's instructions, becomes the conductor and starts the ensemble. It answers in the language you write in, and so does everyone in that ensemble.
+Claude Code and Antigravity CLI (agy) use `/ensemble`. Codex uses `$ensemble`. The agent reads the conductor's instructions, becomes the conductor and starts the ensemble. It answers in the language you write in, and so does everyone in that ensemble.
 
 An agent that you started with some other command has no slash command. Tell it:
 
@@ -207,8 +207,8 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `ens tasks` | The task list. |
 | `ens board [--once]` | Live read-only board in this terminal; `q` or Ctrl-C quits. |
 | `ens guide [conductor\|member]` | Print the conductor's instructions (default), or the members' rules. |
-| `ens setup [--force] [--claude-guard]` | Install the board mod (the same as `ens mod install`) and add the `ensemble` command to Claude Code and Codex. It skips an agent that is not on this machine, and prints each file it wrote and how to use it. |
-| `ens guard` | Read Claude Code’s pre-edit JSON from stdin. Exit with code 2 to block an edit. |
+| `ens setup [--force] [--claude-guard] [--codex-guard]` | Install the board mod (the same as `ens mod install`) and add the `ensemble` command to Claude Code, Codex and Antigravity CLI. It skips an agent that is not on this machine, and prints each file it wrote and how to use it. |
+| `ens guard` | Read pre-edit JSON from Claude Code or Codex from stdin. Exit with code 2 to block an edit. |
 | `ens allow-edit -e ID FILE` | Allow one conductor edit to one file within ten minutes. |
 | `ens mod install` | Copy the board mod into Herdr's mods folder and run `herdr-app check` on it. |
 | `ens mod status` | Whether the mod is installed and matches the packaged one. |
@@ -232,7 +232,7 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `ens wait --follow` | Keep running and print one line per batch of mentions (for agents that can run a background task). |
 | `ens wait --done -e <id>` | For an onlooker: wait until the conductor posts the closing `[done]`. |
 | `ens deliver [--restart]` | Run the delivery process in the foreground. `ens new` already starts it. With `--restart`: stop this ensemble's running delivery process and start a new one in the background, then print the old and the new process ID. It only looks at the process ID in `delivery.pid`, and only stops it after checking that the process really is `ens deliver`. Use it after updating `ens`, because a running delivery process keeps the old code. |
-| `ens setup --remove` | Remove the installed commands and optional Claude Code edit check. Keep other settings and the board. |
+| `ens setup --remove` | Remove the installed commands and optional Claude Code and Codex edit checks. Keep other settings and the board. |
 | `ens mod install --force` | Replace an installed copy that differs; the old folder is first moved aside as a backup. |
 
 ### Built-in agents
@@ -248,7 +248,7 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `grok` | supported | supported | supported | supported | supported | supported |
 
 - A member has to report its status to `hc`, and `hc send` has to start a new turn; all five do.
-- `agy`: starts as `agy ... -i "first message"`. A model name that already ends in a level (`gemini-4-neon-low`) together with `--effort` makes `agy` ignore both and use its default model, so `ens add` refuses that combination; use `--model gemini-4-neon --effort low` instead. `agy` cannot be given a session id, so `ens model` reads it from the log file the running program keeps open. When a person answers the trust dialog more than a few seconds late, the first turn is not counted by `hc` (`turn` stays 0), and that member gets no notifications until its next turn; it can still run `ens wait`.
+- `agy`: starts as `agy ... -i "first message"`. A model name that already ends in a level (`gemini-4-neon-low`) together with `--effort` makes `agy` ignore both and use its default model, so `ens add` refuses that combination; use `--model gemini-4-neon --effort low` instead. `agy` cannot be given a session id, so `ens model` reads it from the log file the running program keeps open. If a slow trust confirmation leaves `hc` at `idle` with `turn=0`, delivery checks the latest step in agy’s local transcript. It sends a notice only after a completed reply with no pending tool call. If the record is missing or unclear, the member can still run `ens wait`. As conductor, use `ens wait` in the foreground. Output from `ens wait --follow` did not wake agy.
 - `pi`: `--effort` is `--thinking`. Trust is asked only when the project has a `.pi` folder, and `ens` can only answer "Trust", not refuse. `pi` needs no permission setting. Only tried against a stand-in model server, not a real model.
 - `grok`: starts with `--allow 'Bash(ens *)'`, otherwise its default review stops at the first `ens` command and waits for a person. Other commands follow `grok`'s own rules. An unknown model name or effort is silently ignored by `grok`.
 - Conversation length: `ens` reads it from each program's own session file, and the place and format are recorded in the `context` field of its shorthand. For `pi` the window size is not in the file, so it comes from `models.json`; for a model of one of `pi`'s own providers it is unknown, and a line that is a share of the window then does not apply.
@@ -286,13 +286,14 @@ Language
 - The ensemble's language is stored as `lang` in its `ensemble.json`, and the board mod reads it from there. Output, error messages, `--help`, the conductor's instructions, the members' rules, notifications and the posts that `ens` writes itself (leaving, model changes, merges, accepts, scribe notes) all follow it. Mixed languages inside one ensemble do not happen, because every agent in it reads the same board.
 
 The `ensemble` command
-- Claude Code gets a skill at `~/.claude/skills/ensemble/SKILL.md` (under `$CLAUDE_CONFIG_DIR` if you set it), which you call with `/ensemble`. Codex gets a skill at `~/.agents/skills/ensemble/SKILL.md`, which you call with `$ensemble` (Codex has no way to define a `/ensemble` command: its custom prompts are deprecated in favor of skills). An agent counts as present when its config folder (`~/.claude`, `$CODEX_HOME` or `~/.codex`) exists or its command is on the PATH.
+- Claude Code gets a skill at `~/.claude/skills/ensemble/SKILL.md` (under `$CLAUDE_CONFIG_DIR` if you set it), which you call with `/ensemble`. Codex gets a skill at `~/.agents/skills/ensemble/SKILL.md`, which you call with `$ensemble` (Codex has no way to define a `/ensemble` command: its custom prompts are deprecated in favor of skills). Antigravity CLI uses the same skill file as Codex and calls it with `/ensemble`. An agent counts as present when its config folder (`~/.claude`, `$CODEX_HOME` or `~/.codex`, or `~/.gemini/antigravity-cli`) exists or its command is on the PATH.
 - The file is a short instruction in English that tells the agent to run `ens guide`, follow it, and take the words after the command as the task. If the agent's shell cannot find `ens`, the file tells the agent to stop and show you the install command; `ens setup` itself exits with 1 and prints that command when `ens` is not on PATH. The file carries a marker line. A file with the marker is overwritten when you run `ens setup` again; a file of the same name without it is left alone unless you add `--force`, and `ens setup --remove` deletes only files with the marker.
 
 Conductor edits
 - After the first task, the Scribe checks the conductor’s Git directory once a minute. It mentions the conductor on the board and lists files with new uncommitted changes or commits outside `ens land`. Committing an edit already reported does not trigger another reminder. Checks skip landing, rebasing and conflict resolution. While a member shares the directory, the Scribe records changes silently. Git cannot tell who edited a file.
 - To block Edit and Write in Claude Code, run `ens setup --claude-guard` and restart Claude Code. Only this flag installs the check in `~/.claude/settings.json`. It covers files inside the conductor’s working directory edited from the conductor’s terminal. Shell commands are outside its scope.
-- To allow one README edit, run `ens allow-edit -e 1213-1508-9f21 README.md` from a terminal outside the ensemble. Substitute the ID on your board. Paths are relative to the conductor’s directory. The board records the grant. It lasts ten minutes and replaces any previous grant. Claude Code consumes it on the first edit. For other programs the Scribe counts the next observed batch of changes to that file as one edit. Member and conductor terminals cannot grant permission. A shared system account cannot prevent impersonation.
+- To block Codex’s `apply_patch`, run `ens setup --codex-guard`. This adds a PreToolUse hook to `$CODEX_HOME/hooks.json` (normally `~/.codex/hooks.json`). Restart Codex, review the `ens guard` command and trust it. Until then the hook will not run. It blocks the whole patch if any file is inside the conductor’s working directory. A grant covers one file only, so moves and multi-file patches still fail. Shell commands are outside its scope.
+- To allow one README edit, run `ens allow-edit -e 1214-0930-ab12 README.md` from a terminal outside the ensemble. Substitute the ID on your board. Paths are relative to the conductor’s directory. The board records the grant. It lasts ten minutes and replaces any previous grant. With either hook active, the first matching edit consumes it. Without a hook, the Scribe counts the next observed batch of changes to that file as one edit. Member and conductor terminals cannot grant permission. A shared system account cannot prevent impersonation.
 
 Members and names
 - A member name uses lowercase letters, digits, `-` and `_`, starts with a letter or digit, and has at most 24 characters. `conductor`, `all` and `user` are reserved. A name that was used once, even by a member who left, cannot be used again.
@@ -377,9 +378,9 @@ This section is written for the agent that was asked to install Ensemble. Do the
 
 1. Before installing anything, read the section "What the mod touches" below and tell the person, in your own words, whether the mod uses the network, runs programs, or reads files outside its own folder.
 2. Install the `ens` command: `uv tool install git+https://github.com/zengjie/herdr-ensemble`
-3. Run `ens setup`. It copies the board mod into Herdr's mods folder, runs `herdr-app check` on it, and adds the `ensemble` command to Claude Code and Codex (an agent that is not installed is skipped).
+3. Run `ens setup`. It copies the board mod into Herdr's mods folder, runs `herdr-app check` on it, and adds the `ensemble` command to Claude Code, Codex and Antigravity CLI (an agent that is not installed is skipped).
 4. Confirm that its output says `herdr-app check` passed. If it says it could not find `herdr-app`, run `herdr-app check` yourself on the installed folder (normally ~/.config/herdr-app/mods/ensemble).
-5. Tell the person how to open the board in Herdr (the paragraph "Open the board in Herdr" under "Quick start"), and how to start an ensemble ("Start an ensemble" under "Quick start"): restart the agent, then type `/ensemble <what you want done>` in Claude Code or `$ensemble <what you want done>` in Codex.
+5. Tell the person how to open the board in Herdr (the paragraph "Open the board in Herdr" under "Quick start"), and how to start an ensemble ("Start an ensemble" under "Quick start"): restart the agent, then type `/ensemble <what you want done>` in Claude Code or Antigravity CLI, or `$ensemble <what you want done>` in Codex.
 
 ## What the mod touches
 
@@ -399,7 +400,7 @@ What has been run for real, and what has not, so you know where to expect rough 
 
 - Run for real, once: a conductor (claude) with two members (claude and codex) on a small job, with the real `hc`, for about two minutes: start, posts, notifications, two `[done]` reports, accepting, dismissing, ending. Returning a task, members mentioning each other and stuck members were covered by automated tests only.
 - Experimental, tested with automated tests against a stand-in `hc` and temporary Git repositories, but not yet in a long real session: the scribe, `ens model`, `--workspace worktree` with `ens land`, the full-screen mode of `ens board`, the status bar entry.
-- Run for real on 2026-12-13, with real claude members: replacing a member with `ens rotate`, and the `[context]` reminder from a running delivery process. Replacing a codex member has not been tried. The per-program reminder lines, `ens limits`, `ens stats` and the `[limits]` note are covered by automated tests only, and the base values are not measured. `ens drop` and `ens deliver --restart` were tested with automated tests only.
+- Run for real on 2026-12-13, with real claude members: replacing a member with `ens rotate`, and the `[context]` reminder from a running delivery process. On 2026-12-14, two-step replacement and recording conversation length in `context.json` also worked with agy. Replacing a codex member has not been tried. The per-program reminder lines, `ens limits`, `ens stats` and the `[limits]` note are covered by automated tests only, and the base values are not measured. `ens drop` and `ens deliver --restart` were tested with automated tests only.
 - Run for real with `ens add` and the real `hc`: `agy` and `grok` members, the trust dialog answered through `--trust-workspace`, `ens model` resuming the conversation; `grok` posted its `[done]`. `agy` ran `ens post` too, which failed only because the test used a state folder in a non-default place. `pi` was started and switched the same way, but no real model was reachable for `pi` on the test machine, so full `pi` turns were tried only against a small stand-in model server.
 - Agents other than the five built-in ones have not been tried.
 - The board mod passes `herdr-app check`, and answering questions on it has been done in a real Herdr window. The interface is available in English and Chinese.

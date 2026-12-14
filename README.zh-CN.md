@@ -123,7 +123,7 @@ ens end
 
 `ens mod install` 把看板 mod 复制到 `~/.config/herdr-app/mods/ensemble/`（设置了环境变量 `HERDR_APP_HOME` 时，复制到 `$HERDR_APP_HOME/mods/ensemble/`）。如果这个目录已经存在而且内容不同，命令会停下来，列出哪些文件不一样；加 `--force` 时，先把旧目录改名为 `ensemble-backup-<日期时间>`，放在 `mods` 目录旁边（这样 Herdr 不会加载它），再安装。`ens mod status` 告诉你 mod 装没装、和安装包里带的是否一致。
 
-更新：运行 `uv tool upgrade herdr-ensemble`，再运行 `ens setup --force`。卸载：先运行 `ens setup --remove`（删掉 `ens setup` 写的命令文件，不动看板），再运行 `uv tool uninstall herdr-ensemble`，并删除 `~/.config/herdr-app/mods/ensemble/`。Ensemble 把旧的合奏记录留在 `~/.local/state/herdr-ensemble/`，不想留的话也删掉这个目录。
+更新：运行 `uv tool upgrade herdr-ensemble`，再运行 `ens setup --force`。卸载：先运行 `ens setup --remove`（删掉 `ens setup` 写的命令文件和可选的编辑检查，不动看板），再运行 `uv tool uninstall herdr-ensemble`，并删除 `~/.config/herdr-app/mods/ensemble/`。Ensemble 把旧的合奏记录留在 `~/.local/state/herdr-ensemble/`，不想留的话也删掉这个目录。
 
 ## 它能做什么
 
@@ -133,7 +133,7 @@ ens end
 | 成员可以来自不同厂商 | 成员可以是 `claude`、`codex`、`agy`、`pi`、`grok`，或者任何能用命令行启动的 agent。让审阅的 agent 和写代码的 agent 来自不同厂商，很容易安排。 |
 | 共享看板和点名通知 | 所有交流都写在同一份只追加、带序号的帖子列表里。帖子开头写 `@名字`，只有这一位会收到通知，默认不抄送任何人。 |
 | 任务清单 | 每件活是一个任务 `E-1`、`E-2` ……，有状态（open 没人接、claimed 已有负责人、reported 已报告完成、accepted 已验收、returned 被打回，指挥取消的是 dropped 已作废）。清单存在文件里，指挥丢了上下文，用 `ens tasks` 就能读回来。 |
-| 通知不打断主对话 | `ens wait` 阻塞等待，不调用任何模型，所以等待不耗 token，你在和指挥说话时，也不会有通知被敲进它的终端。 |
+| 等待点名 | `ens wait` 阻塞等待，不调用模型，所以等待不耗 token。点名一直未读时，投递进程可以往终端里发通知。 |
 | Herdr 里的看板（一个 Herdr mod） | 一个标签页同时显示成员（各自此刻在做什么）、任务和帖子。点一位成员，它的终端就弹出来。看板、命令和发给每个 agent 的说明，都有中文和英文两种，每场合奏选一种。 |
 | 等你决定的问题 | 指挥用 `ens ask` 把需要你拍板的事记下来。你可以在对话里回答，也可以在看板上点选项或打字回答。 |
 | 不换人，只换模型 | `ens model` 用另一个模型或思考强度重启成员，并接上原来的对话。实验性。 |
@@ -159,7 +159,7 @@ ens end
 
 - 指挥和每位成员都是各自独立的 agent，各占一个 `hc` 终端。它们之间除了看板，不共享任何东西。
 - 成员从空白上下文开始，只知道指挥写给它的任务说明。任务说明也会公开写在看板上。
-- 帖子开头写 `@名字` 就是点名。每场合奏有一个投递进程（`ens new` 启动），负责告诉被点名的 agent「第 N 条帖子在等你」。它通常等对方空闲后发一行短通知；对方再用 `ens read` 读全文。卡在权限确认上的 agent 不会收到消息，看板上会标出来，等你去批准。
+- 帖子开头写 `@名字` 就是点名。每场合奏有一个投递进程（`ens new` 启动），通常等被点名的 agent 空闲后发一行短通知。它直接发进终端的通知以 `[Ensemble notice from the delivery process, not typed by the user]` 开头。收到通知后，agent 用 `ens read` 读全文。卡在权限确认上的 agent 要等你批准后才能收到通知，看板上会标出来。
 - 成员做完后发 `@conductor [done] ...`，写上它跑过的检查。指挥自己检查结果，再 `ens accept` 或 `ens return`。
 - `ens add` 会把一套简短的规矩放进每位成员的第一条消息：只动任务说明里说归自己的文件；只通过看板交流；每条帖子开头 @ 下一位要动手的那一个人；中途进展用 `[checkpoint]` 开头，最终完成用 `[done]` 开头，都要写明跑过的检查；引用别的帖子写 `#序号`；做完或被卡住就发帖并结束回合；需要人来决定的事，发 `@conductor [blocked] <问题>`。
 
@@ -207,7 +207,9 @@ ens end
 | `ens tasks` | 任务清单。 |
 | `ens board [--once]` | 在当前终端显示实时的只读看板；按 `q` 或 Ctrl-C 退出。 |
 | `ens guide [conductor\|member]` | 打印指挥的行事说明（默认），或成员的规矩。 |
-| `ens setup [--force]` | 装看板 mod（和 `ens mod install` 一样），并把 `ensemble` 命令装进 Claude Code 和 Codex。本机没有的 agent 会跳过；命令会打印写了哪些文件、怎么用。 |
+| `ens setup [--force] [--claude-guard]` | 装看板 mod（和 `ens mod install` 一样），并把 `ensemble` 命令装进 Claude Code 和 Codex。本机没有的 agent 会跳过；命令会打印写了哪些文件、怎么用。 |
+| `ens guard` | 供 Claude Code 编辑前调用，从标准输入读 JSON，拒绝时退出码为 2。 |
+| `ens allow-edit -e ID FILE` | 用户允许指挥在十分钟内改一个文件一次。 |
 | `ens mod install` | 把看板 mod 复制到 Herdr 的 mods 目录，并对它运行 `herdr-app check`。 |
 | `ens mod status` | mod 装没装、和安装包里带的是否一致。 |
 | `ens --version` | 打印版本号。 |
@@ -230,7 +232,7 @@ ens end
 | `ens wait --follow` | 持续运行，每来一批点名打印一行（给能运行后台任务的 agent 用）。 |
 | `ens wait --done -e <编号>` | 给旁观者：等到指挥发出收尾的 `[done]`。 |
 | `ens deliver [--restart]` | 在前台运行投递进程。`ens new` 已经会启动它。加 `--restart` 则：结束这场合奏正在运行的投递进程，在后台起一个新的，并打印旧、新进程号。它只看 `delivery.pid` 里的进程号，并且先核对那个进程确实是 `ens deliver` 才会结束它。更新了 `ens` 之后用它，因为正在运行的投递进程还在用旧代码。 |
-| `ens setup --remove` | 删掉 `ens setup` 写的命令文件。同名但不是它写的文件保留；看板不动。 |
+| `ens setup --remove` | 删除安装的命令文件和可选的 Claude Code 编辑检查。保留其他设置和看板。 |
 | `ens mod install --force` | 替换已安装的、内容不同的旧版；旧目录会先改名留作备份。 |
 
 ### 内建支持的 agent
@@ -287,6 +289,11 @@ ens end
 - Claude Code 得到一个 skill，在 `~/.claude/skills/ensemble/SKILL.md`（设了 `$CLAUDE_CONFIG_DIR` 时在它下面），用 `/ensemble` 调用。Codex 得到一个 skill，在 `~/.agents/skills/ensemble/SKILL.md`，用 `$ensemble` 调用（Codex 没法定义 `/ensemble` 这样的命令：它的自定义 prompt 已经废弃，改用 skill）。判断某个 agent 在不在：它的配置目录（`~/.claude`、`$CODEX_HOME` 或 `~/.codex`）存在，或者它的命令在 PATH 上。
 - 文件正文是一小段英文，让 agent 运行 `ens guide`、照做，并把命令后面的话当作任务。agent 的 shell 找不到 `ens` 时，文件让 agent 停下来，把安装命令告诉你；PATH 上没有 `ens` 时，`ens setup` 自己也会以退出码 1 结束，并打印这条安装命令。文件里有一行标记。再运行 `ens setup` 时，带标记的文件直接覆盖；同名但没有标记的文件不动，加 `--force` 才覆盖；`ens setup --remove` 只删带标记的文件。
 
+指挥改文件
+- 有了第一个任务，场记每分钟检查一次指挥工作目录里的 Git 改动。它在看板上点名指挥，列出新增的未提交改动和未通过 `ens land` 合入的提交涉及的文件。同一文件从改动到提交只提醒一次。场记跳过合入、变基和解决冲突的过程。有成员共用指挥目录时，场记只记下改动，不发提醒。Git 无法判断是谁动了文件。
+- 要让 Claude Code 提前拦住指挥的 Edit 和 Write，运行 `ens setup --claude-guard`，然后重启 Claude Code。只有加这个参数才会在 `~/.claude/settings.json` 安装检查。它只检查指挥终端对工作目录内文件的编辑，不拦 shell 命令。
+- 例如，你要让指挥改一次 README，在合奏外的终端运行 `ens allow-edit -e 1213-1508-9f21 README.md`，把编号换成看板上的合奏编号。路径相对指挥工作目录。看板会记录许可，十分钟有效，新许可替换旧许可。Claude Code 用一次就失效。其他程序由场记按下一次看到的该文件改动算一次。指挥和成员的终端不能放行。共用系统账号时，这项检查无法防止冒充用户。
+
 成员和名字
 - 成员的名字用小写字母、数字、`-` 和 `_`，以字母或数字开头，最多 24 个字符。`conductor`、`all` 和 `user` 是保留名字。用过的名字，即使那位成员已经离场，也不能再用。
 - 同时在场的成员最多 5 位。满了要先让做完的成员离场。
@@ -307,7 +314,8 @@ ens end
 - `ens read` 一次最多打印 12000 个字（环境变量 `ENSEMBLE_READ_BUDGET` 可以改），并告诉你还剩几条，再运行一次接着读。自己发的帖子不打印，但读到的位置会越过它们。不是成员的人用 `-e <编号>` 也能读：从头读起、全部打印，也不记录读到哪里。
 
 等待
-- 如果已有没读过也没通知过的点名，`ens wait` 立即打印通知并退出；否则它等到下一次点名或合奏结束。它不调用模型，也不调用 `hc`。它运行期间，投递进程不会往这个 agent 的终端里送通知。
+- 如果已有没读过也没通知过的点名，`ens wait` 立即打印通知并退出；否则它等到下一次点名或合奏结束。它不调用模型，也不调用 `hc`。它的输出直接从点名通知正文开始。
+- `ens wait` 正在运行，或已经为一条未读点名打印了通知时，投递进程会先给 agent 留出读帖时间。它从首次看到最早一条未读且还没发进终端的点名起算，过了 `ENSEMBLE_WAIT_GRACE` 秒（默认 45），就等终端空闲，把待推送的点名合成一条通知发进去。它会记下已经送到这个终端的点名，重启后也能接着去重。这样能唤醒 Codex 0.177.4 这类 agent，它们在后台的 `ens wait --follow` 打印输出时仍会保持空闲。
 - 不支持后台任务时，在回合末尾前台运行一次 `ens wait`。支持后台任务时，在后台运行一次 `ens wait --follow`，每来一批点名打印一行，直到合奏结束。
 - 退出码 0 表示正常。指定 `--timeout` 后，时间到了还没有点名，`ens wait` 打印「没有新的点名」并以退出码 2 退出；和 `--follow` 一起用时，到期只是停止监听，退出码是 0。
 
@@ -357,6 +365,7 @@ ens end
 | `ENSEMBLE_ID` | 没有写 `-e` 时，针对哪一场合奏。 |
 | `ENSEMBLE_STATE_DIR` | 合奏记录存放的目录。默认是 `~/.local/state/herdr-ensemble/<编号>/`。看板 mod 只看默认位置，除非它的 `state_dir` props 另有指定。 |
 | `ENSEMBLE_READ_BUDGET` | `ens read` 一次最多打印多少个字（默认 12000）。 |
+| `ENSEMBLE_WAIT_GRACE` | `ens wait` 正在运行或已经打印通知时，投递进程留给 agent 读帖的秒数（默认 45）。 |
 | `ENSEMBLE_STALL_AFTER` | 空闲多少秒后场记才开始检查（默认 180）。 |
 | `ENSEMBLE_CONTEXT_LIMIT` | 所有程序的第一道提醒线：整数是 token 数，`40%` 是模型上下文窗口的比例，`0` 关闭提醒。优先于 `context-limits.json` 和内置基础值（见「对话太长怎么办」）。 |
 | `HERDR_APP_HOME` | `ens mod install` 和 `ens setup` 使用的 Herdr 配置目录（默认 `~/.config/herdr-app`）。 |

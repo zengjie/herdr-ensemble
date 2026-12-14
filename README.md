@@ -123,7 +123,7 @@ Meanwhile you can open the board tab, or run `ens board` in another terminal, to
 
 `ens mod install` copies the board mod into `~/.config/herdr-app/mods/ensemble/` (or into `$HERDR_APP_HOME/mods/ensemble/` if you set that variable). If that folder already exists with different contents, the command stops and lists the differing files; `--force` first moves the old folder to `ensemble-backup-<date and time>` next to the `mods` folder (so Herdr does not load it), then installs. `ens mod status` tells you whether the mod is installed and matches the version that came with the package.
 
-To update, run `uv tool upgrade herdr-ensemble`, then `ens setup --force`. To remove: run `ens setup --remove` (it deletes the command files that `ens setup` wrote and leaves the board alone), then `uv tool uninstall herdr-ensemble`, and delete `~/.config/herdr-app/mods/ensemble/`. Ensemble keeps old sessions in `~/.local/state/herdr-ensemble/`; delete that folder too if you do not want them.
+To update, run `uv tool upgrade herdr-ensemble`, then `ens setup --force`. To remove: run `ens setup --remove` (it deletes the command files that `ens setup` wrote and the optional edit check, and leaves the board alone), then `uv tool uninstall herdr-ensemble`, and delete `~/.config/herdr-app/mods/ensemble/`. Ensemble keeps old sessions in `~/.local/state/herdr-ensemble/`; delete that folder too if you do not want them.
 
 ## What you get
 
@@ -133,7 +133,7 @@ To update, run `uv tool upgrade herdr-ensemble`, then `ens setup --force`. To re
 | Members from different vendors | A member can be `claude`, `codex`, `agy`, `pi`, `grok`, or any agent you can start from a command line. A reviewer from a different vendor than the author is easy to arrange. |
 | Shared board and @-mentions | All talk goes through one append-only list of numbered posts. Starting a post with `@name` notifies exactly that agent; nobody gets copied by default. |
 | Task list | Every job is a task `E-1`, `E-2`, ... with a state (open, claimed, reported, accepted, returned, or dropped when the conductor cancels it). It lives in a file, so a conductor that lost its context can read it back with `ens tasks`. |
-| Notifications that do not interrupt the conversation | `ens wait` blocks without calling any model, so waiting costs no tokens and nothing is typed into the conductor's terminal while you are talking to it. |
+| Waiting for mentions | `ens wait` blocks without calling a model, so waiting costs no tokens. The delivery process can send a terminal notice if the mention stays unread. |
 | The board in Herdr (a Herdr mod) | One tab shows the members (what each is doing right now), the tasks and the posts. Click a member to pop up its terminal. The board, the commands and the instructions each agent receives come in English or Chinese, chosen per ensemble. |
 | Questions that wait for you | The conductor records a decision it needs from you with `ens ask`. You answer in the chat, or by clicking an option (or typing) on the board. |
 | Change a member's model without replacing it | `ens model` restarts a member with another model or reasoning effort and resumes the same conversation. Experimental. |
@@ -159,7 +159,7 @@ you  <->  conductor  --ens add-->  member A (claude)
 
 - The conductor and every member are separate agents, each in its own `hc` terminal. They share nothing except the board.
 - A member starts with an empty context and knows only the brief the conductor wrote. The brief is also posted publicly on the board.
-- A post that starts with `@name` is a mention. A delivery process (one per ensemble, started by `ens new`) tells the mentioned agent that post number N is waiting. It normally waits until the agent is idle to send a short notice, and the agent then reads the full text with `ens read`. An agent that is blocked on a permission prompt is not messaged; the board shows it so you can go and approve.
+- A post that starts with `@name` is a mention. A delivery process (one per ensemble, started by `ens new`) normally waits until the mentioned agent is idle to send a short notice. Notices it sends directly to the terminal start with `[Ensemble notice from the delivery process, not typed by the user]`. The agent reads the full post with `ens read`. If the agent is waiting for permission, the board shows that it needs your approval before it can receive a notice.
 - A member that finishes posts `@conductor [done] ...` with the checks it ran. The conductor checks the result itself, then `ens accept` or `ens return`.
 - Members follow a short set of rules that `ens add` puts in their first message: touch only the files the brief gives you; talk only through the board; start each post by mentioning the one agent that should act next; start progress posts with `[checkpoint]` and the final one with `[done]`, naming the checks you ran; quote other posts as `#number`; post and end your turn when finished or stuck; post `@conductor [blocked] <question>` for anything a human must decide.
 
@@ -207,7 +207,9 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `ens tasks` | The task list. |
 | `ens board [--once]` | Live read-only board in this terminal; `q` or Ctrl-C quits. |
 | `ens guide [conductor\|member]` | Print the conductor's instructions (default), or the members' rules. |
-| `ens setup [--force]` | Install the board mod (the same as `ens mod install`) and add the `ensemble` command to Claude Code and Codex. It skips an agent that is not on this machine, and prints each file it wrote and how to use it. |
+| `ens setup [--force] [--claude-guard]` | Install the board mod (the same as `ens mod install`) and add the `ensemble` command to Claude Code and Codex. It skips an agent that is not on this machine, and prints each file it wrote and how to use it. |
+| `ens guard` | Read Claude Code’s pre-edit JSON from stdin. Exit with code 2 to block an edit. |
+| `ens allow-edit -e ID FILE` | Allow one conductor edit to one file within ten minutes. |
 | `ens mod install` | Copy the board mod into Herdr's mods folder and run `herdr-app check` on it. |
 | `ens mod status` | Whether the mod is installed and matches the packaged one. |
 | `ens --version` | Print the version. |
@@ -230,7 +232,7 @@ The everyday commands cover a normal session. The advanced ones are for merging 
 | `ens wait --follow` | Keep running and print one line per batch of mentions (for agents that can run a background task). |
 | `ens wait --done -e <id>` | For an onlooker: wait until the conductor posts the closing `[done]`. |
 | `ens deliver [--restart]` | Run the delivery process in the foreground. `ens new` already starts it. With `--restart`: stop this ensemble's running delivery process and start a new one in the background, then print the old and the new process ID. It only looks at the process ID in `delivery.pid`, and only stops it after checking that the process really is `ens deliver`. Use it after updating `ens`, because a running delivery process keeps the old code. |
-| `ens setup --remove` | Delete the command files that `ens setup` wrote. Other files of the same name are kept; the board is not touched. |
+| `ens setup --remove` | Remove the installed commands and optional Claude Code edit check. Keep other settings and the board. |
 | `ens mod install --force` | Replace an installed copy that differs; the old folder is first moved aside as a backup. |
 
 ### Built-in agents
@@ -287,6 +289,11 @@ The `ensemble` command
 - Claude Code gets a skill at `~/.claude/skills/ensemble/SKILL.md` (under `$CLAUDE_CONFIG_DIR` if you set it), which you call with `/ensemble`. Codex gets a skill at `~/.agents/skills/ensemble/SKILL.md`, which you call with `$ensemble` (Codex has no way to define a `/ensemble` command: its custom prompts are deprecated in favor of skills). An agent counts as present when its config folder (`~/.claude`, `$CODEX_HOME` or `~/.codex`) exists or its command is on the PATH.
 - The file is a short instruction in English that tells the agent to run `ens guide`, follow it, and take the words after the command as the task. If the agent's shell cannot find `ens`, the file tells the agent to stop and show you the install command; `ens setup` itself exits with 1 and prints that command when `ens` is not on PATH. The file carries a marker line. A file with the marker is overwritten when you run `ens setup` again; a file of the same name without it is left alone unless you add `--force`, and `ens setup --remove` deletes only files with the marker.
 
+Conductor edits
+- After the first task, the Scribe checks the conductor’s Git directory once a minute. It mentions the conductor on the board and lists files with new uncommitted changes or commits outside `ens land`. Committing an edit already reported does not trigger another reminder. Checks skip landing, rebasing and conflict resolution. While a member shares the directory, the Scribe records changes silently. Git cannot tell who edited a file.
+- To block Edit and Write in Claude Code, run `ens setup --claude-guard` and restart Claude Code. Only this flag installs the check in `~/.claude/settings.json`. It covers files inside the conductor’s working directory edited from the conductor’s terminal. Shell commands are outside its scope.
+- To allow one README edit, run `ens allow-edit -e 1213-1508-9f21 README.md` from a terminal outside the ensemble. Substitute the ID on your board. Paths are relative to the conductor’s directory. The board records the grant. It lasts ten minutes and replaces any previous grant. Claude Code consumes it on the first edit. For other programs the Scribe counts the next observed batch of changes to that file as one edit. Member and conductor terminals cannot grant permission. A shared system account cannot prevent impersonation.
+
 Members and names
 - A member name uses lowercase letters, digits, `-` and `_`, starts with a letter or digit, and has at most 24 characters. `conductor`, `all` and `user` are reserved. A name that was used once, even by a member who left, cannot be used again.
 - At most 5 members are present at a time. Dismiss finished members first.
@@ -307,7 +314,8 @@ Posts and mentions
 - `ens read` prints at most 12000 characters at a time (`ENSEMBLE_READ_BUDGET` changes this) and tells you how many posts are left; run it again to continue. It skips your own posts but moves past them. Someone who is not a member can read with `-e <id>`: from the start, everything, without remembering anything.
 
 Waiting
-- If a mention is already unread and unnotified, `ens wait` prints a notice and exits at once. Otherwise it waits for the next mention or the end of the ensemble. It calls no model and no `hc`. While it runs, the delivery process does not type notifications into that agent's terminal.
+- If a mention is already unread and unnotified, `ens wait` prints a notice and exits at once. Otherwise it waits for the next mention or the end of the ensemble. It calls no model and no `hc`. Its output starts directly with the mention notice.
+- If `ens wait` is running or has already printed a notice for an unread mention, the delivery process gives the agent time to read the post. When the oldest unread mention it has yet to send has been waiting `ENSEMBLE_WAIT_GRACE` seconds (default 45), the process waits for the terminal to be idle and sends one notice covering the pending mentions. It records which mentions were sent to that terminal, including across delivery restarts. This wakes agents such as Codex 0.177.4, which stays idle when a background `ens wait --follow` prints output.
 - Without background tasks: run `ens wait` in the foreground at the end of the turn. With background tasks: run `ens wait --follow` once in the background; it prints one line per batch of mentions until the ensemble ends.
 - Exit code 0 is normal. With `--timeout` and no mention before it runs out, `ens wait` prints "no new mentions" and exits with 2; with `--follow` it stops listening and exits 0.
 
@@ -357,6 +365,7 @@ Terminal board
 | `ENSEMBLE_ID` | Which ensemble to act on when `-e` is not given. |
 | `ENSEMBLE_STATE_DIR` | Where ensembles are stored. Default `~/.local/state/herdr-ensemble/<id>/`. The board mod looks only at the default place unless its `state_dir` prop says otherwise. |
 | `ENSEMBLE_READ_BUDGET` | Characters `ens read` prints at once (default 12000). |
+| `ENSEMBLE_WAIT_GRACE` | Seconds the delivery process gives agents to read mentions when `ens wait` is running or has already printed a notice (default 45). |
 | `ENSEMBLE_STALL_AFTER` | Seconds of idleness before the scribe looks (default 180). |
 | `ENSEMBLE_CONTEXT_LIMIT` | The first reminder line for all programs: a whole number is a number of tokens, `40%` is a share of the model's context window, `0` turns the reminders off. Beats `context-limits.json` and the built-in base values (see "Long conversations"). |
 | `HERDR_APP_HOME` | Herdr's config folder for `ens mod install` and `ens setup` (default `~/.config/herdr-app`). |

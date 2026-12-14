@@ -62,9 +62,9 @@ This is the path of one post, say the conductor writing `ens post "@parser pleas
 2. `ens` parses the text for `@names` (not inside backticks) and checks that each name is a present member. An unknown or departed name is an error and nothing is written. Mentions are stored in the post.
 3. Side effects on tasks happen in the same step (see the next section). For example a `[done]` from a member moves its task to `reported`.
 4. The delivery process notices that `board.jsonl` has grown. It reads only the new bytes, remembered as an offset, so its work does not depend on how long the board is. It collects the mentions.
-5. For each mentioned member it decides how to tell it. If the member has an `ens wait` running, it does nothing: the wait command prints the notification itself (see "Two ways to be notified"). Otherwise it asks `hc` for the member's state. If the state is `idle` or `done`, it sends one short line into the member's terminal with `hc send`, such as "Board #42 mentioned you (from conductor). Run ens read." Only the number and the author are sent, never the text: the member reads the post with `ens read`, which moves its read position, so the position stays correct.
-6. If the member is `working`, nothing is sent. The delivery process listens to `hc events`, and when the member turns idle it sends one line that covers every mention it missed meanwhile. If the member is `blocked` (waiting for someone to approve a permission), nothing is sent either: a message typed into a permission prompt could answer it by accident. The board shows the member as waiting for you instead.
-7. After sending, it writes the highest post number into `last_nudged_seq`, so nothing is delivered twice.
+5. For each mentioned member, it collects unread mentions it has yet to send to the current terminal. If `ens wait` is running or already printed a notice for the oldest pending mention, the delivery process gives the member `ENSEMBLE_WAIT_GRACE` seconds (default 45) to read it, timed from when delivery first saw that mention. New mentions join the batch without restarting the timer. If the wait process exits before printing a notice, regular delivery resumes.
+6. The delivery process asks `hc` for the member's state. When the terminal is ready, it uses `hc send` to send one line with the post numbers and authors. The member reads the full posts and advances its read position with `ens read`. Regular notices wait for `idle` or `done`. The process listens to `hc events` so it can retry when the state changes. For `blocked` terminals, the board asks the user to handle the permission prompt before delivery can proceed.
+7. After sending, the process records the terminal and highest post number in `last_push` so it can skip those posts for that terminal after a restart. It also advances `last_nudged_seq`, which `ens wait` uses to decide what it has already announced.
 
 Two details learned from testing:
 
@@ -92,10 +92,8 @@ The conductor can also hand a new job to an idle member whose context is still w
 
 A member can learn that it was mentioned in two ways, and both exist because they trade off differently.
 
-- Typed into the terminal (`hc send`). The delivery process does it when the member is idle. It works for any agent, with no cooperation from the agent. The cost is that the line appears in the member's input, so for the conductor it would interrupt a conversation with the user.
-- `ens wait`. The agent runs this command, which blocks until a mention arrives and then prints one line and exits. It polls the size of `board.jsonl` and reads only the new bytes. It calls no model and no `hc`, so waiting costs no tokens. While it runs, it writes its process id into the member's record, and the delivery process, seeing a live waiter, does not type anything into that terminal. The conductor uses this so that notifications never land in the middle of what the user is typing or reading. `ens wait --follow` keeps running and prints a line for each batch of mentions; it is meant for agents that can run a background task and be told when it prints.
-
-The delivery process remains as the fallback for members that are not waiting.
+- Typed into the terminal (`hc send`). The delivery process starts the line with `[Ensemble notice from the delivery process, not typed by the user]` because the notice appears in the member's input.
+- `ens wait`. The command writes its process ID into the member's record while waiting. It watches the size of `board.jsonl`, reads only the new bytes, and calls no model or `hc`. It prints the mention notice directly in its command output and exits. `ens wait --follow` keeps running and prints a line for each batch of mentions. The delivery process can still send a terminal notice after the grace period if the post stays unread, for example when background output does not wake the agent.
 
 ## The scribe
 

@@ -160,9 +160,9 @@ def land(cwd, member, command, record):
         try:
             _check(cwd, command)
         except (EnsembleError, OSError):
-            record(summary + msg("failed_check"))
+            record(summary + msg("failed_check"), target, head)
             raise
-        record(summary + status)
+        record(summary + status, target, head)
         return summary + status
     except (EnsembleError, OSError) as err:
         raise EnsembleError(msg("land_failed", stage, err, _describe(path), _describe(cwd), advice)) from err

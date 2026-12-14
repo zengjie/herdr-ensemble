@@ -29,6 +29,7 @@ def test_idle_member_gets_a_short_notice_not_the_full_text(w):
     assert term == parser
     assert "#2" in text and "conductor" in text and "ens read" in text
     assert "很长" not in text and len(text) < 200
+    assert text.startswith("[Ensemble notice from the delivery process, not typed by the user] ")  # 发进终端的字要和用户打的字分得开
     assert w.members()["parser"]["last_nudged_seq"] == 2
 
 

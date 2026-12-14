@@ -53,7 +53,8 @@ def test_legacy_ensemble_stays_chinese(w, monkeypatch):
     first = w.hc()["terminals"][term]["argv"][-1]
     assert "You are dev" in first and "in Chinese" in first and "成员" in first  # 英文规矩，加一行中文称呼表
     w.ok("post", "@dev Check")
-    assert "mentioned you in post" in w.ok("wait", "--timeout", "0", term=term)
+    waited = w.ok("wait", "--timeout", "0", term=term)
+    assert "mentioned you in post" in waited and "not typed by the user" not in waited  # 命令自己的输出不用加来源标记
     english(w.ok("guide", "member"))
 
 

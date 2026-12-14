@@ -187,3 +187,23 @@ def test_blocked_state_folder_is_reported_without_a_traceback(monkeypatch, capsy
     assert cli.main(["guide"]) == 1
     err = capsys.readouterr().err
     assert "/state/lock" in err and "sandbox" in err and "Traceback" not in err
+
+
+def test_optional_guard(w, home):
+    import json
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = {"hooks": {"PreToolUse": [{"matcher": "Write", "hooks": []}]}, "other": True}
+    settings.write_text(json.dumps(original))
+    w.ok("setup")
+    assert json.loads(settings.read_text()) == original
+    for _ in range(2):
+        w.ok("setup", "--claude-guard")
+        entries = json.loads(settings.read_text())["hooks"]["PreToolUse"]
+        assert len(entries) == 2 and entries[-1]["hooks"][0]["command"] == "ens guard"
+    w.ok("setup", "--remove")
+    assert json.loads(settings.read_text()) == original
+    for bad in ("{", '{"hooks": []}'):
+        settings.write_text(bad)
+        assert w.ens("setup", "--claude-guard")[0] == 1
+        assert settings.read_text() == bad

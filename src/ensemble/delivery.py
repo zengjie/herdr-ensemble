@@ -15,7 +15,7 @@ import threading
 import time
 
 from . import context, limits, ops, rules, stall, wait
-from .messages import msg, using_language
+from .messages import agent_msg, msg, using_language
 from .hc import Hc, HcError
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
 
@@ -34,13 +34,21 @@ class Delivery:
         self._offset = 0                # 看板已经读到的字节位置
         self._mentions: list[dict] = []  # 只留带点名的帖子的 seq、agent、mentions、urgent
         self._next_check: dict[str, float] = {}
+        self.wait_grace = float(os.environ.get("ENSEMBLE_WAIT_GRACE", "45"))
 
         self._stall_after = float(os.environ.get("ENSEMBLE_STALL_AFTER", stall.INTERVAL))
         self._next_stall = None
         self._history = stall.History()
         self._sleep_size = 0
+        self._next_guard = 0
         self._next_context = None
         self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
+
+    def check_guard(self, now: float) -> None:
+        if now >= self._next_guard:
+            from . import guard
+            self._next_guard = now + 60
+            guard.check(self.ens)
 
     def check_stall(self, now: float) -> None:
         """每隔一个周期检查一轮；休眠后只有新帖能唤醒场记。"""
@@ -140,7 +148,7 @@ class Delivery:
                     for name in p["mentions"]:
                         self._next_check.pop(name, None)
                 self._mentions.append({"seq": p["seq"], "agent": p["agent"], "mentions": p["mentions"],
-                                       "urgent": urgent})
+                                       "urgent": urgent, "seen_at": time.monotonic()})
         self._offset += end
 
     def poke(self, terminal: str | None = None) -> None:
@@ -158,12 +166,19 @@ class Delivery:
         for name, m in members.items():
             if m["dismissed"] or not m["terminal"]:
                 continue
-            floor = max(m["last_nudged_seq"], m["last_read_seq"])
+            # last_nudged_seq 也会被 ens wait 推进。只用明确送进当前终端的序号去重。
+            pushed = m.get("last_push", {})
+            pushed_seq = pushed["seq"] if pushed.get("terminal") == m["terminal"] else 0
+            floor = max(m["last_read_seq"], pushed_seq)
             floors.append(floor)
             pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name]
             if not pending:
                 continue
-            if wait.waiter_alive(m):  # 它自己在 ens wait，通知会作为那条命令的输出到达，不再往终端里推
+            # 等待中的成员和已打印通知的成员都需要时间读帖。后台输出可能没唤醒 agent，
+            # 所以过了宽限期还没读，就按终端状态投递。新点名不会改变最早一条的计时。
+            oldest = pending[0]
+            give_time_to_read = wait.waiter_alive(m) or oldest["seq"] <= m["last_nudged_seq"]
+            if give_time_to_read and time.monotonic() - oldest["seen_at"] < self.wait_grace:
                 continue
             if time.monotonic() < self._next_check.get(name, 0):
                 continue
@@ -185,7 +200,7 @@ class Delivery:
         if not self._available(m, info, urgent=any(p["urgent"] for p in pending)):
             return False
         with using_language(self.lang):
-            text = rules.notice(pending)
+            text = agent_msg("notice_pushed") + rules.notice(pending)
         try:
             self.hc.send(m["terminal"], text)
         except HcError as err:
@@ -196,6 +211,7 @@ class Delivery:
             members = self.ens.members()
             if name in members and members[name]["terminal"] == m["terminal"]:
                 members[name]["last_nudged_seq"] = max(members[name]["last_nudged_seq"], top)
+                members[name]["last_push"] = {"terminal": m["terminal"], "seq": top}
                 self.ens.save_members(members)
         log(msg("notified", name, m['terminal'], msg("separator").join('#' + str(p['seq']) for p in pending)))
         return True
@@ -340,6 +356,7 @@ def run(ens: Ensemble) -> int:
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())
+                d.check_guard(time.monotonic())
             except Exception as err:  # 一轮出错不该让常驻进程死掉
                 log(msg("delivery_error", type(err).__name__, err))
     finally:

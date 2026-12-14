@@ -216,3 +216,98 @@ def test_preapproved_worktree_trust(w, repo):
     assert m["workspace"] != str(repo) and m["workspace"] in w.board()[-1]["text"]
     assert w.calls("keys")[0]["argv"][-1] == "enter"
     w.ok("dismiss", "dev")
+
+
+def test_guard_tracks_dirty_and_committed_across_land(w, repo):
+    from ensemble.delivery import Delivery
+    from ensemble.store import Ensemble
+    w.start()
+    e = Ensemble(w.dir)
+    d = Delivery(e, None)
+    (repo / "old").touch()
+    d.check_guard(0)
+    assert not (w.dir / "guard.json").exists()
+    path = add(w)
+    (repo / "新 @all").touch()
+    d.check_guard(59)
+    assert w.board()[-1]["kind"] == "brief"
+    d.check_guard(60)
+    assert w.board()[-1]["mentions"] == ["conductor"]
+    assert "新 @all" in w.board()[-1]["text"] and "old" not in w.board()[-1]["text"]
+    Delivery(e, None).check_guard(0)
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "same batch")
+    commit(repo, "direct", "outside land")
+    commit(path, "member", "landed")
+    w.ok("land", "author")
+    commit(repo, "after", "after land")
+    d.check_guard(120)
+    notes = [p["text"] for p in w.board() if p.get("kind") == "guard"]
+    assert len(notes) == 2
+    assert "direct" in notes[-1] and "after" in notes[-1]
+    assert all(x not in notes[-1] for x in ("member", "old", "新 @all"))
+
+
+def test_guard_skips_shared_and_busy_worktree(w, repo):
+    from ensemble import guard, workspace
+    from ensemble.store import Ensemble
+    w.start()
+    w.add("shared", workspace="inherit")
+    e = Ensemble(w.dir)
+    (repo / "shared").write_text("member")
+    w.ok("dismiss", "shared", "--force")
+    guard.check(e)
+    (repo / "new").touch()
+    with workspace.land_lock(repo):
+        guard.check(e)
+    for name in ("MERGE_HEAD", "rebase-merge"):
+        flag = repo / ".git" / name
+        flag.touch()
+        guard.check(e)
+        flag.unlink()
+    assert not any(p.get("kind") == "guard" for p in w.board())
+    guard.check(e)
+    assert '"new"' in w.board()[-1]["text"] and '"shared"' not in w.board()[-1]["text"]
+
+
+def test_guard_hook_one_edit(w, repo, monkeypatch):
+    from ensemble import guard
+    from ensemble.store import Ensemble
+    w.start()
+    def edit(file="shared", tool="Edit", term="t1"):
+        data = dict(cwd=str(repo), tool_name=tool, tool_input={"file_path": str(file)})
+        return w.ens("guard", term=term, stdin=json.dumps(data))[0]
+    assert edit() == 0
+    member = add(w)
+    assert edit() == edit(tool="Write") == 2
+    assert edit(term=w.members()["author"]["terminal"]) == edit(member / "x") == 0
+    assert edit(term=None) == edit(tool="Read") == 0
+    args = ("allow-edit", "-e", w.dir.name)
+    assert w.ens(*args, "shared")[0] == w.ens(*args, "../out", term=None)[0] == 1
+    w.ok(*args, "shared", term=None)
+    assert w.board()[-1]["agent"] == "user"
+    assert edit("other") == 2 and edit() == 0 and edit() == 2
+    (repo / "shared").write_text("approved")
+    guard.check(Ensemble(w.dir))
+    assert w.board()[-1]["kind"] == "allow-edit"
+    w.ok(*args, "other", term=None)
+    monkeypatch.setattr(guard.time, "time", lambda: 10**10)
+    assert edit("other") == 2
+
+
+def test_guard_external_permission_and_end(w, repo):
+    from ensemble import guard
+    from ensemble.store import Ensemble
+    w.start()
+    w.ok("task", "docs")
+    e = Ensemble(w.dir)
+    w.ok("allow-edit", "-e", e.id, "shared", term="external")
+    commit(repo, "shared", "approved")
+    guard.check(e)
+    assert w.board()[-1]["kind"] == "allow-edit"
+    commit(repo, "shared", "another edit")
+    guard.check(e)
+    assert w.board()[-1]["kind"] == "guard"
+    e.save_meta({**e.meta(), "ended": True})
+    w.ok("guard", stdin=json.dumps({"tool_name": "Write", "tool_input": {"file_path": "shared"}}))
+    assert w.ens("allow-edit", "-e", e.id, "shared", term=None)[0] == 1

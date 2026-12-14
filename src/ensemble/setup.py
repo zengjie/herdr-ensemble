@@ -5,7 +5,9 @@ Claude Code 里输入 /ensemble 调用；Codex 里输入 $ensemble 调用。
 """
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import shutil
 import sys
 from dataclasses import dataclass
@@ -129,7 +131,49 @@ def _remove() -> int:
     return 0
 
 
-def run(*, remove: bool, force: bool) -> int:
+GUARD = {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": "ens guard"}]}
+
+
+def _guard_settings(remove):
+    path = (_claude_dir() / "settings.json").resolve()
+    try:
+        original = _read(path)
+        data = json.loads(original) if original is not None else {}
+        hooks = data.setdefault("hooks", {})
+        entries = hooks.setdefault("PreToolUse", [])
+        if not isinstance(entries, list):
+            raise ValueError("hooks.PreToolUse")
+        if remove:
+            if GUARD not in entries:
+                return
+            entries.remove(GUARD)
+            if not entries:
+                del hooks["PreToolUse"]
+            if not hooks:
+                del data["hooks"]
+        elif GUARD in entries:
+            return
+        else:
+            entries.append(GUARD)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+            try:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+                f.close()
+                if _read(path) != original:
+                    raise ValueError(path)
+                os.replace(f.name, path)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+        print(msg("setup_wrote", "Claude Code", path))
+    except (ValueError, AttributeError, OSError) as err:
+        raise EnsembleError(msg("guard_settings", path, err)) from err
+
+
+def run(*, remove: bool, force: bool, claude_guard: bool = False) -> int:
+    if remove or claude_guard:
+        _guard_settings(remove)
     if remove:
         return _remove()
     from . import modinstall

@@ -132,6 +132,9 @@ def add_task(e: Ensemble, title: str, blocked_by: list[str]) -> dict:
     with e.lock():
         tasks = e.tasks()
         task = _new_task(tasks, title, blocked_by)
+        if task["id"] == "E-1":
+            from . import guard
+            guard.start(e)
         e.save_tasks(tasks)
         return task
 
@@ -424,6 +427,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         task.update(owner=name, state="claimed", brief_seq=p["seq"])
         # 任务说明随首条消息送到，不用再通知，也不算未读
         members[name]["last_read_seq"] = members[name]["last_nudged_seq"] = p["seq"]
+        if not task_id and task["id"] == "E-1":
+            from . import guard
+            guard.start(e)
         e.save_tasks(tasks)
         e.save_members(members)
 
@@ -684,8 +690,10 @@ def land(e: Ensemble, name: str, check: str | None) -> str:
         if not member or member["dismissed"] or not member.get("branch"):
             raise EnsembleError(msg("no_worktree", name))
 
-        def record(text):
+        def record(text, before, after):
+            from . import guard
             with e.lock():
+                guard.landed(e, before, after)
                 _append(e, e.members(), CONDUCTOR, f"[land] {text}", kind="land")
 
         return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record)
@@ -710,6 +718,10 @@ def dismiss(e: Ensemble, hc: Hc, name: str, force: bool = False) -> dict:
             _end_terminal(hc, m["terminal"])
         if isolated:
             worktrees.remove(cwd, m, force)
+        elif m["workspace"] == cwd:
+            # 成员可能在两轮检查之间入场、改完文件又离场。
+            from . import guard
+            guard.check(e)
     with e.lock():
         members, tasks = e.members(), e.tasks()
         members[name]["dismissed"] = True

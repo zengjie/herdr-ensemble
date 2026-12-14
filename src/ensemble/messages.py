@@ -951,6 +951,9 @@ Rules
 Task brief
 {brief}""",
     "worktree_rule": "\n- Work in your own worktree. Commit your changes on branch {0} and include the commit ID in your [done] post.",
+    # 投递进程直接发进终端的通知前面加这一句：发进去的字和用户打的字在屏幕上看起来一样，要让 agent 和读对话的人分得清。
+    # ens wait 打印的通知不加：那是命令的输出，不会被当成用户说的话。
+    "notice_pushed": "[Ensemble notice from the delivery process, not typed by the user] ",
     "notice_one": "{who} mentioned you in post #{seq}. Run ens read to see it.",
     "notice_many": "Mentions in posts {seqs} from {who}. Run ens read to see them.",
     "marker": "Ensemble {0}, member {1}.\n",
@@ -978,13 +981,25 @@ Task brief
 
 # ens setup 的文字。原来在 setup.py 里注册，挪到这里，命令行建参数表时就不必导入 setup.py（连带 dataclasses）
 MESSAGES.update({
+    "guard_setup": {"zh": "安装 Claude Code 编辑前检查", "en": "Install the Claude Code pre-edit check"},
+    "guard_help": {"zh": "供 Claude Code 在编辑前调用", "en": "Check a Claude Code edit before it runs"},
+    "allow_help": {"zh": "用户从合奏外允许指挥改一个文件一次", "en": "From outside the ensemble, allow one conductor edit to one file"},
+    "guard_notice": {
+        "zh": "@conductor 指挥的工作目录里有改动，可能是用户改的。请指挥先核对来源，把后续修改交给成员。若是你改的，请告诉指挥保留。文件有 {0}",
+        "en": "@conductor Files changed in the conductor’s directory. The conductor should check who edited them and delegate further changes. If these edits are yours, tell the conductor to keep them. Files changed include {0}",
+    },
+    "guard_external": {"zh": "请用户从合奏外的终端为进行中的合奏放行", "en": "Grant permission from outside the active ensemble"},
+    "guard_path": {"zh": "请指定指挥工作目录内的单个文件", "en": "Choose one file in the conductor’s directory"},
+    "guard_allowed": {"zh": "@conductor 用户允许指挥在十分钟内修改 {0} 一次", "en": "@conductor The user allows one edit to {0} within ten minutes"},
+    "guard_deny": {"zh": "指挥不能直接改文件，请派成员去做。", "en": "The conductor cannot edit files directly. Assign a member."},
+    "guard_settings": {"zh": "没有改动 {0}，请检查配置。{1}", "en": "Left {0} unchanged. Check its settings. {1}"},
     "setup_help": {
         "zh": '装好看板 mod，并把 ensemble 命令装进本机的 Claude Code 和 Codex',
         "en": 'Install the board and the ensemble command into Claude Code and Codex on this machine',
     },
     "setup_remove_help": {
-        "zh": '删掉 ens setup 装的命令文件（看板 mod 不动）',
-        "en": 'Delete the command files that ens setup installed (the board stays)',
+        "zh": '删掉 ens setup 装的命令文件和可选的编辑检查（看板 mod 不动）',
+        "en": 'Remove installed commands and the optional edit check (the board stays)',
     },
     "setup_force_help": {
         "zh": '覆盖内容不同的同名文件；看板 mod 先备份旧目录再替换',

@@ -36,6 +36,7 @@ def test_existing_mention_returns_at_once_and_marks_nudged(w):
     w.ok("post", "@parser 先看接口")
     code, out = run(w, "parser", timeout=5)
     assert code == 0 and "#2" in out and "conductor" in out and "ens read" in out
+    assert "Ensemble notice from the delivery process" not in out
     assert w.members()["parser"]["last_nudged_seq"] == 2
     assert "waiter" not in w.members()["parser"]
 
@@ -188,3 +189,98 @@ def test_delivery_leaves_a_member_with_a_live_waiter_alone_then_resumes(w):
     m["parser"]["waiter"] = dead.pid  # 进程已经不在
     ens(w).save_members(m)
     assert once() == 1
+
+
+def test_delivery_pushes_when_a_waiting_member_leaves_a_mention_unread(w, monkeypatch):
+    # codex 把 ens wait --follow 放进后台后，后台有输出也不会醒（实测 0.177.4）：等一阵还没读，就照常往终端里推。
+    w.start()
+    parser = w.add("parser")
+    w.set_status(parser, "idle", turn=1)
+    w.ok("post", "@parser 看一下")
+    m = ens(w).members()
+    m["parser"]["waiter"] = os.getpid()
+    m["parser"]["last_nudged_seq"] = 2  # ens wait 打印通知时就记成了已通知
+    ens(w).save_members(m)
+    monkeypatch.setenv("ENSEMBLE_WAIT_GRACE", "30")
+    d = delivery.Delivery(ens(w), Hc(), recheck=0)
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    sends = lambda: len(w.calls("send"))
+    d.deliver_once()
+    clock[0] += 29
+    d.deliver_once()
+    assert sends() == 0  # 还在宽限时间里
+    clock[0] += 2
+    d.deliver_once()
+    assert sends() == 1 and "not typed by the user" in w.calls("send")[-1]["argv"][-1]
+    d.deliver_once()
+    assert sends() == 1  # 推过的不再推
+
+
+def test_delivery_falls_back_after_wait_prints_and_exits(w, monkeypatch):
+    w.start()
+    parser = w.add("parser")
+    w.set_status(parser, "idle", turn=1)
+    w.ok("post", "@parser 看一下")
+    assert run(w, "parser", timeout=5)[0] == 0
+    assert "waiter" not in w.members()["parser"]
+
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    d = delivery.Delivery(ens(w), Hc())
+    assert d.deliver_once() == 0
+    clock[0] += d.wait_grace
+    assert d.deliver_once() == 1
+    assert "#2" in w.calls("send")[-1]["argv"][-1]
+    assert d.deliver_once() == 0
+
+
+def test_new_mentions_do_not_restart_the_wait_grace(w, monkeypatch):
+    w.start()
+    parser = w.add("parser")
+    w.set_status(parser, "idle", turn=1)
+    members = ens(w).members()
+    members["parser"]["waiter"] = os.getpid()
+    ens(w).save_members(members)
+
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    d = delivery.Delivery(ens(w), Hc())
+    w.ok("post", "@parser 先看这条")
+    assert d.deliver_once() == 0
+    clock[0] += d.wait_grace - 1
+    w.ok("post", "@parser 再看这条")
+    assert d.deliver_once() == 0
+    clock[0] += 1
+    assert d.deliver_once() == 1
+    notice = w.calls("send")[-1]["argv"][-1]
+    assert "#2" in notice and "#3" in notice
+
+    w.ok("post", "@parser 还有一条")
+    assert d.deliver_once() == 0
+    clock[0] += d.wait_grace
+    assert d.deliver_once() == 1
+    notice = w.calls("send")[-1]["argv"][-1]
+    assert "#4" in notice and "#2" not in notice and "#3" not in notice
+
+
+def test_delivery_restart_does_not_push_the_same_unread_mention(w, monkeypatch):
+    w.start()
+    parser = w.add("parser")
+    w.set_status(parser, "idle", turn=1)
+    members = ens(w).members()
+    members["parser"]["waiter"] = os.getpid()
+    ens(w).save_members(members)
+    w.ok("post", "@parser 看一下")
+
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    d = delivery.Delivery(ens(w), Hc())
+    assert d.deliver_once() == 0
+    clock[0] += d.wait_grace
+    assert d.deliver_once() == 1
+
+    restarted = delivery.Delivery(ens(w), Hc())
+    assert restarted.deliver_once() == 0
+    clock[0] += restarted.wait_grace
+    assert restarted.deliver_once() == 0

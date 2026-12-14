@@ -241,15 +241,34 @@ class Delivery:
                         self._next_check.pop(name, None)
                 self._mentions.append({"seq": p["seq"], "agent": p["agent"], "mentions": p["mentions"],
                                        "urgent": urgent, "seen_at": time.monotonic()})
+            if p.get("kind") == "conductor_back" and p.get("supersedes"):
+                self._mentions = [m for m in self._mentions if m["seq"] != p.get("supersedes")]
         self._offset += end
 
     def poke(self, terminal: str | None = None) -> None:
         """某个终端的状态变了：下一轮不必等 recheck，立刻重新问。"""
         self._next_check.clear()
 
-    def deliver_once(self) -> int:
+    def stop_for_conductor_loss(self, conductor: str, info: dict | None) -> bool:
+        with self.ens.lock():
+            members = self.ens.members()
+            if self.ens.meta().get("ended") or members[CONDUCTOR]["terminal"] != conductor:
+                return False
+            loss = ops.conductor_loss(self.ens.posts(), conductor)
+            if loss is None:
+                names = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
+                text = " ".join([*(f"@{n}" for n in names),
+                                 "The conductor's terminal has ended. Finish the step you are on, commit or save your work, "
+                                 "post your state as a [checkpoint], then stop and wait. Start no new work and do not poll."])
+                loss = ops._append(self.ens, members, msg("scribe"), text, kind="conductor_lost",
+                                   urgent=True, terminal=conductor, finished_ms=(info or {}).get("finished_ms"))
+        self.deliver_once(stop_notice=loss["seq"])
+        return True
+
+    def deliver_once(self, *, stop_notice: int | None = None) -> int:
         """检查一轮，返回送出的通知条数。"""
-        self.check_scope()
+        if stop_notice is None:
+            self.check_scope()
         self._read_new_posts()
         if not self._mentions:
             return 0
@@ -267,15 +286,18 @@ class Delivery:
             pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name]
             if not pending:
                 continue
+            stopping = stop_notice is not None and any(p["seq"] == stop_notice for p in pending)
+            if stop_notice is not None and not stopping:
+                continue
             # 等待中的成员和已打印通知的成员都需要时间读帖。后台输出可能没唤醒 agent，
             # 所以过了宽限期还没读，就按终端状态投递。新点名不会改变最早一条的计时。
             oldest = pending[0]
             give_time_to_read = wait.waiter_alive(m) or oldest["seq"] <= m["last_nudged_seq"]
-            if give_time_to_read and time.monotonic() - oldest["seen_at"] < self.wait_grace:
+            if not stopping and give_time_to_read and time.monotonic() - oldest["seen_at"] < self.wait_grace:
                 continue
-            if time.monotonic() < self._next_check.get(name, 0):
+            if not stopping and time.monotonic() < self._next_check.get(name, 0):
                 continue
-            if self._notify(name, m, pending):
+            if self._notify(name, m, pending, stopping=stopping):
                 sent += 1
             else:
                 self._next_check[name] = time.monotonic() + self.recheck
@@ -284,13 +306,13 @@ class Delivery:
             self._mentions = [p for p in self._mentions if p["seq"] > low]
         return sent
 
-    def _notify(self, name: str, m: dict, pending: list[dict]) -> bool:
+    def _notify(self, name: str, m: dict, pending: list[dict], *, stopping: bool = False) -> bool:
         try:
             info = self.hc.get(m["terminal"])
         except HcError as err:
             log(msg("delivery_lookup", name, m['terminal'], err.message))
             return False
-        if not self._available(m, info, urgent=any(p["urgent"] for p in pending)):
+        if not self._available(m, info, urgent=any(p["urgent"] for p in pending), stopping=stopping):
             return False
         with using_language(self.lang):
             text = agent_msg("notice_pushed") + rules.notice(pending)
@@ -310,7 +332,7 @@ class Delivery:
         return True
 
     @staticmethod
-    def _available(m: dict, info: dict | None, *, urgent: bool = False) -> bool:
+    def _available(m: dict, info: dict | None, *, urgent: bool = False, stopping: bool = False) -> bool:
         """普通点名等 idle 或 done。支持紧急点名的程序从首回合 working 起就能收紧急通知。
 
         ens add 起的成员还要求至少结束过一个回合：codex 启动后、处理首条任务前会先报 idle。
@@ -320,7 +342,7 @@ class Delivery:
             return False
         state = (info.get("status") or {}).get("state")
         if state == "working":
-            return urgent and m["agent"] in ops.URGENT_AGENTS
+            return stopping or (urgent and m["agent"] in ops.URGENT_AGENTS)
         if state not in AVAILABLE:
             return False
         if not m.get("launched") or (info.get("turn") or 0) >= 1:
@@ -452,7 +474,7 @@ def run(ens: Ensemble) -> int:
             watcher.start()
         d = Delivery(ens, hc)
         log(msg("delivery_started", ens.id, conductor))
-        next_conductor_check = time.monotonic() + conductor_check
+        next_conductor_check = 0
         while True:
             try:
                 wake.get(timeout=tick)
@@ -471,7 +493,9 @@ def run(ens: Ensemble) -> int:
                 try:
                     info = hc.get(conductor)
                     if info is None or info.get("state") != "live":
-                        log(msg("conductor_gone", conductor))
+                        with using_language(d.lang):
+                            if d.stop_for_conductor_loss(conductor, info):
+                                log(msg("conductor_gone", conductor))
                         return 0
                 except HcError as err:
                     log(msg("conductor_error", err.message))

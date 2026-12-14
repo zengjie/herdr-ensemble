@@ -192,8 +192,10 @@ def cmd_new(args) -> int:
     if not term:
         raise EnsembleError(msg("new_terminal"))
     cwd = os.path.realpath(os.getcwd())
-    if not args.separate and (result := _reuse_ensemble(term, cwd)) is not None:
-        return result
+    if not args.separate and store.state_root().is_dir():
+        with store.creation_lock():
+            if (result := _reuse_ensemble(term, cwd)) is not None:
+                return result
     _preflight(term, stop=True)  # 先查完再建目录、起投递进程，查不过就什么都不留下
     scope = _scope(args)
     with store.creation_lock():
@@ -374,13 +376,21 @@ def cmd_quip(args) -> int:
     from . import quips
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("quip_action"))
+    if args.done is not None:
+        from . import share
+        if args.key is not None or args.text is not None:
+            raise EnsembleError(msg("quip_done_help"))
+        return share.complete_request(e, args.done)
     return quips.save(e, args.key, args.text)
 
 
 def cmd_share(args) -> int:
     from . import share
+    scored = args.score or (args.score_prompt or "").strip()
+    if not scored and (args.take or args.score_refresh or args.score_prompt is not None):
+        raise EnsembleError(msg("score_required"))
     return share.run(_ensemble(args), args.output, args.instrument, args.no_title, args.no_danmaku,
-                     terminal=_terminal(), ask=args.ask, reveal=args.reveal)
+                     terminal=_terminal(), ask=args.ask, reveal=args.reveal, scoring=args if scored else None)
 
 
 def cmd_play(args) -> int:
@@ -408,6 +418,15 @@ def cmd_post(args) -> int:
     p = ops.post(e, who, _text(args.text), args.task, force=args.force, urgent=args.urgent)
     told = msg("mentioned", msg("separator").join(p['mentions'])) if p["mentions"] else msg("no_mentions")
     print(msg("posted", p['seq'], told) + (msg("reported", p['task']) if ops.leading_tag_is_done(p, who) else ""))
+    if CONDUCTOR in p["mentions"]:
+        terminal = e.members()[CONDUCTOR]["terminal"]
+        try:
+            info = Hc().get(terminal) if terminal else None
+        except HcError:
+            pass
+        else:
+            if not info or info.get("state") != "live":
+                print(msg("post_conductor_gone"))
     if args.urgent:
         members = e.members()
         for name in p["mentions"]:
@@ -560,6 +579,10 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
                      f"#{m['last_read_seq']}", f"#{last_post[name]}" if name in last_post else "-",
                      pending.get(name, "-"), context.cell(used.get(name))))
     _table(rows)
+    if not meta.get("ended") and (CONDUCTOR not in members or states.get(CONDUCTOR) == msg("terminal_gone")):
+        count = sum(n != CONDUCTOR and not m["dismissed"] for n, m in members.items())
+        print(msg("status_conductor_gone", count))
+        print(msg("conductor_recover", meta["cwd"], e.id))
     print(ops.scope_text(meta.get("scope")))
     if warning:
         print(warning)
@@ -662,16 +685,23 @@ def cmd_dismiss(args) -> int:
 
 
 def cmd_end(args) -> int:
+    if args.user and not args.ensemble:
+        raise EnsembleError(msg("end_user_target"))
     e = _ensemble(args)
     with store.creation_lock():  # 重开要等收场清完标签和投递进程
-        ops.require_conductor(e, _terminal(), msg("end_action"))
-        present = [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
+        members = e.members()
+        if args.user:
+            if ops.who_is(e, _terminal()) is not None:
+                raise EnsembleError(msg("end_user_member"))
+        else:
+            ops.require_conductor(e, _terminal(), msg("end_action"))
+        present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
         if present and not args.dismiss_all:
             raise EnsembleError(msg("end_members", msg("separator").join(present)))
         hc = Hc()
         for name in present:  # 任何一位离场失败就停下，不结束合奏
             ops.dismiss(e, hc, name)
-        ops.end(e)
+        ops.end(e, user=args.user)
         _conductor_label(e, clear=True)
         pid = ops.delivery_pid(e)
         if pid:
@@ -821,12 +851,19 @@ def build_parser() -> argparse.ArgumentParser:
     command("recap", cmd_recap, msg("recap_help"))
 
     s = command("quip", cmd_quip, msg("quip_help"))
+    s.add_argument("--done", metavar="REQUEST", help=msg("quip_done_help"))
     s.add_argument("key", nargs="?", help=msg("quip_usage"))
     s.add_argument("text", nargs="?")
 
     s = command("share", cmd_share, msg("share_help"))
     s.add_argument("-o", "--output", help=msg("share_output"))
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
+    style = s.add_mutually_exclusive_group()
+    style.add_argument("--score", nargs="?", const="chamber", choices=("chamber", "lofi"), help=msg("score_help"))
+    style.add_argument("--score-prompt", help=msg("score_custom"))
+    s.add_argument("--take", type=int, choices=(1, 2), help=msg("score_take"))
+    s.add_argument("--score-refresh", action="store_true", help=msg("score_refresh"))
+    s.add_argument("--yes", action="store_true", help=msg("score_yes"))
     s.add_argument("--ask", action="store_true", help=msg("share_ask"))
     s.add_argument("--reveal", action="store_true", help=msg("share_reveal"))
     s.add_argument("--no-danmaku", action="store_true", help=msg("share_no_danmaku"))
@@ -907,6 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help=msg("dismiss_force_help"))
 
     s = command("end", cmd_end, msg("end_help"))
+    s.add_argument("--user", action="store_true", help=msg("end_user_help"))
     s.add_argument("--dismiss-all", action="store_true", help=msg("dismiss_all_help"))
     s = command("deliver", cmd_deliver, msg("deliver_help"))
     s.add_argument("--restart", action="store_true", help=msg("deliver_restart_help"))

@@ -51,7 +51,8 @@ def test_takeover_preserves_ensemble_and_moves_only_its_label(w, finished):
     assert out.startswith(f"终端 t2 已接任合奏 {e.id} 的指挥。")
     assert out.endswith(w.ok("status", term="t2"))
     assert e.members()["conductor"]["terminal"] == "t2"
-    assert (e.meta(), e.tasks(), e.posts(), e.members()["dev"]) == before
+    assert (e.meta(), e.tasks(), e.posts()[:-1], e.members()["dev"]) == before
+    assert e.posts()[-1]["kind"] == "conductor_back"
     assert w.hc()["terminals"]["t2"]["labels"] == {"ensemble.conductor": e.id, "other": "keep"}
     if finished:
         assert w.hc()["terminals"]["t1"]["labels"] == {"other": "keep"}

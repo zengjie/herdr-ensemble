@@ -117,6 +117,15 @@ def recent_ended_in_directory(cwd: str) -> Ensemble | None:
     return match[0] if match else None
 
 
+def conductor_loss(posts: list[dict], terminal: str | None) -> dict | None:
+    for p in reversed(posts):
+        if p.get("kind") in ("conductor_back", "reopen"):
+            break
+        if p.get("kind") == "conductor_lost" and p.get("terminal") == terminal:
+            return p
+    return None
+
+
 def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = None) -> tuple[str, str | None] | None:
     """返回处理结果和原指挥终端。传入 scope 时重开已结束的合奏。"""
     reopening = scope is not None
@@ -151,6 +160,12 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
             meta.pop("ended_at", None)
             e.save_meta(meta)
             return "reopened", old if info is not None else None
+        loss = conductor_loss(e.posts(), old)
+        _append(e, members, msg("scribe"),
+                "A conductor is back. The previous stop notice no longer applies. "
+                "Wait for the conductor's directions before starting new work.",
+                kind="conductor_back", supersedes=loss["seq"] if loss else None,
+                notify=[n for n in (loss or {}).get("mentions", ()) if n in members and not members[n]["dismissed"]])
         return "takeover", old if info is not None else None
 
 
@@ -171,15 +186,18 @@ def _member_record(*, role, terminal, agent, model, workspace, task, seq, launch
             "task": task, "last_read_seq": seq, "last_nudged_seq": seq, "launched": launched, "dismissed": False}
 
 
-def end(e: Ensemble) -> list[str]:
+def end(e: Ensemble, *, user: bool = False) -> list[str]:
     """把合奏标为结束，返回还在场的成员名字。不替指挥让成员离场。"""
     with e.lock():
         meta = e.meta()
+        members = e.members()
         if not meta.get("ended"):
+            if user:
+                _append(e, members, "user", msg("end_user_note"), kind="user_end", notify=[])
             meta["ended"] = True
             meta["ended_at"] = now()
             e.save_meta(meta)
-        return [n for n, m in e.members().items() if n != CONDUCTOR and not m["dismissed"]]
+        return [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
 
 
 # 身份 ---------------------------------------------------------------------

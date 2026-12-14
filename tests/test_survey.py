@@ -9,6 +9,34 @@ from ensemble import ops, usage
 from ensemble.store import Ensemble, find
 
 
+def test_open_ensemble_without_conductor_takes_priority(w, monkeypatch):
+    now = int(time.time())
+    monkeypatch.setattr(usage.time, "time", lambda: now)
+    w.start()
+    dev = w.add("dev")
+    assert "指挥的终端已离场" not in w.ok("post", "@conductor first", term=dev)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 3600)))
+    w.ok("post", "@dev instructions")
+    w.ok("post", "@conductor needs review", term=dev)
+    assert "ens end --user" not in w.ok("status")
+    w.hc_edit(lambda s: s["terminals"]["t1"].update(state="finished", finished_ms=(now - 2400) * 1000))
+
+    status = w.ok("status", "-e", w.dir.name, term=None)
+    assert "这场合奏没有指挥，1 位成员仍在场" in status
+    assert "ens new" in status and f"ens end --user --dismiss-all -e {w.dir.name}" in status
+    assert status.index("conductor") < status.index("这场合奏没有指挥")
+    out = w.ok("survey", "-e", w.dir.name, term=None)
+    assert out.startswith("仍在进行但没有指挥的合奏\n")
+    assert "40 分钟前" in out and f"ens end --user --dismiss-all -e {w.dir.name}" in out
+    report = json.loads(w.ok("survey", "--json"))
+    assert report["without_conductor"] == [{"ensemble": w.dir.name, "members_present": 1, "age_seconds": 2400,
+                                           "directory": str(w.workdir.resolve())}]
+    assert {p["member"] for p in report["unread_mentions"]} == {"dev"}
+    assert json.loads(w.ok("survey", "--json", "--since", "10m"))["without_conductor"] == report["without_conductor"]
+    w.ok("end", "--user", "--dismiss-all", "-e", w.dir.name, term=None)
+    assert json.loads(w.ok("survey", "--json"))["without_conductor"] == []
+
+
 def test_cli_journal_keeps_option_names_and_safe_error_lines(w):
     w.ok("new", "private ensemble title", "--request", "-", "--done-when", "private result",
          "--left-out=private omitted item", stdin="private request from stdin")

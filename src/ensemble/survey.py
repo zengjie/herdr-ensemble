@@ -108,7 +108,7 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     if selected is None:
         directories.append(store.state_root())
     failures, repeated = _failures(directories, cutoff, now)
-    report = {"failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
+    report = {"without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
               "returned_tasks": [], "unread_mentions": [], "unacted_done": [],
               "nearby_openings": [], "missing_scope": [], "terminal_checks": "ok"}
     openings = defaultdict(list)
@@ -126,10 +126,29 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
         }
         roster.extend((e.id, name, member) for name, member in members.items()
                       if name != store.CONDUCTOR and member.get("terminal"))
+        posts = e.posts()
+        without_conductor = False
+        if not meta.get("ended"):
+            terminal = members.get(store.CONDUCTOR, {}).get("terminal")
+            loss = ops.conductor_loss(posts, terminal)
+            try:
+                info = hc.get(terminal) if terminal else None
+                without_conductor = not info or info.get("state") != "live"
+            except HcError:
+                report["terminal_checks"] = "unavailable"
+                info = None
+                without_conductor = loss is not None
+            if without_conductor:
+                finished_ms = (info or {}).get("finished_ms") or (loss or {}).get("finished_ms")
+                stamp = finished_ms / 1000 if finished_ms is not None else (loss or {}).get("time")
+                report["without_conductor"].append({
+                    "ensemble": e.id, "members_present": sum(n != store.CONDUCTOR for n in members),
+                    "age_seconds": _age(now, stamp), "directory": meta.get("cwd") or ".",
+                })
         pending = {task["result_seq"] for task in e.tasks()["tasks"]
                    if not meta.get("ended") and task["state"] == "reported" and task.get("result_seq")}
         returns = Counter()
-        for post in e.posts():
+        for post in posts:
             stamp = _timestamp(post.get("time"))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
@@ -139,6 +158,8 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
             if age < STALE_SECONDS:
                 continue
             for name in post.get("mentions", ()):
+                if without_conductor and name == store.CONDUCTOR:
+                    continue
                 if name in members and members[name].get("last_read_seq", 0) < post["seq"]:
                     report["unread_mentions"].append({"ensemble": e.id, "member": name,
                                                       "post": post["seq"], "age_seconds": age})
@@ -207,7 +228,13 @@ def print_report(report: dict) -> None:
         found = True
         print(msg(f"survey_{key}"))
         for row in items:
-            if key == "failures":
+            if key == "without_conductor":
+                age = row["age_seconds"]
+                when = msg("survey_conductor_loss_ago", _elapsed(age)) if age is not None else msg("survey_conductor_loss_unknown")
+                print("  " + msg("survey_conductor_loss", row["ensemble"], row["members_present"], when))
+                for line in msg("conductor_recover", row["directory"], row["ensemble"]).splitlines():
+                    print("    " + line)
+            elif key == "failures":
                 callers = msg("separator").join(f"{_caller(c)} ×{c['count']}" for c in row["callers"])
                 print(f"  {row['command'] or 'ens'} [{row['error']}] ×{row['count']} | {row['error_line']} | {callers}")
             elif key == "repeated_failures":

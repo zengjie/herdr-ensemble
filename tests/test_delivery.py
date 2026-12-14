@@ -358,13 +358,35 @@ def test_delivery_process_delivers_and_exits_when_ensemble_ends(w):
 
 def test_delivery_process_exits_when_conductor_terminal_is_gone(w):
     w.start()
+    idle = w.add("idle")
+    busy = w.add("busy", agent="pi")
+    blocked = w.add("blocked")
+    w.add("left")
+    w.ok("dismiss", "left")
+    w.set_status(idle, "idle", turn=1)
+    w.set_status(busy, "working", turn=1)
+    w.set_status(blocked, "blocked", turn=1)
     env = dict(os.environ, ENSEMBLE_TICK="0.05", ENSEMBLE_CONDUCTOR_CHECK="0.1")
-    proc = subprocess.Popen([sys.executable, "-m", "ensemble", "deliver", "-e", w.dir.name], env=env,
+    cmd = [sys.executable, "-m", "ensemble", "deliver", "-e", w.dir.name]
+    proc = subprocess.Popen(cmd, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         assert wait_for(lambda: (w.dir / "delivery.pid").exists())
         w.hc_edit(lambda st: st["terminals"].pop("t1"))
         assert proc.wait(timeout=10) == 0
+        assert not (w.dir / "delivery.pid").exists()
+        notice, = [p for p in w.board() if p.get("kind") == "conductor_lost"]
+        assert notice["agent"] == "场记"
+        assert notice["mentions"] == ["idle", "busy", "blocked"]
+        assert all(notice["text"].count(f"@{name}") == 1 for name in notice["mentions"])
+        assert all(s in notice["text"] for s in ("[checkpoint]", "Start no new work", "do not poll"))
+        assert {c["argv"][2] for c in w.calls("send")} == {idle, busy}
+        assert all(f"#{notice['seq']}" in c["argv"][3] for c in w.calls("send"))
+        assert f"#{notice['seq']}" in w.ok("wait", "--follow", "--timeout", "1", term=idle)
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stdout
+        assert [p for p in w.board() if p.get("kind") == "conductor_lost"] == [notice]
+        assert len(w.calls("send")) == 2
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -461,9 +483,12 @@ def _kill_delivery(w):
 
 def test_takeover_restarts_delivery_and_notifies_the_new_conductor(w, monkeypatch):
     monkeypatch.setenv("ENSEMBLE_TICK", "0.05")
+    monkeypatch.setenv("ENSEMBLE_CONDUCTOR_CHECK", "0.1")
     w.start()
     member = w.add("dev")
+    w.set_status("t1", "idle")
     w.ok("post", "@conductor 等待审阅", term=member)
+    before_loss = w.board()[-1]["seq"]
     w.ok("deliver", "--restart")
     assert wait_for(lambda: (w.dir / "delivery.pid").exists())
     first = int((w.dir / "delivery.pid").read_text())
@@ -474,17 +499,25 @@ def test_takeover_restarts_delivery_and_notifies_the_new_conductor(w, monkeypatc
                                 "status": {"app": "claude-code", "state": "idle"}}
 
     try:
+        assert wait_for(lambda: any(c["argv"][2] == "t1" and f"#{before_loss}" in c["argv"][3]
+                                    for c in w.calls("send")))
         w.hc_edit(update)
+        assert wait_for(lambda: not _alive(first))
+        loss, = [p for p in w.board() if p.get("kind") == "conductor_lost"]
+        assert "指挥的终端已离场" in w.ok("post", "@conductor 离场期间的交接", term=member)
+        during_loss = w.board()[-1]["seq"]
         monkeypatch.delenv("ENSEMBLE_NO_DELIVERY")
         out = w.ok("new", "接任", term="t2")
         assert "已接任" in out and "投递进程：运行中" in out
         assert wait_for(lambda: (w.dir / "delivery.pid").exists()
                         and int((w.dir / "delivery.pid").read_text()) != first)
-        w.ok("post", "@conductor 接任后请审阅", term=member)
-        seq = w.board()[-1]["seq"]
-        assert wait_for(lambda: any(c["argv"][2] == "t2" and f"#{seq}" in c["argv"][3]
-                                   for c in w.calls("send")))
-        assert not _alive(first)
+        back = w.board()[-1]
+        assert back["kind"] == "conductor_back" and back["supersedes"] == loss["seq"]
+        assert back["agent"] == "场记" and "A conductor is back" in back["text"]
+        assert wait_for(lambda: any(c["argv"][2] == "t2" and f"#{before_loss}" in c["argv"][3]
+                                    and f"#{during_loss}" in c["argv"][3] for c in w.calls("send")))
+        out = w.ok("read", term="t2")
+        assert "等待审阅" in out and "离场期间的交接" in out
     finally:
         _kill_delivery(w)
 

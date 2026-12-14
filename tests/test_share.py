@@ -245,17 +245,27 @@ def test_share_request_delivered_once_and_result_revealed(w, monkeypatch):
         assert code == 1 and "上一次" in err
         assert "share_request" in w.ok("read")
         w.ok("quip", "-", stdin="title\t小夜曲\nE-1\t妙啊")
-        args = shlex.split(re.search(r"run `(ens share [^`]+)`", post["text"])[1])
-        assert "--instrument" in args and "piano" in args
+        args = shlex.split(re.search(r"run `(ens quip [^`]+)`", post["text"])[1])
+        assert args[:5] == ["ens", "quip", "-e", e.id, "--done"]
+        assert len(args) == 6
+        assert str(w.workdir) not in post["text"] and str(e.path) not in post["text"]
+        assert w.ens(*args[1:], term=None)[0] == 1
+        assert w.ens(*args[1:], "title", "Extra")[0] == 1
         w.ok(*args[1:])
+        assert not (w.workdir / "my music.svg").exists()
         assert (e.path / "conductor-activity").exists()
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(share, "time", SimpleNamespace(monotonic=lambda: 0, sleep=respond))
     monkeypatch.setattr(share.shutil, "which", lambda name: None)
     path = w.workdir / "my music.mp4"
-    w.ok("share", "-e", e.id, "--ask", "--instrument", "piano", "--reveal", "-o", path, term=None)
-    assert len([p for p in w.board() if p.get("kind") == "share_request"]) == 1
+    code, _, err = w.ens("share", "-e", e.id, "--ask", "--instrument", "piano",
+                         "--reveal", "-o", path, term=None)
+    assert code == 0 and "SVG" in err
+    requests = [p for p in w.board() if p.get("kind") == "share_request"]
+    assert len(requests) == 1
+    args = shlex.split(re.search(r"run `(ens quip [^`]+)`", requests[0]["text"])[1])
+    assert "已过期" in w.ens(*args[1:])[2]
     assert "小夜曲" in path.with_suffix(".svg").read_text()
     assert reveals == [["open", "-R", str(path.with_suffix(".svg")), str(path.with_suffix(".mid"))]]
     assert not list(w.dir.glob("share-*"))
@@ -332,22 +342,62 @@ def test_caller_sees_actual_template_count_from_render_snapshot(w, monkeypatch):
     tasks = [{"id": f"E-{i}", "state": "accepted"} for i in range(1, 6)]
     e.save_tasks({"tasks": tasks})
 
+    ready = False
+
     def respond(_):
+        nonlocal ready
         post = w.board()[-1]
-        args = shlex.split(re.search(r"run `(ens share [^`]+)`", post["text"])[1])
+        args = shlex.split(re.search(r"run `(ens quip [^`]+)`", post["text"])[1])
         assert w.ens("quip", "-", stdin="title\t新曲\nE-1\t妙啊\nE-3\t/tmp/private")[0] == 1
         w.ok(*args[1:])
-        w.ok("quip", "E-3", "好耶")  # Changed after the video was rendered.
+        ready = True
 
     def movie(folder, staff, title, subtitle, instrument, lines):
+        assert ready and instrument == "piano"
         assert title == "新曲" and len(lines) == 3 and lines[0][1] == "妙啊"
+        w.ok("quip", "E-3", "好耶")  # Saved after the caller took its render snapshot.
         (folder / "share.mp4").write_bytes(b"video")
 
     monkeypatch.setattr(share, "time", SimpleNamespace(monotonic=lambda: 0, sleep=respond))
     monkeypatch.setattr(share, "movie", movie)
     monkeypatch.setattr(share.sys, "platform", "darwin")
     monkeypatch.setattr(share.shutil, "which", lambda name: name)
-    code, _, err = w.ens("share", "-e", e.id, "--ask", "-o", "result.mp4", term=None)
+    code, _, err = w.ens("share", "-e", e.id, "--ask", "--instrument", "piano",
+                         "-o", "result.mp4", term=None)
     assert code == 0 and "共 3 条弹幕，其中 2 条用了内置文案" in err
     assert not list(w.dir.glob("share-*"))
-    assert not (w.workdir / "caption-counts.json").exists()
+    assert (w.workdir / "result.mp4").read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("sandbox", [True, False])
+def test_share_abort_explains_fallback_and_retry(w, monkeypatch, sandbox):
+    w.ok("new", "Title", "--lang", "en")
+    w.ok("task", "Task")
+    if sandbox:
+        monkeypatch.setenv("CODEX_SANDBOX", "seatbelt")
+    else:
+        monkeypatch.delenv("CODEX_SANDBOX", raising=False)
+
+    def abort(*args):
+        raise subprocess.CalledProcessError(-6, ["swift"], stderr=b"AVAudioUnitSampler init")
+
+    monkeypatch.setattr(share, "movie", abort)
+    monkeypatch.setattr(share.sys, "platform", "darwin")
+    monkeypatch.setattr(share.shutil, "which", lambda name: name)
+    code, _, err = w.ens("share", "-o", "result.mp4")
+    assert code == 0 and "Saved SVG and MIDI instead" in err
+    assert "your own terminal" in err and "Share on the board" in err
+    assert ("Codex sandbox" if sandbox else "SIGABRT") in err
+    assert (w.workdir / "result.svg").exists() and (w.workdir / "result.mid").exists()
+    assert not (w.workdir / "result.mp4").exists()
+
+
+def test_member_words_in_quips(w):
+    w.start()
+    w.ok("task", "Secret")
+    for name in ("stage", "note", "note_2"):
+        w.add(name)
+    for key in ("cover", "E-1"):
+        w.ok("quip", key, "One note on stage")
+        code, _, err = w.ens("quip", key, "On stage with NOTE_2")
+        assert code == 1 and "note_2" in err

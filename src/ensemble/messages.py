@@ -53,6 +53,11 @@ MESSAGES = {
     "survey_json_help": {"zh": "输出 JSON", "en": "Output JSON"},
     "survey_failures": {"zh": "失败的命令", "en": "Failed commands"},
     "survey_repeated_failures": {"zh": "同一人反复遇到的命令错误", "en": "Repeated failures by caller"},
+    "survey_without_conductor": {"zh": "仍在进行但没有指挥的合奏", "en": "Open ensembles without a conductor"},
+    "survey_conductor_loss": {"zh": "{0} | {1} 位成员仍在场 | 指挥离场时间：{2}",
+                              "en": "{0} | Members still present: {1} | Conductor left: {2}"},
+    "survey_conductor_loss_ago": {"zh": "{0}前", "en": "{0} ago"},
+    "survey_conductor_loss_unknown": {"zh": "未知", "en": "unknown"},
     "survey_startup_dialogs": {"zh": "仍在等待处理的启动对话框", "en": "Startup dialogs still waiting"},
     "survey_returned_tasks": {"zh": "退回至少两次的任务", "en": "Tasks returned at least twice"},
     "survey_unread_mentions": {"zh": "至少 30 分钟未读的点名", "en": "Mentions unread for at least 30 minutes"},
@@ -541,6 +546,15 @@ MESSAGES = {
         "en": 'Discard uncommitted or unmerged work in the member’s worktree',
     },
     "end_help": {"zh": '结束这场合奏，停止投递进程', "en": 'End this ensemble and stop delivery'},
+    "end_user_help": {
+        "zh": "由用户亲自结束合奏，须用 -e 指定编号。Agent 不得自行使用此选项。",
+        "en": "For the user to end the ensemble directly. Specify the ID with -e. Agents must never use this on their own initiative.",
+    },
+    "end_user_target": {"zh": "用 ens end --user 时，请用 -e 指定合奏编号。",
+                        "en": "Specify the ensemble ID with -e when using ens end --user."},
+    "end_user_member": {"zh": "请在这场合奏之外的终端运行 ens end --user。",
+                        "en": "Run ens end --user from a terminal outside this ensemble."},
+    "end_user_note": {"zh": "用户结束了这场合奏。", "en": "The user ended this ensemble."},
     "deliver_help": {
         "zh": '在前台运行投递进程（ens new 会自动在后台启动它）',
         "en": 'Run delivery in the foreground (ens new starts it in the background)',
@@ -574,6 +588,14 @@ MESSAGES = {
     "delivery_started": {"zh": '投递进程启动：合奏 {0}，指挥在 {1}', "en": 'Delivery started for {0} with conductor at {1}.'},
     "delivery_ended": {"zh": '合奏已结束，投递进程退出', "en": 'Ensemble ended. Stopping delivery.'},
     "conductor_gone": {"zh": '指挥的终端 {0} 已经不在，投递进程退出', "en": 'Conductor terminal {0} is gone. Stopping delivery.'},
+    "status_conductor_gone": {"zh": "这场合奏没有指挥，{0} 位成员仍在场。",
+                              "en": "This ensemble has no conductor. Members still present: {0}."},
+    "conductor_recover": {
+        "zh": "接任：在 {0} 启动一个 agent 并运行合奏命令（ens new）。\n用户可运行 ens end --user --dismiss-all -e {1} 结束这场合奏。",
+        "en": "Take over by starting an agent in {0} and running the Ensemble command (ens new).\nThe user can end it with ens end --user --dismiss-all -e {1}",
+    },
+    "post_conductor_gone": {"zh": "指挥的终端已离场。帖子已保存，接任的指挥可以读到。",
+                            "en": "The conductor's terminal is gone. Your post is saved for the next conductor."},
     "conductor_error": {"zh": '查不到指挥终端的状态：{0}', "en": 'Could not check the conductor’s terminal ({0}).'},
     "delivery_error": {"zh": '这一轮投递出错：{0}: {1}', "en": 'Delivery failed this round ({0}: {1}).'},
     "hc_missing": {"zh": '找不到 hc 命令（{0}）', "en": 'Cannot find hc ({0}).'},
@@ -1024,13 +1046,19 @@ MESSAGES = {
 
 # 只给 agent 看的文字，只写英文一份。其中随合奏语言变化的只有 language_rule 那一行。
 AGENT_MESSAGES = {
+    "cover_request": (
+        "Before marking ready, also use `ens quip cover <motif>` for today's missing cover. Translate today's "
+        "accepted tasks into two or three visual metaphors (objects, places, light or weather). The image provider "
+        "receives the motif. No text in the picture, people, names, companies, products, repositories, files, IDs "
+        "or user data. Use up to 200 Latin or 80 Chinese characters, in English or the ensemble language."
+    ),
     "share_request": (
         "@conductor The user asked to share this ensemble. Missing accepted-task quips: {0}. Missing share title: {1}. "
         "Run `ens quip` and `ens tasks`, then batch the missing lines with `ens quip -` (key, tab, text per line). "
         "Use short Bilibili-style reactions in Chinese or light plain English. Limit each to 24 Chinese or 60 Latin "
         "characters. No names, products, repositories, files, paths, URLs, IDs, original title or user data. "
-        "Check the batch summary and retry rejected keys. Within two minutes run `{2}` and post when done. The waiting caller will save the file{3}. "
-        "If the temporary output directory is gone, the request expired. Do not recreate it."
+        "Check the batch summary and retry rejected keys. Within two minutes run `{2}` to mark captions ready. "
+        "The waiting caller will render and save the export."
     ),
     "language_en": "Write board posts and talk to the user in English.",
     "language_zh": ("Write board posts and talk to the user in Chinese. Use these terms: conductor = 指挥, member = 成员, "
@@ -1132,8 +1160,10 @@ MESSAGES.update({
     "share_default_title": {"zh": "一场合奏", "en": "An Ensemble"},
     "share_no_danmaku": {"zh": "关闭滚动弹幕", "en": "Hide scrolling captions"},
     "quip_action": {"zh": "写分享文案", "en": "write share captions"},
-    "quip_help": {"zh": "指挥设置分享标题或任务弹幕，无参数列出缺项；中文弹幕像 B 站观众一样针对工作内容接梗，每条不超过 24 个汉字或 60 个拉丁字符，勿含人名、公司、产品、仓库、文件名、路径、网址、工单号、原题或用户数据", "en": "Set a separate share title or a light, plain reaction to the work (conductor only). Use at most 60 Latin or 24 Chinese characters without names, identifiers or user data. Omit arguments to list missing entries."},
-    "quip_usage": {"zh": "指定 title 或任务编号和一句话，或用 - 从标准输入逐行读取键、制表符和文案", "en": "Give title or a task ID and a line, or use - to read key, tab and text per line from stdin"},
+    "quip_help": {"zh": "指挥设置分享标题或任务弹幕，无参数列出缺项；中文弹幕像 B 站观众一样针对工作内容接梗，每条不超过 24 个汉字或 60 个拉丁字符，勿含人名、公司、产品、仓库、文件名、路径、网址、工单号、原题或用户数据。cover 交给配图服务，用英文或合奏语言将 ens tasks 中今天通过的任务写成两三个物件、地点或光影意象，限 80 个汉字或 200 个拉丁字符。画面无人无字，同样不得含上述信息", "en": "Set a separate share title or a light, plain reaction to the work (conductor only). Use at most 60 Latin or 24 Chinese characters without names, identifiers or user data. Omit arguments to list missing captions. For cover, turn today’s accepted tasks from ens tasks into two or three images of objects, places or light. Write in English or the ensemble language, up to 200 Latin or 80 Chinese characters. Sent to the image service. No people, lettering, company, product, repository or file names, IDs or user data."},
+    "quip_done_help": {"zh": "按分享请求给出的编号标记文案已就绪，单独使用 --done", "en": "Use --done on its own with the request ID to mark captions ready"},
+    "quip_request_expired": {"zh": "分享请求不存在或已过期。", "en": "Share request is unknown or expired."},
+    "quip_usage": {"zh": "指定 title、cover 或任务编号和一句话，或用 - 从标准输入逐行读取键、制表符和文案", "en": "Give title, cover or a task ID and a line, or use - to read key, tab and text per line from stdin"},
     "quip_summary": {"zh": "已保存 {0} 条，拒绝 {1} 条。", "en": "Saved {0}, rejected {1}."},
     "quip_bad_row": {"zh": "第 {0} 行 {1} 未保存，需要键、制表符和非空文案。", "en": "Row {0} {1} was not saved. Expected a key, a tab and nonempty text."},
     "share_template_count": {"zh": "视频共 {0} 条弹幕，其中 {1} 条用了内置文案。", "en": "Video captions: {0} total, {1} built in."},
@@ -1148,15 +1178,44 @@ MESSAGES.update({
     "quip_length": {"zh": "请缩短到 24 个汉字或 60 个拉丁字符以内", "en": "Use at most 24 Chinese or 60 Latin characters."},
     "share_ask": {"zh": "请在线的指挥补写分享文案，最多等两分钟", "en": "Ask the live conductor to complete captions and wait up to two minutes"},
     "share_reveal": {"zh": "导出后在 Finder 中选中文件", "en": "Select exported files in Finder"},
-    "share_pending": {"zh": "指挥已收到分享请求，请等上一次导出完成", "en": "A share request is already pending. Wait for the first export."},
+    "share_pending": {"zh": "指挥已收到分享请求，请等上一次请求的文案就绪", "en": "A share request is already pending. Wait for its captions."},
     "share_tip": {"zh": "有 {0} 条任务弹幕和 {1} 个分享标题使用内置文案，可用 ens share --ask 请指挥先补写。", "en": "Using built-in text for {0} task captions and {1} title(s). Use ens share --ask to ask the conductor first."},
     "share_unavailable": {"zh": "合奏已结束或指挥不在线，已用现有文案和内置弹幕导出。", "en": "Ensemble ended or conductor offline. Exported using available captions and built-in text."},
     "share_timeout": {"zh": "等待指挥超过两分钟，已用现有文案和内置弹幕导出。", "en": "Timed out after two minutes. Exported using available captions and built-in text."},
-    "share_help": {"zh": "把五线谱和演奏导出为本地短视频，不上传", "en": "Save the staff and its music as a local video without uploading it"},
+    "share_help": {"zh": "导出五线谱视频，默认仅在本地生成", "en": "Export a staff video locally by default"},
+    "quip_cover_length": {"zh": "请缩短到 80 个汉字或 200 个拉丁字符以内", "en": "Use at most 80 Chinese or 200 Latin characters."},
+    "score_no_motif": {"zh": "今天没有通过检查的封面意象，已仅按风格配图。", "en": "No valid cover motif for today. Used the style alone."},
+    "score_help": {"zh": "把旋律发送给配乐服务，生成两首完整配乐和封面，默认室内乐，可能收费", "en": "Send melody to a scoring provider for two full tracks and artwork (default chamber). Charges may apply."},
+    "score_custom": {"zh": "向配乐和配图服务发送自定义风格，自动要求纯音乐", "en": "Send a custom style for music and art. Instrumental instructions are added."},
+    "score_take": {"zh": "只导出指定的一首", "en": "Export only this take"},
+    "score_refresh": {"zh": "重新付费生成配乐和封面", "en": "Pay for new tracks and artwork"},
+    "score_yes": {"zh": "同意上传和付费，非交互配乐时必填", "en": "Approve upload and charges. Required for noninteractive scoring."},
+    "score_chamber": {"zh": "室内乐", "en": "Chamber"},
+    "score_lofi": {"zh": "Lo-fi", "en": "Lo-fi"},
+    "score_custom_style": {"zh": "配乐", "en": "Scored"},
+    "score_required": {"zh": "请指定 --score 或 --score-prompt 和非空风格。", "en": "Choose --score or supply a nonempty --score-prompt."},
+    "score_mp4": {"zh": "配乐需要 .mp4 输出路径。", "en": "Choose an .mp4 output for scoring."},
+    "score_consent": {"zh": "非交互配乐需要 --yes 才能上传和付费。", "en": "Noninteractive scoring requires --yes to approve uploads and charges."},
+    "score_quote": {"zh": "配乐服务会收到去掉元数据的旋律音频 melody.wav 和风格。配图服务只收到风格和当天的封面意象（如有）。预计共 {0:g} {1}，约等 {2} 秒。", "en": "The music service receives melody.wav without metadata and the style. Artwork uses only the style and today’s motif if available. Estimate {0:g} {1}, about {2} seconds."},
+    "score_art_quote": {"zh": "复用已有音乐，仅发送风格和当天的意象（如有）生成封面。预计 {0:g} {1}，约等 {2} 秒。", "en": "Reusing music. Send only style and any daily motif for artwork. Estimate {0:g} {1}, about {2} seconds."},
+    "score_confirm": {"zh": "确认继续？[y/N]", "en": "Continue? [y/N]"},
+    "score_cancel": {"zh": "已取消配乐。", "en": "Scoring cancelled."},
+    "score_wait": {"zh": "正在等待配乐服务（{0}），中断后可用原命令继续，去掉 --score-refresh。", "en": "Waiting for the provider ({0}). Resume without --score-refresh."},
+    "score_install": {"zh": "请把配乐程序的绝对路径写入状态根目录的 score-provider 文件，或设置 ENSEMBLE_SCORE_PROVIDER。", "en": "Set ENSEMBLE_SCORE_PROVIDER or write the provider’s absolute path to score-provider in the state root."},
+    "score_login": {"zh": "请先登录配乐服务。", "en": "Sign in to the scoring provider."},
+    "score_budget": {"zh": "配乐预算已用完。", "en": "Scoring budget exhausted."},
+    "score_timeout": {"zh": "等待配乐超时。已提交的任务可去掉 --score-refresh 后继续等待。", "en": "Scoring timed out. Resume submitted jobs without --score-refresh."},
+    "score_short": {"zh": "第 {0} 首比原旋律短。", "en": "Take {0} is shorter than the melody."},
+    "score_error": {"zh": "配乐服务操作失败（{0}）。", "en": "Scoring failed ({0})."},
+    "score_token": {"zh": "任务编号或恢复令牌为 {0}。", "en": "Task ID or resume token is {0}."},
+    "score_log": {"zh": "完整输出见 {0}", "en": "Full output in {0}"},
+    "score_fallback": {"zh": "{0} 改为普通导出。", "en": "{0} Using the normal export."},
     "share_output": {"zh": "输出路径，默认在当前目录生成 合奏编号.mp4。指定 .svg 可导出谱图和 MIDI", "en": "Output path (default ./<id>.mp4). Use .svg for a picture and MIDI"},
     "share_no_title": {"zh": "隐藏分享标题", "en": "Omit the share title"},
     "share_requires": {"zh": "视频需要 macOS 和 Swift。", "en": "Video requires macOS and Swift."},
     "share_exists": {"zh": "文件已存在，请换一个名字 {0}", "en": "Choose a different name. File already exists at {0}"},
+    "share_sandbox": {"zh": "Codex 沙箱中的系统音源无法初始化。可从自己的终端运行 ens share 或点击看板的分享按钮生成视频。", "en": "The system instrument could not start in the Codex sandbox. Run ens share from your own terminal or use Share on the board to produce the video."},
+    "share_signal": {"zh": "Swift 渲染进程因 {0} 退出。可从自己的终端运行 ens share 或点击看板的分享按钮重新生成视频。", "en": "The Swift renderer stopped with {0}. To retry the video, run ens share from your own terminal or use Share on the board."},
     "share_renderer": {"zh": "Swift 未能生成视频。{0}", "en": "Swift could not render the video. {0}"},
     "share_format": {"zh": "请指定 .mp4 或 .svg 路径", "en": "Use an .mp4 or .svg path"},
     "share_failed": {"zh": "导出失败，{0}", "en": "Export failed. {0}"},

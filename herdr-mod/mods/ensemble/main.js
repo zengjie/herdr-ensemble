@@ -11,7 +11,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView, InputState, Input } from "gpui-base";
-import { agents, terminals, panes, spaces, theme, props, run, home, exec, readTextFile, watchFolder, checking, window, shared, setShared, nextCommand } from "herdr";
+import { agents, terminals, panes, spaces, theme, props, run, home, exec, readTextFile, watchFolder, checking, window as herdrWindow, shared, setShared, nextCommand } from "herdr";
 
 const TAIL_BYTES = 256 * 1024; // 第一次只读看板末尾这么多
 const KEEP_POSTS = 500; // 内存里最多留多少条
@@ -109,6 +109,11 @@ const STR = {
     changeAnswer: "改答案", sending: "正在送出", seenFold: (n) => `看过的 ${n}`,
     handTip: (text) => `${text}。点一下，跳到那条帖子`,
     membersTitle: (n) => `成员 ${n}`, conductorTag: "指挥", noPosts: "还没发言",
+    noConductor: "这场合奏没有指挥",
+    membersPresent: (n) => `${n} 位成员仍在场`,
+    recoverConductor: (cwd) => `接任：在 ${cwd} 启动一个 agent，运行合奏命令（ens new）。`,
+    endWithoutConductor: (id) => `用户可运行 ens end --user --dismiss-all -e ${id} 结束这场合奏。`,
+    conductorBack: "场记：已有指挥接任",
     unreadForIt: (n) => `有 ${n} 条点名它的帖子还没看`, readAll: "看板上的帖子都看过了", noTask: "还没有任务",
     needsApprovalHere: "在等你批准，点这里去它的终端",
     trustTitle: (n) => `${n} 还没开始干活：它在问要不要信任这个目录`, trustHere: "还没开始干活：在问要不要信任这个目录",
@@ -141,8 +146,11 @@ const STR = {
     endedNote: "这场合奏结束了，上面是完整的记录。",
     unreadTip: (n) => `${n} 还没看这条`,
     scribeTip: "场记是一段自动检查的脚本：大家都停下、又没人收尾时，它会提醒指挥",
+    scoreOptions: ["室内乐", "Lo-fi", "普通导出"], plainTip: "用已有文案立即导出，不上传",
+    scoreTip: "配乐服务会收到旋律和风格，配图服务会收到风格和当天的意象。可能收费，复用免费。",
+    scoring: "正在等待文案、配乐和封面…",
     shareAsk: "已请指挥补写分享文案", shareWaiting: "正在准备分享，最多等指挥两分钟…",
-    sharing: "导出中…", shareTip: "分享：缺文案时先请指挥补写。右键或长按直接导出。文件存到下载文件夹，不上传。", shareError: "导出或显示失败",
+    sharing: "导出中…", shareTip: "分享：缺文案时先请指挥补写。默认存到下载文件夹，不上传。右键或长按选择普通导出或付费配乐。", shareError: "导出或显示失败",
     tasks: "任务", playing: "正在演奏…", playTip: "演奏这行谱（每个任务一个音）", pickTitle: "用哪种乐器演奏", instrument: { harp: "竖琴", piano: "钢琴", celesta: "钢片琴", musicbox: "八音盒", vibes: "颤音琴", marimba: "马林巴", guitar: "吉他", flute: "长笛" }, passedOf: (a, n) => `已通过 ${a}/${n}`, unassigned: "没人接",
     waitsFor: (ids) => `要等 ${ids.join("、")} 先完成`, passedFold: (n) => `已通过 ${n}`, droppedFold: (n) => `已作废 ${n}`, taskListFold: (n) => `任务列表 ${n}`,
     noTasks: "还没有任务。",
@@ -211,6 +219,11 @@ const STR = {
     changeAnswer: "Change answer", sending: "Sending…", seenFold: (n) => `Seen · ${n}`,
     handTip: (text) => `${text} Click to jump to that post.`,
     membersTitle: (n) => `Members · ${n}`, conductorTag: "conductor", noPosts: "No posts yet",
+    noConductor: "This ensemble has no conductor",
+    membersPresent: (n) => `Members still present: ${n}`,
+    recoverConductor: (cwd) => `Take over by starting an agent in ${cwd} and running the Ensemble command (ens new).`,
+    endWithoutConductor: (id) => `The user can end it with ens end --user --dismiss-all -e ${id}.`,
+    conductorBack: "Scribe: A conductor is back",
     unreadForIt: (n) => `${plural(n, "post", "posts")} for it ${n === 1 ? "is" : "are"} unread`, readAll: "Has read everything on the board", noTask: "No task yet",
     needsApprovalHere: "Needs your approval. Click to open its terminal.",
     trustTitle: (n) => `${n} hasn't started yet: it's asking whether to trust this folder`, trustHere: "Hasn't started yet: asking whether to trust this folder",
@@ -243,8 +256,11 @@ const STR = {
     endedNote: "This ensemble has ended. The full record is above.",
     unreadTip: (n) => `${n} hasn't read this yet`,
     scribeTip: "The Scribe is a script, not an agent. When everyone has stopped and nobody has wrapped up, it reminds the conductor.",
+    scoreOptions: ["Chamber", "Lo-fi", "Plain"], plainTip: "Save now with existing captions. No upload.",
+    scoreTip: "The provider receives the melody and style for music, style and daily motif for art. Charges may apply. Free on reuse.",
+    scoring: "Waiting for captions, music and artwork…",
     shareAsk: "Asked the conductor to finish share captions", shareWaiting: "Preparing to share. Waiting up to two minutes for the conductor…",
-    sharing: "Saving…", shareTip: "Share · Ask the conductor for missing captions. Right-click or hold to save immediately to Downloads. No upload.", shareError: "Could not save or reveal files",
+    sharing: "Saving…", shareTip: "Share · Ask the conductor for missing captions. Save locally to Downloads. Hold or right-click for plain export or paid music.", shareError: "Could not save or reveal files",
     tasks: "Tasks", playing: "Playing…", playTip: "Play this staff (one note per task)", pickTitle: "Instrument to play with", instrument: { harp: "Harp", piano: "Piano", celesta: "Celesta", musicbox: "Music box", vibes: "Vibraphone", marimba: "Marimba", guitar: "Guitar", flute: "Flute" }, passedOf: (a, n) => `${a}/${n} passed`, unassigned: "Unassigned",
     waitsFor: (ids) => `Waits for ${ids.join(", ")}`, passedFold: (n) => `Passed · ${n}`, droppedFold: (n) => `Dropped · ${n}`, taskListFold: (n) => `Task list · ${n}`,
     noTasks: "No tasks yet.",
@@ -472,7 +488,7 @@ export default class EnsembleBoard extends View {
       return input;
     };
     this.inputs = { zh: makeInput("zh"), en: makeInput("en") };
-    if (!checking()) cx.timer.every(30000, (cx) => { if (window()?.visible) cx.notify(); }); // 只为刷新相对时间
+    if (!checking()) cx.timer.every(30000, (cx) => { if (herdrWindow()?.visible) cx.notify(); }); // 只为刷新相对时间
 
     if (props()?.ensemble) { // 开的是指定的一场：先用上次的快照把画面拼出来，再去后台读
       this.dir = `${this.root}/${props().ensemble}`;
@@ -540,7 +556,7 @@ export default class EnsembleBoard extends View {
 
   // 读数据 ------------------------------------------------------------------
 
-  // 进行中的合奏，最新的在前：{ dir, meta, conductor }（conductor 是指挥的终端地址）
+  // 进行中的合奏，最新的在前。状态栏用指挥和在场成员的终端地址来找所在的 space。
   async listCandidates() {
     const want = props()?.ensemble;
     if (want) return [{ dir: `${this.root}/${want}`, meta: null, conductor: null }];
@@ -557,6 +573,8 @@ export default class EnsembleBoard extends View {
       await Promise.all(found.map(async (c) => {
         const m = parseJson(await readTextFile(`${c.dir}/members.json`), { members: {} }).members;
         c.conductor = m?.conductor?.terminal ?? null;
+        c.memberTerminals = Object.entries(m ?? {}).filter(([n, m]) => n !== "conductor" && !m.dismissed && m.terminal)
+          .map(([, m]) => m.terminal);
       }));
     }
     return found;
@@ -607,7 +625,11 @@ export default class EnsembleBoard extends View {
     let list = this.cands ?? [];
     if (props()?.role === "status") {
       const here = spaces().find((s) => s.active)?.id;
-      list = list.filter((c) => c.conductor && here && this.spaceOf(c.conductor) === here);
+      list = list.filter((c) => {
+        if (!here) return false;
+        const conductorSpace = c.conductor && this.spaceOf(c.conductor);
+        return conductorSpace ? conductorSpace === here : c.memberTerminals?.some((terminal) => this.spaceOf(terminal) === here);
+      });
       this.extra = Math.max(0, list.length - 1);
     }
     return list[0]?.dir ?? null;
@@ -678,6 +700,7 @@ export default class EnsembleBoard extends View {
       // 对话长度：文件不存在是 null（成员卡上整块不画）；读到半截的坏文件时留着上一次的
       this.context = context == null ? null : parseJson(context, this.context);
       await this.readBoard();
+      this.notifyConductorLoss();
       this.error = null;
       this.fromSnapshot = false;
       this.dataAt = Date.now();
@@ -746,6 +769,24 @@ export default class EnsembleBoard extends View {
     const t = this.liveTerminals().find((x) => x.address === m.terminal);
     if (!t || (t.state && t.state !== "live")) return "gone";
     return t.status && typeof t.status === "string" ? t.status : "none";
+  }
+
+  noConductor() {
+    const conductor = this.members.conductor;
+    return Boolean(this.meta && !this.meta.ended && (!conductor?.terminal || this.stateOf(conductor) === "gone"));
+  }
+
+  notifyConductorLoss() {
+    if (checking() || !this.noConductor()) return;
+    const loss = this.posts.findLast((p) => p.kind === "conductor_lost" || p.kind === "conductor_back" || p.kind === "reopen");
+    if (loss?.kind !== "conductor_lost" || loss.terminal !== this.members.conductor?.terminal) return;
+    const id = `ensemble-conductor-lost:${this.dir}`;
+    try {
+      if (localStorage.getItem(id) === String(loss.seq)) return;
+      const words = STR[this.lang];
+      window.push_toast({ id, title: words.noConductor, description: this.meta.title, level: "warning" });
+      localStorage.setItem(id, String(loss.seq));
+    } catch { /* 看板自身也会显示状态 */ }
   }
 
   // 此刻在做什么：先用终端标题（去掉前面的符号）；标题为空、或只是终端地址、终端名、程序名时不算；
@@ -949,20 +990,48 @@ export default class EnsembleBoard extends View {
     });
   }
 
-  shareStaff(cx, immediate = false) {
+  toggleSharePicker(cx) {
+    this.pickerOpen = false;
+    this.sharePicker = !this.sharePicker;
+    this.scorePrice = "";
+    cx.notify();
+    if (!this.sharePicker || checking()) return;
+    cx.spawn(async (cx) => {
+      try {
+        const quote = await exec("sh", ["-c", 'p=${ENSEMBLE_SCORE_PROVIDER-$(cat "$1/score-provider" 2>/dev/null)}; case "$p" in /*) "$p" estimate;; esac', "sh", this.root], { timeout: 15000 });
+        const { cost, currency } = JSON.parse(quote.stdout);
+        this.scorePrice = ` ≈ ${cost} ${currency}`;
+        cx.notify();
+      } catch { /* ens share explains unavailable providers and exports locally */ }
+    });
+  }
+
+  sharePickerView(t) {
+    return h_flex().id("share-picker").gap(4).flex_wrap().items_center()
+      .children(["chamber", "lofi", "plain"].map((style, i) =>
+        div().id(`share-${style}`).rounded(5).px(6).py(4).text_size(12).text_color(t.foreground)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(style === "plain" ? W.plainTip : W.scoreTip + this.scorePrice)
+          .on_click((e, cx) => this.shareStaff(cx, style)).child(W.scoreOptions[i])));
+  }
+
+  shareStaff(cx, choice) {
     if (this.sharing || !this.dir) return;
-    this.sharing = immediate ? W.sharing : W.shareWaiting;
+    this.sharePicker = false;
+    const scored = choice && choice !== "plain";
+    this.sharing = scored ? W.scoring + " " + W.scoreTip + this.scorePrice : choice ? W.sharing : W.shareWaiting;
+    const timeout = scored ? 1300000 : 390000;
     this.shareNotice = null;
     this.shareError = null;
     cx.notify();
     const id = this.dir.split("/").pop();
     const args = ["share", "-e", id, "-o", `~/Downloads/${id}-${Date.now()}.mp4`, "--reveal"];
-    if (!immediate) args.push("--ask");
+    if (choice !== "plain") args.push("--ask");
+    if (scored) args.push("--score", choice, "--yes");
     cx.spawn(async (cx) => {
       try {
         let r;
-        try { r = await exec(`${this.dir}/bin/ens`, args, { timeout: 390000 }); } catch { /* try PATH */ }
-        if (!r || r.code === 2) r = await exec("ens", args, { timeout: 390000 });
+        try { r = await exec(`${this.dir}/bin/ens`, args, { timeout }); } catch { /* try PATH */ }
+        if (!r || r.code === 2) r = await exec("ens", args, { timeout });
         if (r.code !== 0 || !r.stdout.trim()) throw new Error(r.stderr || W.shareError);
         this.shareNotice = (r.stderr || "").trim().split("\n").pop();
       } catch (err) {
@@ -995,6 +1064,7 @@ export default class EnsembleBoard extends View {
 
   // 打开选乐器的一行，并读出现在的默认音色（状态目录下的 instrument 文件；没有就是竖琴）
   openPicker(cx) {
+    this.sharePicker = false;
     this.pickerOpen = true;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -1824,7 +1894,7 @@ export default class EnsembleBoard extends View {
         cx.timer.after(450, (cx) => {
           if (this.sharePress !== token) return;
           this.sharePress = null;
-          this.shareStaff(cx, true);
+          this.toggleSharePicker(cx);
         });
       })
       .on_mouse_up("left", (e, cx) => {
@@ -1832,10 +1902,11 @@ export default class EnsembleBoard extends View {
         this.sharePress = null;
         this.shareStaff(cx);
       })
-      .on_mouse_down("right", (e, cx) => { this.sharePress = null; this.shareStaff(cx, true); });
+      .on_mouse_down("right", (e, cx) => { this.sharePress = null; this.toggleSharePicker(cx); });
     const rows = [this.sectionTitle(t, W.tasks, h_flex().gap(6).items_center().child(play).child(total ? share : div())
       .child(div().text_size(11).text_color(t.dim).child(W.passedOf(counts.accepted ?? 0, total))))];
     if (!total) return v_flex().gap(6).children([...rows, div().text_size(12).text_color(t.dim).px(2).child(W.noTasks)]);
+    if (this.sharePicker && !this.sharing) rows.push(this.sharePickerView(t));
     if (this.pickerOpen && !this.playing) rows.push(this.pickerView(t));
     rows.push(this.staffView(t, width));
     // 图例：只列谱上出现了的音符，小音符加两三个字；完整的说法和件数在悬停提示里
@@ -1973,6 +2044,9 @@ export default class EnsembleBoard extends View {
     if (p.kind === "reopen") {
       const icon = svg(`${ASSETS}event-enter.svg`).size(16).text_color(t.muted);
       return this.eventRow(t, `p-${p.seq}`, icon, p.text, p);
+    }
+    if (p.kind === "conductor_back") {
+      return this.eventRow(t, `p-${p.seq}`, null, W.conductorBack, p);
     }
     if (p.kind === "accept" || tagOf(p) === "accepted") {
       const icon = svg(`${ASSETS}event-pass.svg`).size(16).text_color(t.done);
@@ -2201,6 +2275,17 @@ export default class EnsembleBoard extends View {
         : div().text_size(11).text_color(t.dim).flex_none().child(right));
   }
 
+  conductorLossView(t) {
+    if (!this.noConductor()) return null;
+    const id = this.dir.split("/").pop();
+    const present = Object.entries(this.members).filter(([n, m]) => n !== "conductor" && !m.dismissed).length;
+    return v_flex().id("no-conductor").flex_none().px(14).py(8).gap(3).border_b(1).border_color(t.border)
+      .child(div().font_semibold().text_color(t.ansi3).child(W.noConductor))
+      .child(div().child(W.membersPresent(present)))
+      .child(div().child(W.recoverConductor(this.meta.cwd)))
+      .child(div().child(W.endWithoutConductor(id)));
+  }
+
   // 整个 tab ------------------------------------------------------------------
 
   centered(t, root, title, hint, spin, stage) {
@@ -2239,14 +2324,17 @@ export default class EnsembleBoard extends View {
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
     const blocked = present.filter((x) => x.st === "blocked").length;
     const working = present.filter((x) => x.st === "working").length;
-    const unread = this.unreadMentions("conductor").length;
+    const noConductor = this.noConductor();
+    const unread = noConductor ? 0 : this.unreadMentions("conductor").length;
     const id = this.dir.split("/").pop();
     const title = this.meta.title;
     const root = h_flex().id("ens-status").h(28).px(10).gap(8).items_center().flex_none().cursor_pointer()
       .text_size(12).hover((s) => s.bg(t.hover)).tooltip(W.statusTip)
       .on_click(() => this.openBoardTab(id, title));
     const asked = this.questionState().open.length;
-    if (asked || blocked) {
+    if (noConductor) {
+      root.child(this.chip(t, W.noConductor, t.ansi3).h(18));
+    } else if (asked || blocked) {
       root.child(this.chip(t, [asked ? W.statusQuestions(asked) : null, blocked ? W.statusApproval(blocked) : null].filter(Boolean).join(" · "), t.blocked).h(18).font_semibold());
     } else root.child(div().text_color(t.foreground).child(W.statusNormal(present.length, working)));
     if (unread) root.child(this.chip(t, W.statusUnread(unread), t.accent).h(18));
@@ -2295,6 +2383,6 @@ export default class EnsembleBoard extends View {
         : this.feedView(t, true);
       body = v_flex().flex_1().min_h(0).child(this.tabsRow(t)).child(page);
     }
-    return root.child(this.header(t, narrow)).child(this.scopeView(t)).child(this.attentionView(t, narrow) ?? div()).child(body);
+    return root.child(this.header(t, narrow)).child(this.conductorLossView(t) ?? div()).child(this.scopeView(t)).child(this.attentionView(t, narrow) ?? div()).child(body);
   }
 }

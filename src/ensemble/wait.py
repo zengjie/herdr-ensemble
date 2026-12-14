@@ -39,15 +39,15 @@ def waiter_alive(member: dict) -> bool:
 
 
 def pending(e: Ensemble, who: str, floor: int = 0) -> list[dict]:
-    """没处理的点名：序号大于 last_nudged_seq、last_read_seq 和 floor 三者中最大的，点了 who，不是 who 自己发的。
-
-    前两个和投递进程的口径一致；floor 是 --follow 在本进程里已经打印过的位置。
-    """
+    """返回没处理的点名；指挥离场通知即使已推送，也要结束正在等待的命令。"""
     m = e.members().get(who)
     if not m:
         return []
-    low = max(m["last_nudged_seq"], m["last_read_seq"], floor)
-    return [p for p in e.posts(low) if who in p.get("mentions", []) and p["agent"] != who]
+    posts = e.posts(max(m["last_read_seq"], floor))
+    superseded = {p.get("supersedes") for p in posts if p.get("kind") == "conductor_back"}
+    return [p for p in posts if who in p.get("mentions", []) and p["agent"] != who
+            and p["seq"] not in superseded
+            and (p["seq"] > m["last_nudged_seq"] or p.get("kind") == "conductor_lost")]
 
 
 def _set_waiter(e: Ensemble, who: str, pid: int | None) -> None:
@@ -145,7 +145,7 @@ def _wait_mentions(e, who, follow, deadline, interval, out, clock) -> int:
             top = posts[-1]["seq"]
             floor = max(floor, top)
             _bump_nudged(e, who, top)
-            if not follow:
+            if not follow or any(p.get("kind") == "conductor_lost" for p in posts):
                 return 0
             continue  # 打印完立刻再看一眼，免得打印期间又来了新的
         if _ended(e):

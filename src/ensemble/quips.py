@@ -1,5 +1,6 @@
 """Only explicitly supplied, checked captions or built-in lines may leave the ensemble."""
 from collections import Counter
+from datetime import date
 import re
 import sys
 import unicodedata
@@ -15,7 +16,7 @@ MAX_WIDTH = 520
 _VISIBLE = (1080 + MAX_WIDTH) / SPEED
 
 
-def check(text, names):
+def check(text, names, cover=False):
     if not isinstance(text, str):
         return "line"
     normalized = unicodedata.normalize("NFKC", text).casefold()
@@ -33,17 +34,27 @@ def check(text, names):
     for_ids = re.sub(r"(?<![a-z0-9_#-])(?:23{2,}|6{3,}|8{3,})(?![a-z0-9_-])", " ", normalized)
     if re.search(r"[0-9a-f]{8,}|\d{6,}|[a-z]+-\d+|#\d+|[a-z0-9_-]{20,}", for_ids):
         return "id"
-    if any(name and name in normalized for name in names):
-        return "name"
-    if sum(5 if unicodedata.east_asian_width(c) in ("W", "F") else 2 for c in text) > 120:
+    for name in names:
+        if name and name in normalized:
+            return "name", name
+    if sum(5 if unicodedata.east_asian_width(c) in ("W", "F") else 2 for c in text) > (400 if cover else 120):
+        if cover:
+            return "cover_length"
         return "length"
     return None
 
 
 def private_names(e):
     meta = e.meta()
-    names = [*e.members(), Path(meta.get("cwd", "")).name, e.path.name, meta.get("title", "")]
-    return {unicodedata.normalize("NFKC", s).casefold() for s in names}
+    members = [name for name in e.members() if name == "conductor" or not re.fullmatch("[a-z]+", name)]
+    names = [*members, Path(meta.get("cwd", "")).name, e.path.name, meta.get("title", "")]
+    return sorted({unicodedata.normalize("NFKC", s).casefold() for s in names}, key=len, reverse=True)
+
+
+def motif(e, data):
+    if data.get("cover_date") == date.today().isoformat() and not check(data.get("cover"), private_names(e), True):
+        return data["cover"]
+    return ""
 
 
 def missing(e, data):
@@ -74,16 +85,19 @@ def save(e, key, text):
         tasks = {task["id"]: task for task in data["tasks"]}
         for row, (key, value) in enumerate(pairs, 1):
             if not key or (batch and not value):
-                rejected.append(msg("quip_bad_row", row, key if key in tasks or key == "title" else ""))
+                rejected.append(msg("quip_bad_row", row, key if key in tasks or key in ("title", "cover") else ""))
                 continue
-            if key != "title" and key not in tasks:
+            if key not in ("title", "cover") and key not in tasks:
                 rejected.append(msg("no_task", key))
                 continue
-            rule = check(value, names)
+            rule = check(value, names, key == "cover")
             if rule:
-                rejected.append(msg("quip_refused", key, msg("quip_" + rule)))
+                reason = msg("quip_name") + " " + rule[1] if isinstance(rule, tuple) else msg("quip_" + rule)
+                rejected.append(msg("quip_refused", key, reason))
                 continue
-            if key == "title":
+            if key == "cover":
+                data.update(cover=value.strip(), cover_date=date.today().isoformat())
+            elif key == "title":
                 data["share_title"] = value.strip()
             else:
                 tasks[key]["quip"] = value.strip()

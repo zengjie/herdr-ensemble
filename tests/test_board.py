@@ -4,6 +4,28 @@ import multiprocessing
 import os
 
 
+def test_user_can_end_from_outside_after_the_conductor_leaves(w):
+    w.start()
+    dev = w.add("dev")
+    args = ("end", "--user", "-e", w.dir.name)
+    assert w.ens(*args, "--dismiss-all", term="t1")[0] == 1
+    assert w.ens(*args, "--dismiss-all", term=dev)[0] == 1
+
+    w.hc_edit(lambda s: s["terminals"].pop("t1"))
+    assert w.ens("end", "--dismiss-all", "-e", w.dir.name, term=None)[0] == 1
+    assert w.ens("end", "--user", "--dismiss-all", term=None, env={"ENSEMBLE_ID": w.dir.name})[0] == 1
+    assert w.ens(*args, term=None)[0] == 1
+    assert not w.members()["dev"]["dismissed"]
+
+    w.ok(*args, "--dismiss-all", term=None)
+    assert w.members()["dev"]["dismissed"]
+    assert json.loads((w.dir / "ensemble.json").read_text())["ended"]
+    note = w.board()[-1]
+    assert note["kind"] == "user_end" and note["agent"] == "user" and "用户结束" in note["text"]
+    w.ok(*args, "--dismiss-all", term=None)
+    assert w.board()[-1] == note
+
+
 def test_new_registers_current_terminal_as_conductor(w):
     out = w.ok("new", "修侧栏")
     meta = json.loads((w.dir / "ensemble.json").read_text())

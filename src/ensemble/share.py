@@ -1,17 +1,21 @@
 """Export the board melody without copying task or member details."""
 import fcntl
 import json
+import os
+import re
 import shlex
-import time
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import unicodedata
+import wave
 from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import modinstall, ops, play, quips
+from . import modinstall, ops, play, quips, soundtrack
 from .hc import Hc, HcError
 from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError
@@ -45,13 +49,15 @@ def comments(frames, lines):
     return result
 
 
-def render(staff, title, subtitle, page=0, beat=0, scrolling=False):
+def render(staff, title, subtitle, page=0, beat=0, scrolling=False, covered=False):
     rows = max(2, (len(staff) + 15) // 16)
     height = (844 if scrolling else 608) + (rows - 2) * 200
+    ink = "#dce4f1" if covered else "#98999b"
+    rule = "#748097" if covered else "#2c2e31"
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="{height}">',
-           f'<rect width="1080" height="{height}" fill="#101114"/>',
+           '' if covered else f'<rect width="1080" height="{height}" fill="#101114"/>',
            f'<text x="64" y="60" font-size="42" font-weight="bold" fill="#eeeeef">{escape(fit_title(title))}</text>',
-           f'<text x="66" y="{105 if title else 80}" font-size="26" fill="#98999b">{escape(subtitle)}</text>']
+           f'<text x="66" y="{105 if title else 80}" font-size="26" fill="{ink}">{escape(subtitle)}</text>']
     # Use the actual board glyph, including its viewBox, in both editable and wheel installs.
     clef = (modinstall._source() / "assets/mark-clef.svg").read_text(encoding="utf-8")
     clef = clef.replace('width="24" height="24"', 'width="140" height="140"').replace("currentColor", "#98999b")
@@ -59,12 +65,14 @@ def render(staff, title, subtitle, page=0, beat=0, scrolling=False):
     for i, ((pos, state, _), (_, beats, _, first)) in enumerate(zip(staff, play.score(staff))):
         row, col = divmod(i, 16)
         base = (400 if scrolling else 316) + row * 200 + (92 if len(staff) <= 16 else 0)
+        if covered:
+            base = 518
         if not col:
             for j in range(5):
-                svg.append(f'<path d="M64 {base-j*20}h952" stroke="#2c2e31" stroke-width="2"/>')
+                svg.append(f'<path d="M64 {base-j*20}h952" stroke="{rule}" stroke-width="2"/>')
             svg.append(f'<g transform="translate(30 {base-110})">{clef}</g>')
         x, y = 160 + col * 52 + (col // 4) * 16, base - pos * 10
-        color = _COLORS[state]
+        color = "#eef4ff" if covered and state in ("accepted", "open") else _COLORS[state]
         if state == "returned":
             svg.append(f'<text x="{x-32}" y="{y+11}" font-size="34" fill="{color}">♯</text>')
         if beats != 4:
@@ -81,18 +89,27 @@ def render(staff, title, subtitle, page=0, beat=0, scrolling=False):
     return "".join(svg) + "</svg>", frames, beat
 
 
-def movie(folder, staff, title, subtitle, instrument, lines):
+def swift(folder, instrument, *mode):
+    subprocess.run(["swift", "-suppress-warnings", str(Path(__file__).with_suffix(".swift")),
+                    "30" if "cover" in mode else str(_FPS), str(quips.SPEED), str(quips.MAX_WIDTH),
+                    str(play.INSTRUMENTS[instrument]), *mode],
+                   cwd=folder, check=True, capture_output=True, timeout=180)
+
+
+def movie(folder, staff, title, subtitle, instrument, lines, covered=False):
     frames = []
     beat = 0
-    for page, offset in enumerate(range(0, len(staff), 32)):
-        svg, part, beat = render(staff[offset:offset+32], title, subtitle, page, beat, bool(lines))
+    size = 16 if covered else 32
+    for page, offset in enumerate(range(0, len(staff), size)):
+        svg, part, beat = render(staff[offset:offset+size], title, subtitle, page, beat, bool(lines), covered)
         (folder / f"{page}.svg").write_text(svg)
         frames.extend(part)
     (folder / "comments.json").write_text(json.dumps(comments(frames, lines)))
     (folder / "frames.json").write_text(json.dumps(frames))
-    subprocess.run(["swift", "-suppress-warnings", str(Path(__file__).with_suffix(".swift")),
-                    str(_FPS), str(quips.SPEED), str(quips.MAX_WIDTH), str(play.INSTRUMENTS[instrument])],
-                   cwd=folder, check=True, capture_output=True, timeout=180)
+    if covered:
+        swift(folder, instrument, str(beat * 60 / play.TEMPO), "cover")
+    else:
+        swift(folder, instrument)
 
 
 _WAIT = 120
@@ -108,53 +125,80 @@ def _online(e):
         return False
 
 
-def _ask(e, path, instrument, no_title, no_danmaku, reveal, counts):
-    """Have the conductor write only to a private staging folder, never a caller-supplied path."""
+def complete_request(e, request):
+    if not re.fullmatch(r"share-[a-z0-9_]+", request):
+        raise EnsembleError(msg("quip_request_expired"))
+    try:
+        (e.path / request / "done").touch()
+    except FileNotFoundError:
+        raise EnsembleError(msg("quip_request_expired")) from None
+    return 0
+
+
+def _ask(e, counts, need_cover=False):
     if not _online(e):
-        return None, msg("share_unavailable")
+        return msg("share_unavailable")
     with (e.path / "share.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise EnsembleError(msg("share_pending")) from None
         with TemporaryDirectory(dir=e.path, prefix="share-") as temp:
-            target = Path(temp).absolute() / ("export" + path.suffix)
-            # A private receipt travels with the staged video, never with the public export.
-            receipt = target.parent / "caption-counts.json"
-            receipt.write_text("null")
-            args = ["ens", "share", "-e", e.id, "-o", str(target), "--instrument", instrument]
-            if no_title:
-                args.append("--no-title")
-            if no_danmaku:
-                args.append("--no-danmaku")
-            text = agent_msg("share_request", counts[0], "yes" if counts[1] else "no",
-                             shlex.join(args), " and reveal it in Finder" if reveal else "")
+            ready = Path(temp) / "done"
+            command = shlex.join(["ens", "quip", "-e", e.id, "--done", ready.parent.name])
+            text = agent_msg("share_request", counts[0], "yes" if counts[1] else "no", command)
+            if need_cover:
+                text += " " + agent_msg("cover_request")
             with e.lock():
-                if e.meta().get("ended"):
-                    return None, msg("share_unavailable")
-                ops._append(e, e.members(), "user", text, kind="share_request", notify=[CONDUCTOR])
+                members = e.members()
+                if e.meta().get("ended") or members.get(CONDUCTOR, {}).get("dismissed"):
+                    return msg("share_unavailable")
+                ops._append(e, members, "user", text, kind="share_request", notify=[CONDUCTOR])
             deadline = time.monotonic() + _WAIT
             check_live = time.monotonic() + 5
             while time.monotonic() < deadline:
-                if target.is_file() or target.with_suffix(".mid").is_file():
-                    # The exporting process holds this same lock until both files are complete.
-                    with e.lock():
-                        if target.suffix.lower() == ".mp4" and target.is_file():
-                            counts = json.loads(receipt.read_text())
-                            summary = msg("share_template_count", *counts) if counts else None
-                            return [(path, target.read_bytes())], summary
-                        if target.with_suffix(".mid").is_file():
-                            return [(path.with_suffix(ext), target.with_suffix(ext).read_bytes())
-                                    for ext in (".svg", ".mid")], None
+                if ready.is_file():
+                    return None
                 if time.monotonic() >= check_live:
                     if not _online(e):
-                        return None, msg("share_unavailable")
+                        return msg("share_unavailable")
                     check_live = time.monotonic() + 5
                 time.sleep(0.5)
-            return None, msg("share_timeout")
+            return msg("share_timeout")
 
 
-def _render(e, path, instrument, no_title, no_danmaku):
+def _renderer_error(exc):
+    if isinstance(exc, subprocess.CalledProcessError) and exc.returncode < 0:
+        if (os.environ.get("CODEX_SANDBOX") == "seatbelt" and exc.returncode == -signal.SIGABRT
+                and b"AVAudioUnitSampler init" in (exc.stderr or b"")):
+            return msg("share_sandbox")
+        try:
+            name = signal.Signals(-exc.returncode).name
+        except ValueError:
+            name = str(-exc.returncode)
+        return msg("share_signal", name)
+    return msg("share_renderer", exc)
+
+
+def _scored(e, path, instrument, options, folder, staff, title, subtitle, midi, motif):
+    cover, tracks = soundtrack.takes(e, folder, midi, options, lambda: swift(folder, instrument, "wav"), motif)
+    length = sum(beats for _, beats, _, _ in play.score(staff)) * 60 / play.TEMPO
+    videos = []
+    for i, track in tracks:
+        take = folder / str(i)
+        take.mkdir()
+        with wave.open(str(track)) as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        if duration < length:
+            raise soundtrack.Unavailable(msg("score_short", i))
+        (take / "take.wav").symlink_to(track.absolute())
+        shutil.copyfile(cover, take / "cover")
+        movie(take, staff, title, subtitle, instrument, [], covered=True)
+        videos.append((path.with_stem(f"{path.stem}-{i}"), (take / "share.mp4").read_bytes()))
+    return videos
+
+
+def _render(e, path, instrument, no_title, no_danmaku, scoring=None):
     data = e.tasks()
     staff = play.staff(e, data)
     if not staff:
@@ -170,15 +214,30 @@ def _render(e, path, instrument, no_title, no_danmaku):
             with TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 (folder / "score.mid").write_bytes(midi)
+                warning = None
+                if scoring:
+                    try:
+                        motif = quips.motif(e, data)
+                        style = msg("score_" + (scoring.score or "custom_style"))
+                        label = "" if no_title else f"{e.id}   /   {style}   /   {count}"
+                        files = _scored(e, path, instrument, scoring, folder, staff, title, label, midi, motif)
+                        return files, None if motif else msg("score_no_motif"), None
+                    except soundtrack.Unavailable as exc:
+                        warning = msg("score_fallback", exc)
+                    except subprocess.SubprocessError as exc:
+                        warning = msg("score_fallback", _renderer_error(exc))
+                    except (OSError, EOFError, wave.Error, ValueError, KeyError, TypeError):
+                        warning = msg("score_fallback", msg("score_error", "export"))
                 try:
                     movie(folder, staff, title, subtitle, instrument, lines)
+                    video = (folder / "share.mp4").read_bytes()
                 except (OSError, subprocess.SubprocessError) as exc:
-                    error = msg("share_renderer", exc)
+                    error = _renderer_error(exc)
                 else:
                     # Count what actually appeared, after spacing, duplicate suppression and the finale.
                     supplied = {task["id"]: task.get("quip") for task in data["tasks"]}
                     built_in = sum(line != supplied[staff[i][2]] for i, line in lines)
-                    return [(path, (folder / "share.mp4").read_bytes())], None, (len(lines), built_in)
+                    return [(path, video)], warning, (len(lines), built_in)
         path = path.with_suffix(".svg")
     svg, _, _ = render(staff, title, subtitle)
     warning = msg("share_fallback", error) if error else None
@@ -186,7 +245,7 @@ def _render(e, path, instrument, no_title, no_danmaku):
 
 
 def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool, no_danmaku: bool,
-        *, terminal=None, ask=False, reveal=False) -> int:
+        *, terminal=None, ask=False, reveal=False, scoring=None) -> int:
     path = Path(output or f"{e.id}.mp4").expanduser().absolute()
     if not path.name:
         raise EnsembleError(msg("share_format"))
@@ -194,33 +253,36 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
         path = path.with_suffix(".mp4")
     if path.suffix.lower() not in (".mp4", ".svg"):
         raise EnsembleError(msg("share_format"))
-    if path.exists():
+    if scoring:
+        if path.suffix.lower() != ".mp4":
+            raise EnsembleError(msg("score_mp4"))
+        if not scoring.yes and not sys.stdin.isatty():
+            raise EnsembleError(msg("score_consent"))
+        for i in ([scoring.take] if scoring.take else [1, 2]):
+            dest = path.with_stem(f"{path.stem}-{i}")
+            if dest.exists():
+                raise EnsembleError(msg("share_exists", dest))
+    if not scoring and path.exists():
         raise EnsembleError(msg("share_exists", path))
     instrument = instrument or play.chosen_instrument()
     data = e.tasks()
     if not play.staff(e, data):
         raise EnsembleError(msg("play_empty"))
     missing = set(quips.missing(e, data))
-    counts = (0 if no_danmaku or path.suffix.lower() == ".svg" else len(missing - {"title"}),
+    need_cover = scoring and ask and not quips.motif(e, data)
+    counts = (0 if (scoring and not ask) or no_danmaku or path.suffix.lower() == ".svg" else len(missing - {"title"}),
               int(not no_title and "title" in missing))
-    files = notice = None
+    notice = None
     try:
         who = ops.who_is(e, terminal)
-        if any(counts) and who != CONDUCTOR:
+        if (any(counts) or need_cover) and who != CONDUCTOR:
             if ask:
-                files, notice = _ask(e, path, instrument, no_title, no_danmaku, reveal, counts)
+                notice = _ask(e, counts, need_cover)
             elif who is None:
                 notice = msg("share_tip", *counts)
-        if files is None:
-            files, warning, rendered = _render(e, path, instrument, no_title, no_danmaku)
-            if warning:
-                print(warning, file=sys.stderr)
-            if rendered and ask:
-                notice = " ".join(filter(None, (notice, msg("share_template_count", *rendered))))
-            if rendered and path.parent.parent == e.path.absolute() and path.parent.name.startswith("share-"):
-                receipt = path.parent / "caption-counts.json"
-                if receipt.is_file():
-                    receipt.write_text(json.dumps(rendered))
+        files, warning, rendered = _render(e, path, instrument, no_title, no_danmaku, scoring)
+        if rendered and ask:
+            notice = " ".join(filter(None, (notice, msg("share_template_count", *rendered))))
         with e.lock():
             for dest, _ in files:
                 if dest.exists():
@@ -231,6 +293,8 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
                 print(dest)
         if notice:
             print(notice, file=sys.stderr)
+        if warning:
+            print(warning, file=sys.stderr)
         if reveal:
             subprocess.run(["open", "-R", *(str(dest) for dest, _ in files)], check=True)
         return 0

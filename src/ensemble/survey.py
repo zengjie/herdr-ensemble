@@ -74,22 +74,29 @@ def _failures(directories, cutoff: float, now: float) -> tuple[list[dict], list[
                 continue
             command = entry.get("command")
             error = entry.get("error")
+            code = entry["exit_code"]
+            options = entry.get("options", ())
             # Older journals used NonzeroExit for a wait that reached its deadline.
-            if command == "wait" and entry.get("exit_code") == wait.EXIT_TIMEOUT:
+            if command == "wait" and code == wait.EXIT_TIMEOUT:
                 if entry.get("outcome") == "wait_timeout" or (
-                    error == "NonzeroExit" and "--timeout" in entry.get("options", ())
+                    error == "NonzeroExit" and "--timeout" in options
                 ):
                     continue
+            if command == "wait" and "--follow" in options and code in wait.SIGNAL_EXITS:
+                if entry.get("outcome") == "wait_signal" or error in ("NonzeroExit", "KeyboardInterrupt"):
+                    continue
             ens_id, caller, role = entry.get("ensemble"), entry.get("caller"), entry.get("role")
-            group = groups.setdefault((command, error), (entry.get("error_line"), Counter()))
+            line = entry.get("error_line")
+            refusal = command == "quip" and code == 1 and error in ("quip_refused", "NonzeroExit")
+            group = groups.setdefault((command, error, line if refusal else None), (line, Counter()))
             group[1][ens_id, caller, role] += 1
-            if role in ("conductor", "member"):
-                retries[ens_id, caller, role, command, tuple(entry.get("options", ()))][error] += 1
+            if not refusal and role in ("conductor", "member"):
+                retries[ens_id, caller, role, command, tuple(options)][error] += 1
     failures = [
         {"command": command, "error": error, "error_line": line, "count": sum(callers.values()),
          "callers": [{"ensemble": ens, "caller": caller, "role": role, "count": count}
                      for (ens, caller, role), count in callers.most_common()]}
-        for (command, error), (line, callers) in groups.items()
+        for (command, error, _), (line, callers) in groups.items()
     ]
     repeated = [
         {"ensemble": ens, "caller": caller, "role": role, "command": command,

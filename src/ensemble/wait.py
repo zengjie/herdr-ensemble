@@ -18,6 +18,8 @@ from .store import Ensemble, leading_tag
 
 POLL = 0.5          # 看板文件大小的检查间隔（秒），环境变量 ENSEMBLE_WAIT_POLL 可调
 EXIT_TIMEOUT = 2    # --timeout 到了还没有新点名
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+SIGNAL_EXITS = frozenset(128 + sig for sig in (*STOP_SIGNALS, signal.SIGINT))
 
 
 def poll_interval() -> float:
@@ -81,7 +83,7 @@ def _exit_on_signal():
     def stop(signum, _frame):
         raise SystemExit(128 + signum)
     try:
-        for s in (signal.SIGTERM, signal.SIGHUP):
+        for s in STOP_SIGNALS:
             saved[s] = signal.signal(s, stop)
     except ValueError:  # 不在主线程
         saved = {}

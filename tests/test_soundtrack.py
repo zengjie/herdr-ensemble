@@ -1,13 +1,15 @@
+import hashlib
 import json
 import re
 import shlex
 import subprocess
 import sys
 import wave
+from pathlib import Path
 
 import pytest
 
-from ensemble import quips, share, soundtrack, store
+from ensemble import play, quips, share, soundtrack, store
 
 
 @pytest.fixture
@@ -112,6 +114,43 @@ def test_paid_share_and_reuse(w, score):
     w.ok("share", "--score-prompt", "Quiet jazz", "--yes", "-o", "custom")
     music = [c for c in score() if c[0] == "music"]
     assert len(music) == 4 and "Quiet jazz" in music[-1][-1] and "No singing" in music[-1][-1]
+
+
+def test_old_score_cache_survives_provider_move_after_migration(w, score):
+    args = ("share", "--score", "--yes", "-o", "music")
+    w.ok(*args)
+    calls = score()
+    cache, = (w.dir / "scores").iterdir()
+    setting = w.root / "score-provider"
+    provider = Path(setting.read_text())
+    e = store.Ensemble(w.dir)
+    midi = play.midi(play.score(play.staff(e)), play.chosen_instrument())
+    prompt = soundtrack.STYLES["chamber"] + " No singing, humming or spoken words."
+    legacy_key = hashlib.sha256(midi + str(provider).encode() + b"\0" + prompt.encode()).hexdigest()
+    legacy = cache.rename(cache.with_name(legacy_key))
+    w.ok(*args)
+    assert cache.is_dir() and not legacy.exists() and score() == calls
+
+    moved = provider.rename(provider.with_name("renamed-provider"))
+    setting.write_text(str(moved))
+    w.ok(*args)
+    assert score() == calls
+
+
+def test_scored_share_preserves_old_takes_through_rendering(w, score, monkeypatch):
+    destinations = [w.workdir / f"music-{i}.mp4" for i in (1, 2)]
+    for dest in destinations:
+        dest.write_bytes(b"old")
+    swift = share.swift
+
+    def check_old_takes(folder, instrument, *mode):
+        assert [dest.read_bytes() for dest in destinations] == [b"old", b"old"]
+        swift(folder, instrument, *mode)
+
+    monkeypatch.setattr(share, "swift", check_old_takes)
+    w.ok("share", "--score", "--yes", "-o", "music")
+    assert [dest.read_bytes() for dest in destinations] == [b"1", b"2"]
+    assert list(w.workdir.glob(".ensemble-share-*")) == []
 
 
 def test_daily_motif_and_handoff(w, score, monkeypatch):

@@ -141,6 +141,7 @@ def job(call, cache, kind, fresh, start):
 def takes(e, folder, midi, options, melody, motif):
     command = provider()
     invoke = partial(call, command, e.path)
+    mode = options.score or "custom"
     style = STYLES[options.score] if options.score else options.score_prompt + ". Instrumental. Keep the supplied melody."
     prompt = style + " No singing, humming or spoken words."
     visual = ART.get(options.score) or (
@@ -149,8 +150,18 @@ def takes(e, folder, midi, options, melody, motif):
     if motif:
         visual = motif + " " + visual
     # MIDI includes the instrument program and tempo, but no captions or identifiers.
-    key = hashlib.sha256(midi + command.encode() + b"\0" + prompt.encode()).hexdigest()
-    cache = e.path / "scores" / key
+    scores = e.path / "scores"
+    key = hashlib.sha256(hashlib.sha256(midi).digest() + mode.encode() + b"\0" + prompt.encode()).hexdigest()
+    cache = scores / key
+    if not cache.exists():
+        legacy_key = hashlib.sha256(midi + command.encode() + b"\0" + prompt.encode()).hexdigest()
+        legacy = scores / legacy_key
+        try:
+            legacy.rename(cache)
+        except OSError:
+            # Another export may have created or migrated the cache first.
+            if legacy.exists() and not cache.is_dir():
+                raise
     cache.mkdir(parents=True, exist_ok=True)
     music = cache / "music"
     art = cache / hashlib.sha256(visual.encode()).hexdigest()
@@ -160,7 +171,7 @@ def takes(e, folder, midi, options, melody, motif):
         if fresh or not (music / "token").exists() or not (art / "token").exists():
             confirm(invoke, options.yes, fresh or not (music / "token").exists())
         tracks = job(invoke, music, "music", fresh, lambda: submit(
-            invoke, folder, options.score or "custom", prompt, melody))
+            invoke, folder, mode, prompt, melody))
         with TemporaryDirectory() as tmp:
             cover, = job(invoke, art, "cover", fresh, lambda: invoke(
                 tmp, "cover", "--prompt", visual, "--size", "1280x720"))

@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 from xml.etree import ElementTree
@@ -69,8 +70,38 @@ def test_movie_uses_same_midi_and_times_across_pages(w, monkeypatch):
     monkeypatch.setattr(subprocess, "run", swift)
     path = w.workdir / "my music.mp4"
     assert w.ok("share", "-o", path, "--instrument", "piano").strip() == str(path)
-    assert w.ens("share", "-o", path)[0] == 1
     assert path.read_bytes() == b"video"
+
+
+def test_plain_share_replaces_only_after_staging(w, monkeypatch):
+    w.start()
+    w.ok("task", "Private")
+    destination = w.workdir / f"{w.dir.name}.mp4"
+    destination.write_bytes(b"old")
+    monkeypatch.setattr(share.sys, "platform", "darwin")
+    monkeypatch.setattr(share.shutil, "which", lambda name: name)
+
+    def movie(folder, *args):
+        assert destination.read_bytes() == b"old"
+        (folder / "share.mp4").write_bytes(b"new")
+
+    monkeypatch.setattr(share, "movie", movie)
+    replace = Path.replace
+
+    def publish(source, target):
+        assert source.parent == target.parent
+        assert source.read_bytes() == b"new"
+        assert target.read_bytes() == b"old"
+        raise OSError("test publication failure")
+
+    monkeypatch.setattr(Path, "replace", publish)
+    assert w.ens("share")[0] == 1
+    assert w.ens("share", "-o", destination)[0] == 1
+    assert list(w.workdir.glob(".ensemble-share-*")) == []
+    assert destination.read_bytes() == b"old"
+    monkeypatch.setattr(Path, "replace", replace)
+    w.ok("share", "-o", destination)
+    assert destination.read_bytes() == b"new"
 
 
 def test_empty_and_explicit_svg(w):

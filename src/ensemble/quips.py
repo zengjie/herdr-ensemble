@@ -6,7 +6,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from . import play
+from . import play, usage
 from .messages import language, msg
 from .store import EnsembleError
 
@@ -92,7 +92,10 @@ def save(e, key, text):
                 continue
             rule = check(value, names, key == "cover")
             if rule:
-                reason = msg("quip_name") + " " + rule[1] if isinstance(rule, tuple) else msg("quip_" + rule)
+                rule_name, detail = rule if isinstance(rule, tuple) else (rule, None)
+                if (invocation := usage.current.get()) is not None:
+                    invocation.refusal_rules.add(rule_name)
+                reason = msg("quip_" + rule_name) + (f" {detail}" if detail else "")
                 rejected.append(msg("quip_refused", key, reason))
                 continue
             if key == "cover":

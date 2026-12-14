@@ -1,12 +1,29 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from ensemble import ops, usage
 from ensemble.store import Ensemble, find
+
+
+def test_survey_uses_environment_or_explicit_ensemble_language(w, monkeypatch):
+    monkeypatch.delenv("ENSEMBLE_LANG")
+    monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
+    assert w.ok("survey", term=None) == "没有发现卡点。\n"
+    w.ok("new", "中文合奏", "--lang", "zh")
+    assert w.ens("quip", "title", "/private/caption")[0] == 1
+    assert w.ok("survey").startswith("失败的命令\n")
+    monkeypatch.setenv("ENSEMBLE_LANG", "en")
+    monkeypatch.setenv("ENSEMBLE_ID", w.dir.name)
+    assert w.ok("survey").startswith("Failed commands\n")
+    assert w.ok("survey", "-e", w.dir.name).startswith("失败的命令\n")
+    assert json.loads(w.ok("survey", "--json")) == json.loads(w.ok("survey", "-e", w.dir.name, "--json"))
 
 
 def test_open_ensemble_without_conductor_takes_priority(w, monkeypatch):
@@ -101,6 +118,49 @@ def test_wait_timeouts_stay_out_of_failure_sections(w):
     repeated, = report["repeated_failures"]
     assert repeated["command"] == "wait" and repeated["errors"] == {"ArgumentError": 2}
     assert "NonzeroExit" not in w.ok("survey")
+
+
+def test_signaled_follow_wait_stays_out_of_failure_sections(w):
+    w.start()
+    command = [sys.executable, "-m", "ensemble.cli", "wait", "--follow"]
+    env = {**os.environ, "HC_TERMINAL_ID": "t1", "PYTHONPATH": os.pathsep.join(sys.path)}
+    process = subprocess.Popen(command, env=env)
+    try:
+        for _ in range(100):
+            if w.members()["conductor"].get("waiter") == process.pid:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("wait did not register")
+        process.terminate()
+        assert process.wait(timeout=5) == 128 + signal.SIGTERM
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    assert "waiter" not in w.members()["conductor"]
+    entry, = [entry for entry in usage.entries(w.dir) if entry["command"] == "wait"]
+    assert entry.pop("outcome") == "wait_signal" and "error" not in entry
+    entry.update(error="NonzeroExit", error_line="NonzeroExit")
+    usage._append(w.dir, (json.dumps(entry) + "\n").encode())
+    report = json.loads(w.ok("survey", "--json"))
+    assert report["failures"] == report["repeated_failures"] == []
+
+
+def test_quip_refusal_records_rules_without_repeating_or_leaking_text(w):
+    w.start("PrivateTitle")
+    for _ in range(2):
+        assert w.ens("quip", "title", "PrivateTitle")[0] == 1
+    assert w.ens("quip", "-", stdin="title\t/secret/path\ncover\tprivate@sender")[0] == 1
+    log = (w.dir / usage.FILE).read_text()
+    assert all(secret not in log for secret in ("PrivateTitle", "secret", "private@sender"))
+    entries = [entry for entry in usage.entries(w.dir) if entry["command"] == "quip"]
+    assert [(entry["error"], entry["error_line"]) for entry in entries] == [
+        ("quip_refused", "name"), ("quip_refused", "name"), ("quip_refused", "email, path")
+    ]
+    report = json.loads(w.ok("survey", "--json"))
+    assert [(row["error_line"], row["count"]) for row in report["failures"]] == [("name", 2), ("email, path", 1)]
+    assert report["repeated_failures"] == []
 
 
 def test_separate_new_and_guard_route_to_their_ensembles(w):

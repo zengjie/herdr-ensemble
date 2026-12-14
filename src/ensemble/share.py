@@ -13,7 +13,7 @@ import unicodedata
 import wave
 from html import escape
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from . import modinstall, ops, play, quips, soundtrack
 from .hc import Hc, HcError
@@ -244,6 +244,27 @@ def _render(e, path, instrument, no_title, no_danmaku, scoring=None):
     return [(path, svg.encode()), (path.with_suffix(".mid"), midi)], warning, None
 
 
+def _publish(files, replace):
+    staged = []
+    try:
+        for dest, content in files:
+            with NamedTemporaryFile(dir=dest.parent, prefix=".ensemble-share-", delete=False) as target:
+                staged.append((Path(target.name), dest))
+                target.write(content)
+        for source, dest in staged:
+            if replace:
+                source.replace(dest)
+            else:
+                try:
+                    os.link(source, dest)
+                except FileExistsError:
+                    raise EnsembleError(msg("share_exists", dest)) from None
+            print(dest)
+    finally:
+        for source, _ in staged:
+            source.unlink(missing_ok=True)
+
+
 def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool, no_danmaku: bool,
         *, terminal=None, ask=False, reveal=False, scoring=None) -> int:
     path = Path(output or f"{e.id}.mp4").expanduser().absolute()
@@ -258,11 +279,12 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
             raise EnsembleError(msg("score_mp4"))
         if not scoring.yes and not sys.stdin.isatty():
             raise EnsembleError(msg("score_consent"))
-        for i in ([scoring.take] if scoring.take else [1, 2]):
-            dest = path.with_stem(f"{path.stem}-{i}")
-            if dest.exists():
-                raise EnsembleError(msg("share_exists", dest))
-    if not scoring and path.exists():
+        if output is None:
+            for i in ([scoring.take] if scoring.take else [1, 2]):
+                dest = path.with_stem(f"{path.stem}-{i}")
+                if dest.exists():
+                    raise EnsembleError(msg("share_exists", dest))
+    if not scoring and output is None and path.exists():
         raise EnsembleError(msg("share_exists", path))
     instrument = instrument or play.chosen_instrument()
     data = e.tasks()
@@ -284,13 +306,11 @@ def run(e: Ensemble, output: str | None, instrument: str | None, no_title: bool,
         if rendered and ask:
             notice = " ".join(filter(None, (notice, msg("share_template_count", *rendered))))
         with e.lock():
-            for dest, _ in files:
-                if dest.exists():
-                    raise EnsembleError(msg("share_exists", dest))
-            for dest, content in files:
-                with dest.open("xb") as target:
-                    target.write(content)
-                print(dest)
+            if output is None:
+                for dest, _ in files:
+                    if dest.exists():
+                        raise EnsembleError(msg("share_exists", dest))
+            _publish(files, replace=output is not None)
         if notice:
             print(notice, file=sys.stderr)
         if warning:

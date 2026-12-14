@@ -62,6 +62,7 @@ class Invocation:
         self.role = "outside"
         self.parse_error = None
         self.outcome = None
+        self.refusal_rules = set()
 
     def identify(self, ensemble: store.Ensemble) -> None:
         self.ensemble = ensemble
@@ -115,7 +116,10 @@ class Invocation:
             if self.outcome is not None:
                 entry["outcome"] = self.outcome
             elif code:
-                if self.command == "guard" and code == 2 and not self.parse_error:
+                if self.refusal_rules and error is None:
+                    entry["error"] = "quip_refused"
+                    entry["error_line"] = ", ".join(sorted(self.refusal_rules))
+                elif self.command == "guard" and code == 2 and not self.parse_error:
                     key = entry["error"] = "guard_deny"
                     lang = self.ensemble.meta().get("lang", "zh") if self.ensemble else environment_language()
                     entry["error_line"] = MESSAGES[key][lang].partition("\n")[0]

@@ -616,9 +616,17 @@ def cmd_wait(args) -> int:
     who = ops.who_is(e, _terminal())
     if who is None and not args.done:
         raise EnsembleError(msg("wait_member"))
-    result = wait.run(e, who, timeout=args.timeout, follow=args.follow, done=args.done)
+    invocation = usage.current.get()
+    try:
+        result = wait.run(e, who, timeout=args.timeout, follow=args.follow, done=args.done)
+    except (SystemExit, KeyboardInterrupt) as err:
+        if args.follow and invocation is not None and (
+            isinstance(err, KeyboardInterrupt) or err.code in wait.SIGNAL_EXITS
+        ):
+            invocation.outcome = "wait_signal"
+        raise
     _remind(e, who)
-    if result == wait.EXIT_TIMEOUT and (invocation := usage.current.get()) is not None:
+    if result == wait.EXIT_TIMEOUT and invocation is not None:
         invocation.outcome = "wait_timeout"
     return result
 

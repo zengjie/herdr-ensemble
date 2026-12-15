@@ -22,6 +22,9 @@ from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_ta
 AVAILABLE = ("idle", "done")
 RETRY_AFTER_TIMEOUT = 15
 RETRY_AFTER_PROGRESS = 60
+# hc send 报 started=false（几秒内没变成 working）时，多久后重发；之后每次加倍，最多到上限。
+RETRY_UNSTARTED = 30
+RETRY_UNSTARTED_MAX = 240
 SCOPE_CONFIRM_COOLDOWN = 24 * 60 * 60
 
 
@@ -83,6 +86,7 @@ class Delivery:
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
         self._label_conflicts: set[tuple[str, str, str]] = set()
+        self._unconfirmed: dict[str, tuple[str, int]] = {}  # 成员 -> 送出但它没开始干活的（终端, seq）
 
     def check_labels(self, conductor: str, conductor_info: dict | None) -> None:
         if self.ens.meta().get("ended"):
@@ -366,6 +370,7 @@ class Delivery:
         if stop_notice is None:
             self.check_scope()
         self._read_new_posts()
+        self._log_confirmed()
         if not self._mentions:
             return 0
         members = self.ens.members()
@@ -401,6 +406,20 @@ class Delivery:
             low = min(floors)
             self._mentions = [p for p in self._mentions if p["seq"] > low]
         return sent
+
+    def _log_confirmed(self) -> None:
+        """之前送出但没确认的通知，等成员读到那条帖子或开始新回合后，记一行已确认。"""
+        if not self._unconfirmed:
+            return
+        members = self.ens.members()
+        for name, (terminal, seq) in list(self._unconfirmed.items()):
+            m = members.get(name)
+            if not m or m["dismissed"] or m["terminal"] != terminal:
+                self._unconfirmed.pop(name)
+            elif not pending_send(m):
+                self._unconfirmed.pop(name)
+                if _floor(m) >= seq:
+                    log(msg("notice_confirmed", name, terminal, seq))
 
     def _notify(self, name: str, m: dict, pending: list[dict], *, stop_notice: int | None = None) -> bool:
         terminal = m["terminal"]
@@ -441,7 +460,8 @@ class Delivery:
             if prior and (not stopping or prior["seq"] >= stop_notice):
                 if now < prior["retry_at"]:
                     return False
-                if (turn, state) != (prior["turn"], prior["state"]) and now < prior["retry_by"]:
+                # 回合数变了才算它动过；done 变 idle 不算（codex 送进侧栏时就是这样）。
+                if turn != prior["turn"] and now < prior["retry_by"]:
                     prior["retry_at"] = prior["retry_by"]
                     self.ens.save_members(members)
                     return False
@@ -449,16 +469,21 @@ class Delivery:
             # Persist before send so a restart during hc's draft wait also reconciles the attempt.
             attempt = {"terminal": terminal, "seq": top, "turn": turn, "state": state,
                        "retry_at": now + SEND_TIMEOUT + RETRY_AFTER_TIMEOUT,
-                       "retry_by": now + SEND_TIMEOUT + RETRY_AFTER_PROGRESS}
+                       "retry_by": now + SEND_TIMEOUT + RETRY_AFTER_PROGRESS,
+                       "tries": (prior or {}).get("tries", 0) + 1}
             current["pending_send"] = attempt
             self.ens.save_members(members)
         text = agent_msg("notice_pushed") + rules.notice(pending)
-        error = None
+        error, result = None, {}
         try:
-            self.hc.send(terminal, text)
+            result = self.hc.send(terminal, text) or {}
         except HcError as err:
             error = err
         uncertain = error is not None and error.kind == "send_uncertain"
+        # hc 打完字几秒内没看到它变成 working：字可能进了别处（比如 codex 的侧栏），按没送到处理。
+        # started 为 null 表示这个程序不报状态，hc 判断不了，照旧当作送到。
+        unstarted = error is None and result.get("started") is False
+        delay = min(RETRY_UNSTARTED * 2 ** (attempt["tries"] - 1), RETRY_UNSTARTED_MAX)
         with self.ens.lock():
             members = self.ens.members()
             current = members.get(name)
@@ -468,9 +493,13 @@ class Delivery:
                     now = time.time()
                     attempt.update(retry_at=now + RETRY_AFTER_TIMEOUT, retry_by=now + RETRY_AFTER_PROGRESS)
                     current["pending_send"] = attempt
+                elif unstarted and pending_send(current):
+                    now = time.time()
+                    attempt.update(retry_at=now + delay, retry_by=now + delay + RETRY_AFTER_PROGRESS)
+                    current["pending_send"] = attempt
                 else:
                     current.pop("pending_send")
-                if error is None:
+                if error is None and not unstarted:
                     current["last_nudged_seq"] = max(current["last_nudged_seq"], top)
                     current["last_push"] = {"terminal": terminal, "seq": top}
                 self.ens.save_members(members)
@@ -478,7 +507,13 @@ class Delivery:
             log(msg("send_unconfirmed", name, terminal, top) if uncertain
                 else msg("delivery_failed", name, terminal, error.kind))
             return False
-        log(msg("notified", name, terminal, msg("separator").join('#' + str(p['seq']) for p in pending)))
+        seqs = msg("separator").join('#' + str(p['seq']) for p in pending)
+        if unstarted:
+            self._unconfirmed[name] = (terminal, top)
+            log(msg("notice_unstarted", name, terminal, seqs, delay))
+            return True
+        self._unconfirmed.pop(name, None)
+        log(msg("notified", name, terminal, seqs))
         return True
 
     @staticmethod

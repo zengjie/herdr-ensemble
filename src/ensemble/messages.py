@@ -641,6 +641,15 @@ MESSAGES = {
         "en": 'Delivery of the notice through #{2} to {0} ({1}) is unconfirmed. Delivery will recheck.',
     },
     "notified": {"zh": '已通知 {0}（{1}）：{2}', "en": 'Notified {0} ({1}) about {2}'},
+    "notice_unstarted": {
+        "zh": '已送出给 {0}（{1}）：{2}，但它几秒内没开始干活，尚未确认收到；{3} 秒后它还没读就重发',
+        "en": 'Sent {0} ({1}) {2}, but it did not start working, so delivery is unconfirmed. '
+              'Will resend in {3}s if it has not read them.',
+    },
+    "notice_confirmed": {
+        "zh": '{0}（{1}）已读到 #{2}，之前未确认的通知已确认',
+        "en": '{0} ({1}) has read through #{2}. The unconfirmed notice is confirmed.',
+    },
     "already_running": {
         "zh": '合奏 {0} 已经有投递进程在运行（进程号 {1}），不再起第二个',
         "en": 'Delivery is already running for {0} (PID {1}).',

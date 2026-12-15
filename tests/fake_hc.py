@@ -85,7 +85,12 @@ def main():
                     if send_timeout == "processed":
                         t["turn"] += 1
                         t["status"]["state"] = "done"
-                    out = {"started": True}
+                    # send_unstarted：这个终端接下来几次 send 报 started=false，模拟字进了侧栏、没开始回合
+                    unstarted = st.get("send_unstarted", {})
+                    started = not unstarted.get(target)
+                    if not started:
+                        unstarted[target] -= 1
+                    out = {"started": started, "status": state, "turn": t.get("turn", 0)}
             elif cmd == "read":
                 app = (t.get("status") or {}).get("app")
                 screens = {

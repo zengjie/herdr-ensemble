@@ -919,3 +919,75 @@ def test_agy_idle_at_turn_zero_needs_finished_answer(w, monkeypatch):
     w.set_status(term, "idle", turn=0)
     assert len(once(w)) == 1
     assert once(w) == []
+
+
+def test_notice_that_starts_no_turn_is_resent_until_the_member_reads(w, monkeypatch, capsys):
+    """codex 的侧栏有焦点时，hc send 打的字进不了输入框，hc 报 started=false。"""
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "done", turn=1)
+    w.ok("post", "@parser look")
+    w.hc_edit(lambda st: st.update(send_unstarted={term: 2}))
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc(), recheck=0)
+    assert d.deliver_once() == 1
+    saved = w.members()["parser"]
+    # 没确认：游标不动，状态里能看到，日志写「已送出」而不是「已通知」
+    assert "last_push" not in saved and saved["last_nudged_seq"] == 1
+    assert saved["pending_send"]["retry_at"] == 1000 + delivery.RETRY_UNSTARTED
+    out = capsys.readouterr().out
+    assert "已送出" in out and "已通知" not in out
+    assert "尚未确认" in w.ok("status")
+    # 送进侧栏后 codex 从 done 变成 idle，回合数没变，这不算它动过
+    w.set_status(term, "idle", turn=1)
+    clock[0] += delivery.RETRY_UNSTARTED - 1
+    assert d.deliver_once() == 0
+    clock[0] += 2
+    assert d.deliver_once() == 1 and len(w.calls("send")) == 2
+    # 第二次也没开始：间隔加倍
+    assert w.members()["parser"]["pending_send"]["retry_at"] == clock[0] + 2 * delivery.RETRY_UNSTARTED
+    clock[0] += 2 * delivery.RETRY_UNSTARTED + 1
+    assert d.deliver_once() == 1 and len(w.calls("send")) == 3
+    saved = w.members()["parser"]
+    assert "pending_send" not in saved and saved["last_push"]["seq"] == 2
+    assert "已通知" in capsys.readouterr().out
+    clock[0] += 1000
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 3
+
+
+def test_unstarted_notice_is_confirmed_by_reading_or_given_time_after_a_turn(w, monkeypatch, capsys):
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "idle", turn=1)
+    w.ok("post", "@parser look")
+    w.hc_edit(lambda st: st.update(send_unstarted={term: 1}))
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc(), recheck=0)
+    assert d.deliver_once() == 1
+    attempt = w.members()["parser"]["pending_send"]
+    # 它其实收到了，只是开始得慢：回合数变了，就等到 retry_by 再说
+    w.set_status(term, "idle", turn=2)
+    clock[0] = attempt["retry_at"] + 1
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 1
+    w.ok("read", term=term)
+    capsys.readouterr()
+    assert d.deliver_once() == 0
+    assert "已读到 #2" in capsys.readouterr().out
+    assert "尚未确认" not in w.ok("status")
+    clock[0] = attempt["retry_by"] + 1
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 1
+
+
+def test_send_result_without_started_counts_as_delivered(w, monkeypatch):
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "idle", turn=1)
+    w.ok("post", "@parser look")
+    hc = Hc()
+    monkeypatch.setattr(hc, "send", lambda terminal, text: {"started": None, "status": "idle", "turn": 1})
+    d = delivery.Delivery(store.Ensemble(w.dir), hc, recheck=0)
+    assert d.deliver_once() == 1
+    saved = w.members()["parser"]
+    assert "pending_send" not in saved and saved["last_push"]["seq"] == 2

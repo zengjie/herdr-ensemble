@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import os
@@ -6,10 +7,37 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """早于所有 fixture 记录进程状态，包括其他 fixture 依赖的 monkeypatch。"""
+    from ensemble import store
+
+    clocks = {name: getattr(time, name) for name in ("sleep", "time", "monotonic")}
+    item._process_state = dict(os.environ), clocks, store.state_root()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """等 fixture 还原后再检查。环境变量只报名字。"""
+    from ensemble import store
+
+    yield
+    before, clocks, root = item._process_state
+    changed = [f"time.{name}" for name, fn in clocks.items() if getattr(time, name) is not fn]
+    changed.extend(sorted(name for name in before.keys() | os.environ.keys()
+                          if name != "PYTEST_CURRENT_TEST" and before.get(name) != os.environ.get(name)))
+    if store.state_root() != root:
+        changed.append("store.state_root()")
+    if changed:
+        pytest.fail("测试结束后未还原：" + ", ".join(changed))
+
 
 @pytest.fixture(autouse=True)
 def isolated_git_and_home(monkeypatch, tmp_path_factory):
@@ -106,9 +134,14 @@ class World:
         return json.loads(self.hc_state.read_text())
 
     def hc_edit(self, fn):
-        st = self.hc()
-        fn(st)
-        self.hc_state.write_text(json.dumps(st))
+        # fake_hc.py 连 get 都会写回调用记录，两边必须锁住整个读改写过程。
+        with open(str(self.hc_state) + ".lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            st = self.hc()
+            fn(st)
+            tmp = Path(str(self.hc_state) + ".tmp")
+            tmp.write_text(json.dumps(st))
+            tmp.replace(self.hc_state)
 
     def calls(self, cmd):
         return [c for c in self.hc()["calls"] if c["argv"][0] == cmd]

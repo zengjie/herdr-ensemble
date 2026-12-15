@@ -105,17 +105,24 @@ def test_retry_after_three_ticks_and_sleep_only_after_last_alert(w, monkeypatch)
 
 def test_change_allows_early_repeat_but_three_is_limit(w, monkeypatch):
     d, worker = setup_delivery(w, monkeypatch)
+
+    rounds = []
+
+    def check(t):
+        d.check_stall(t)
+        rounds.append((t, d._history, [p["seq"] for p in reports(w)]))
+
     w.ok("post", "完成", term=worker)
-    d.check_stall(0)
-    d.check_stall(10)
+    check(0)
+    check(10)
     w.set_status(worker, "error")
-    d.check_stall(20)
+    check(20)
     w.ok("post", "有进展吗")
-    d.check_stall(30)
-    assert len(reports(w)) == 3
+    check(30)
+    assert len(reports(w)) == 3, rounds
     w.set_status(worker, "idle")
-    d.check_stall(40)
-    assert len(reports(w)) == 3
+    check(40)
+    assert len(reports(w)) == 3, rounds
 
 
 def test_long_work_does_not_go_dormant(w, monkeypatch):

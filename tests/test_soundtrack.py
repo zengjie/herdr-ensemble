@@ -4,8 +4,10 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -171,7 +173,8 @@ def test_daily_motif_and_handoff(w, score, monkeypatch):
         w.ok(*shlex.split(re.search(r"run `(ens quip [^`]+)`", text)[1])[1:])
 
     monkeypatch.setattr(share, "_online", lambda e: True)
-    monkeypatch.setattr(share.time, "sleep", respond)
+    # subprocess.wait 也会调用 time.sleep，只有分享流程的等待才应触发交接。
+    monkeypatch.setattr(share, "time", SimpleNamespace(monotonic=time.monotonic, sleep=respond))
     w.ok("share", "-e", e.id, "--score", "lofi", "--yes", "--ask", term=None)
     assert score()[3][2].startswith("A silver bell ")
 

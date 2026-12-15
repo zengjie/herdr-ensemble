@@ -32,9 +32,9 @@ def reports(home):
     return [p for p in home.posts() if p.get("kind") == "watch"]
 
 
-def add_member(w, e):
-    w.ok("add", "dev", "--agent", "codex", "-e", e.id, "Test the watch", term="t2")
-    return e.members()["dev"]["terminal"]
+def add_member(w, e, name="dev"):
+    w.ok("add", name, "--agent", "codex", "-e", e.id, "Test the watch", term="t2")
+    return e.members()[name]["terminal"]
 
 
 @pytest.mark.parametrize("kind, summary", [
@@ -49,7 +49,8 @@ def test_each_signal_posts_once_to_watching_board(w, setup_watch, monkeypatch, k
     home, other = setup_watch
     member = add_member(w, other) if kind in ("startup", "return", "unread") else None
     if kind == "failure":
-        assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+        for _ in range(3):
+            assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
     elif kind == "startup":
         w.hc_edit(lambda s: s["terminals"][member].update(
             records={"startup/update": {"state": "blocked", "updated_at": NOW}}))
@@ -87,12 +88,14 @@ def test_each_signal_posts_once_to_watching_board(w, setup_watch, monkeypatch, k
 def test_quiet_off_own_conductor_interval_and_status(w, setup_watch, monkeypatch):
     home, other = setup_watch
     monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
-    assert w.ens("accept", "-e", home.id, "E-999")[0] == 1
+    for _ in range(3):
+        assert w.ens("accept", "-e", home.id, "E-999")[0] == 1
     watch.check(home, Hc(), NOW)
     assert reports(home) == []
     assert "已开启" in w.ok("status", "-e", home.id)
     assert ops.now() in w.ok("watch", "status", "-e", home.id)
-    assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+    for _ in range(3):
+        assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
     watch.check(home, Hc(), NOW + 59)
     assert reports(home) == []
     assert watch.state(home)["last_run"] == NOW
@@ -109,6 +112,49 @@ def test_quiet_off_own_conductor_interval_and_status(w, setup_watch, monkeypatch
     assert watch.state(home)["enabled"]
 
 
+def test_failure_crosses_threshold_and_stays_reported_after_restart(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
+    member = add_member(w, other)
+
+    for count in (1, 2, 3):
+        now = NOW + (count - 1) * 60
+        monkeypatch.setattr(time, "time", lambda: now)
+        assert w.ens("post", "-e", other.id, "@nobody check", term=member)[0] == 1
+        assert f"post [unknown_mention] ×{count}" in w.ok("survey", "-e", other.id, "--since", "70m")
+        watch.check(store.Ensemble(home.path), Hc(), now)
+        assert len(reports(home)) == (1 if count == 3 else 0)
+
+    notice, = reports(home)
+    assert f"/dev ({member}) — post [unknown_mention] ×3" in notice["text"]
+    watch.check(store.Ensemble(home.path), Hc(), NOW + 180)
+    assert reports(home) == [notice]
+
+
+@pytest.mark.parametrize("third_caller", [True, False])
+def test_failure_from_different_callers(w, setup_watch, monkeypatch, third_caller):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
+    dev = add_member(w, other)
+    writer = add_member(w, other, "writer")
+    for term in ("t2", dev):
+        assert w.ens("post", "-e", other.id, "@nobody check", term=term)[0] == 1
+    watch.check(home, Hc(), NOW)
+    assert not reports(home)
+
+    assert w.ens("post", "-e", other.id, "@nobody check", term=writer if third_caller else dev)[0] == 1
+    w.ok("dismiss", "writer", "--force", "-e", other.id, term="t2")
+    watch.check(home, Hc(), NOW + 60)
+    if not third_caller:
+        assert not reports(home)
+        return
+    notice, = reports(home)
+    assert "post [unknown_mention] ×3" in notice["text"]
+    assert f"{other.id}/conductor (t2)" in notice["text"]
+    assert f"{other.id}/dev ({dev})" in notice["text"]
+    assert f"{other.id}/writer —" in notice["text"]
+
+
 def test_failure_growth_clearing_and_restart(w, setup_watch, monkeypatch):
     home, other = setup_watch
     monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
@@ -116,7 +162,8 @@ def test_failure_growth_clearing_and_restart(w, setup_watch, monkeypatch):
     def fail():
         assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
 
-    fail()
+    for _ in range(3):
+        fail()
     watch.check(home, Hc(), NOW)
     initial, = reports(home)
     for _ in range(watch.FAILURE_GROWTH - 1):
@@ -125,19 +172,21 @@ def test_failure_growth_clearing_and_restart(w, setup_watch, monkeypatch):
     assert reports(home) == [initial]
     fail()
     watch.check(home, Hc(), NOW + 120)
-    assert len(reports(home)) == 2 and "×4" in reports(home)[-1]["text"]
+    assert len(reports(home)) == 2 and "×6" in reports(home)[-1]["text"]
     watch.check(home, Hc(), NOW + 4201)
     assert len(reports(home)) == 2 and not watch.state(home)["reported"]
     monkeypatch.setattr(time, "time", lambda: NOW + 4201)
-    fail()
+    for _ in range(3):
+        fail()
     watch.check(home, Hc(), NOW + 4261)
-    assert len(reports(home)) == 3 and "×1" in reports(home)[-1]["text"]
+    assert len(reports(home)) == 3 and "×3" in reports(home)[-1]["text"]
 
 
 def test_coalesces_and_recovers_post_if_stopped_before_saving(w, setup_watch):
     home, other = setup_watch
     w.hc_edit(lambda s: s["terminals"]["t2"].update(state="finished", finished_ms=NOW * 1000))
-    assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+    for _ in range(3):
+        assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
     before = watch.state(home)
     watch.check(home, Hc(), NOW)
     notice, = reports(home)

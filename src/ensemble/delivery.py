@@ -617,7 +617,8 @@ def run(ens: Ensemble) -> int:
     lock = threading.Lock()
     watchers = []
     try:
-        pid_file.write_text(str(os.getpid()))
+        # 状态查询和重启会并发读这个文件，不能先让它们看到空文件。
+        ens._write(pid_file.name, os.getpid())
         conductor = ens.members()[CONDUCTOR]["terminal"]
         # 成员的终端都带 ensemble=<id> 标签；指挥的终端不是 ens 起的，没有这个标签，单独订阅
         for args in (["--label", f"ensemble={ens.id}"], ["--terminal", conductor]):

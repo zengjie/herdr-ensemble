@@ -19,6 +19,7 @@ REMIND_AFTER = 24 * 60 * 60
 REVIEW_INTERVAL = 6 * 60 * 60
 REVIEW_POSTS = 40
 RECENTLY_ENDED = 7 * 24 * 60 * 60
+FAILURE_THRESHOLD = 3
 FAILURE_GROWTH = 3
 TERMINAL_SIGNALS = {"without_conductor", "startup_dialogs", "unread_mentions"}
 
@@ -156,10 +157,13 @@ def _signals(report):
 
     def location(ens_id, name, terminal=None):
         terminal = terminal or terminals.get(ens_id, {}).get(name)
-        return f"{ens_id}/{name} ({terminal or 'terminal unknown'})"
+        address = f"{ens_id}/{name}"
+        return f"{address} ({terminal})" if terminal else address
 
     for row in report["failures"]:
         callers = row["callers"]
+        if len(callers) < FAILURE_THRESHOLD and all(c["count"] < FAILURE_THRESHOLD for c in callers):
+            continue
         ens_id = callers[0]["ensemble"]
         if ens_id not in terminals:
             continue

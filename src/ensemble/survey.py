@@ -8,7 +8,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 
-from . import agents, ops, store, usage, wait
+from . import ops, store, usage, wait
 from .hc import Hc, HcError
 from .messages import msg
 
@@ -44,23 +44,14 @@ def _age(now: float, value) -> int | None:
 def _startup(hc: Hc, roster: list, cutoff: float, now: float) -> list[dict]:
     waiting = []
     for ens_id, name, member in roster:
-        info = hc.get(member["terminal"]) or {}
-        if info.get("state") != "live":
-            continue
-        dialogs = {key: record for key, record in (info.get("records") or {}).items()
-                   if key.startswith("startup/") and record.get("state") == "blocked"}
-        if agents.trust_prompt(info) == member.get("agent") and member.get("agent"):
-            dialogs.setdefault("startup/trust", info.get("status") or {})
-        for key, record in dialogs.items():
-            note = member.get("startup_prompt") or {}
-            observed = (record.get("updated_at") or record.get("at")
-                        or (note.get("at") if key == "startup/trust" and note.get("kind") == "trust" else None))
-            if cutoff != float("-inf"):
-                stamp = _timestamp(observed)
-                if stamp is None or not cutoff <= stamp <= now:
-                    continue
-            waiting.append({"ensemble": ens_id, "member": name, "dialog": key,
-                            "age_seconds": _age(now, observed)})
+        dialog = ops.startup_dialog(ens_id, name, member, hc.get(member["terminal"]) or {})
+        if dialog:
+            stamp = _timestamp(dialog["at"])
+            # A prompt without a timestamp may have been first observed by this check.
+            if stamp is not None and cutoff <= min(now, stamp):
+                waiting.append({"ensemble": ens_id, "member": name, "dialog": f"startup/{dialog['kind']}",
+                                "terminal": dialog["terminal"], "age_seconds": _age(now, stamp),
+                                **({"cwd": dialog["cwd"]} if "cwd" in dialog else {})})
     return waiting
 
 
@@ -227,6 +218,10 @@ def _elapsed(seconds: int | None) -> str:
     return msg("survey_hours", seconds // 3600, (seconds % 3600) // 60)
 
 
+def dialog_line(name: str, kind: str, terminal: str, age: int | None) -> str:
+    return msg("terminal_dialog", name, msg(f"dialog_{kind}"), _elapsed(age), terminal)
+
+
 def print_report(report: dict) -> None:
     found = False
     for key, items in report.items():
@@ -251,6 +246,9 @@ def print_report(report: dict) -> None:
             elif key == "nearby_openings":
                 print(f"  {row['directory']} | ×{row['count']} | {row['first_started']} – {row['last_started']}"
                       f" | {' / '.join(row['ensembles'])}")
+            elif key == "startup_dialogs":
+                print("  " + dialog_line(f"{row['ensemble']}/{row['member']}", row["dialog"].split("/")[1],
+                                         row["terminal"], row["age_seconds"]))
             else:
                 reference = " ".join(str(row[field]) for field in ("ensemble", "member", "dialog", "task") if field in row)
                 if "post" in row:

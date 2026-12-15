@@ -100,11 +100,33 @@ def remove(cwd, member, force=False):
     _git(cwd, "branch", "-D", member["branch"])
 
 
-def _check(path, command):
-    if command:
-        result = subprocess.run(command, cwd=path, shell=True)
-        if result.returncode:
-            raise EnsembleError(msg("check_failed", result.returncode, command))
+def _check(path, command, result):
+    if not command:
+        result["status"] = "skipped"
+        return
+    try:
+        code = subprocess.run(command, cwd=path, shell=True).returncode
+    except OSError:
+        result["status"] = "start_failed"
+        raise
+    except KeyboardInterrupt:
+        result["status"] = "interrupted"
+        raise
+    result.update(status="exited", exit_code=code)
+    if code:
+        raise EnsembleError(msg("check_failed", code, command))
+
+
+def check_text(result):
+    if result["status"] == "exited":
+        code = result["exit_code"]
+        return msg("land_check_failed_exit" if code else "land_check_exit", code)
+    return msg({
+        "skipped": "skipped",
+        "not_run": "land_check_not_run",
+        "start_failed": "land_check_start_failed",
+        "interrupted": "land_check_interrupted",
+    }[result["status"]])
 
 
 def _describe(path):
@@ -125,6 +147,7 @@ def land(cwd, member, command, record):
     path, base = member["workspace"], member["base_branch"]
     stage = msg("preflight")
     advice = msg("verify_advice", base)
+    evidence = None
     try:
         _verify(member)
         if _branch(cwd) != base:
@@ -152,7 +175,12 @@ def land(cwd, member, command, record):
             raise EnsembleError(msg("no_commits"))
         stage = msg("before_check")
         advice = msg("fix_advice")
-        _check(path, command)
+        evidence = {
+            "target_sha": head, "merged": False,
+            "before_check": {"status": "not_run"},
+            "after_check": {"status": "not_run"},
+        }
+        _check(path, command, evidence["before_check"])
         _verify(member)
         if _dirty(path) or _git(path, "rev-parse", "HEAD") != head:
             raise EnsembleError(msg("member_changed"))
@@ -161,16 +189,15 @@ def land(cwd, member, command, record):
         if _branch(cwd) != base or _git(cwd, "rev-parse", "HEAD") != target:
             raise EnsembleError(msg("base_changed"))
         _git(cwd, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", head)
+        evidence["merged"] = True
         stage = msg("after_check")
         advice = msg("merged_advice", base, head)
-        status = msg("passed") if command else msg("skipped")
-        summary = msg("merged", member['branch'], base, head, status)
-        try:
-            _check(cwd, command)
-        except (EnsembleError, OSError):
-            record(summary + msg("failed_check"), target, head)
-            raise
-        record(summary + status, target, head)
-        return summary + status
+        _check(cwd, command, evidence["after_check"])
     except (EnsembleError, OSError) as err:
         raise EnsembleError(msg("land_failed", stage, err, _describe(path), _describe(cwd), advice)) from err
+    finally:
+        if evidence is not None:
+            summary = msg("land_merged" if evidence["merged"] else "land_stopped", member["branch"], base, head,
+                          check_text(evidence["before_check"]), check_text(evidence["after_check"]))
+            record(summary, target, evidence)
+    return summary

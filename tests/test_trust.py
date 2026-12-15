@@ -30,9 +30,9 @@ def test_explicit_user_confirmation_only(w, agent, status, records, keys):
     t = w.members()["dev"]["terminal"]
     out = w.ok("trust", "dev", "--user", "-e", w.dir.name, term=None)
     assert "dev" in out and str(w.workdir.resolve()) in out
-    assert w.calls("keys")[0]["argv"] == ["keys", "--json", t, *keys]
+    assert [c["argv"] for c in w.calls("keys")] == [["keys", "--json", t, key] for key in keys]
     assert w.ens("trust", "dev", "--user")[0]
-    assert len(w.calls("keys")) == 1
+    assert len(w.calls("keys")) == len(keys)
     assert w.tasks()["E-1"]["state"] == "claimed"
     assert "startup_prompt" not in w.members()["dev"]
     assert w.board()[-1]["automatic"] is False
@@ -46,7 +46,7 @@ def test_automatic_workspace_trust_is_recorded_in_english(w, agent, status, reco
     assert store.Ensemble(w.dir).meta()["trust_workspace"] is True
     out = add(w, agent, status, records)
     assert "automatic for the ensemble folder" in w.ok("status")
-    assert w.calls("keys")[0]["argv"][3:] == keys
+    assert [c["argv"][3] for c in w.calls("keys")] == keys
     assert "startup_prompt" not in w.members()["dev"]
     post = w.board()[-1]
     assert post["automatic"] and post["member"] == "dev" and post["cwd"] == str(w.workdir.resolve())
@@ -86,7 +86,7 @@ def test_other_folder_waits_for_user(w, bulk):
     assert w.members()["dev"]["startup_prompt"]["cwd"] == outside
     name = () if bulk else ("dev",)
     w.ok("trust", *name, "--user", "-e", w.dir.name, term=None)
-    assert len(w.calls("keys")) == 1
+    assert [c["argv"][3] for c in w.calls("keys")] == ["down", "enter"]
     assert w.board()[-1]["cwd"] == outside and not w.board()[-1]["automatic"]
 
 
@@ -94,7 +94,7 @@ def test_unconfirmed_result_is_not_reported_as_approved(w):
     w.ok("new", "--ask-trust", "Test")
     add(w, "claude", CLAUDE, {}, keys_stuck=True)
     code, _, err = w.ens("trust", "dev", "--user")
-    assert code and "仍" in err and len(w.calls("keys")) == 1
+    assert code and "仍" in err and len(w.calls("keys")) == 2
     assert len(w.board()) == 1 and w.tasks()["E-1"]["state"] == "claimed"
 
 
@@ -194,13 +194,13 @@ def test_bulk_trust_from_another_terminal(w, lang):
     assert not w.calls("keys")
     dev = w.members()["dev"]["terminal"]
     w.ok(*command.split()[1:], term=None)
-    assert [call["argv"][2:] for call in w.calls("keys")] == [[late, "enter"], [dev, "down", "enter"]]
+    assert [call["argv"][2:] for call in w.calls("keys")] == [[late, "enter"], [dev, "down"], [dev, "enter"]]
     assert [(p["member"], p["automatic"]) for p in w.board() if p["kind"] == "trust"] == [
         ("late", False), ("dev", False)
     ]
     assert "ens trust " not in w.ok("status")
     w.ok(*command.split()[1:], term=None)
-    assert len(w.calls("keys")) == 2
+    assert len(w.calls("keys")) == 3
 
 
 def test_bulk_trust_continues_after_rejected_codex_selection(w):
@@ -210,6 +210,77 @@ def test_bulk_trust_continues_after_rejected_codex_selection(w):
     code, out, err = w.ens("trust", "--user", "-e", w.dir.name, term=None)
     assert code and "dev" in out and "hc attach" in err
     assert [call["argv"][2:] for call in w.calls("keys")] == [
-        [w.members()["dev"]["terminal"], "down", "enter"]
+        [w.members()["dev"]["terminal"], key] for key in ["down", "enter"]
     ]
     assert w.members()["codex"]["startup_prompt"]["kind"] == "trust"
+
+
+def card(w):
+    import json
+
+    m = w.members()["dev"]
+    sp = m["startup_prompt"]
+    return json.dumps([m["terminal"], m["agent"], m["workspace"], sp["cwd"], sp["at"]])
+
+
+def test_card_identity_and_wrapped_selection(w):
+    import json
+
+    w.ok("new", "--ask-trust", "Test")
+    add(w, "codex", None, CODEX, screen="› 1. Tr\nust and\n continue")
+    args = ("trust", "dev", "--user", "--card")
+    original = card(w)
+    for i, value in enumerate(["t999", "claude", "/work2", "/work2", 1]):
+        changed = json.loads(original)
+        changed[i] = value
+        assert w.ens(*args, json.dumps(changed))[0]
+    assert not w.calls("keys")
+    w.ok(*args, original)
+    assert w.ens(*args, original)[0]
+    assert len(w.calls("keys")) == 1
+
+
+def test_focus_must_move_before_enter(w):
+    w.ok("new", "--ask-trust", "Test")
+    add(w, "claude", CLAUDE, {}, screen="❯ No, exit")
+    for _ in range(2):
+        assert w.ens("trust", "dev", "--user", "--card", card(w))[0]
+    assert [c["argv"][3:] for c in w.calls("keys")] == [["down"]]
+    assert not w.calls("kill")
+
+
+def test_lost_ack_prevents_second_view_replaying_keys(w, monkeypatch):
+    from ensemble.hc import Hc, HcError
+
+    w.ok("new", "--ask-trust", "Test")
+    add(w, "codex", None, CODEX, keys_stuck=True)
+    send = Hc.keys
+
+    def timeout(self, term, keys):
+        send(self, term, keys)
+        raise HcError("timeout", "timeout", 1)
+
+    monkeypatch.setattr(Hc, "keys", timeout)
+    for _ in range(2):
+        assert w.ens("trust", "dev", "--user", "--card", card(w))[0]
+    assert w.ens("trust", "dev", "--user")[0]
+    assert len(w.calls("keys")) == 1 and not w.calls("kill")
+
+
+def test_pi_wrapped_parent_is_not_project_trust():
+    from ensemble import agents
+
+    assert not agents.trust_selected("→ Trust\n parent folder (/tmp)", "→ Trust")
+    assert agents.trust_selected("→ Tr\nust\n Trust parent\n folder (/tmp)", "→ Trust")
+
+
+def test_changed_live_generation_and_path_reject_board_card(w):
+    w.ok("new", "--ask-trust", "Test")
+    add(w, "codex", None, CODEX)
+    term = w.members()["dev"]["terminal"]
+    original = card(w)
+    w.hc_edit(lambda s: s["terminals"][term]["records"]["startup/trust"].update(updated_at=1234))
+    assert w.ens("trust", "dev", "--user", "--card", original)[0]
+    w.hc_edit(lambda s: s["terminals"][term].update(records=CODEX, cwd=str(w.workdir)+"2"))
+    assert w.ens("trust", "dev", "--user", "--card", original)[0]
+    assert not w.calls("keys")

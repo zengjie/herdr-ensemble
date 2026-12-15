@@ -33,7 +33,7 @@ PRESETS = {
         "model": "--model {}", "effort": "--effort {}",
         "trust": {
             "status": {"app": "claude-code", "kind": "permission", "msg": "trust this folder", "state": "blocked"},
-            "yes": ["down", "enter"], "no": ["enter"],
+            "yes": ["down", "enter"], "no": ["enter"], "focus": ["❯ No, exit", "❯ Yes, I trust this folder"],
         },
     },
     "codex": {
@@ -43,7 +43,7 @@ PRESETS = {
         # 信任对话框出现之前退出；明写 workspace-write 后对话框正常出现（2026-12-13 实测）。
         "command": "codex --no-daemon --sandbox workspace-write --add-dir {state_dir}",
         "resume": "resume {}",
-        "trust": {"record": "startup/trust", "yes": ["enter"], "selected": "Trust"},
+        "trust": {"record": "startup/trust", "yes": ["enter"], "focus": ["› 1. Trust and continue"]},
         "worktree": "--add-dir {common_dir} --add-dir {git_dir}",
         "model": "--model {}",
         # codex 没有专门的命令行参数，思考强度通过覆盖配置项传
@@ -60,7 +60,7 @@ PRESETS = {
         "model_has_effort": r"-(none|low|medium|high|xhigh|max)$",
         "trust": {
             "status": {"app": "antigravity", "kind": "permission", "msg": "Trust this folder?", "state": "blocked"},
-            "yes": ["enter"], "no": ["down", "enter"],
+            "yes": ["enter"], "no": ["down", "enter"], "focus": ["> Yes, I trust this folder", "> No, exit"],
         },
         "context": {
             "file": "~/.gemini/antigravity-cli/conversations/{session_id}.db", "format": "sqlite",
@@ -74,7 +74,7 @@ PRESETS = {
         # 没有 no：选「不信任」后 pi 不退出，照样干活，只是不加载 .pi 里的配置，不符合「拒绝就退出」的语义。
         "trust": {
             "status": {"app": "pi", "kind": "permission", "msg": "Trust project folder?", "state": "blocked"},
-            "yes": ["enter"],
+            "yes": ["enter"], "focus": ["→ Trust"],
         },
         "context": {  # 读取代码在 context.py
             "file": "~/.pi/agent/sessions/--{cwd 去掉开头的 / 后把 / 换成 -}--/<时间>_{session_id}.jsonl",
@@ -98,6 +98,27 @@ PRESETS = {
         },
     },
 }
+
+
+def trust_selected(screen: str, expected: str) -> bool:
+    """Compare the focused option, allowing terminal wrapping even inside a word."""
+    lines = screen.splitlines()
+    markers = [i for i, line in enumerate(lines) if line.lstrip().startswith(expected[0])]
+    if len(markers) != 1:
+        return False
+    target = "".join(expected.split())
+    label = ""
+    for i, line in enumerate(lines[markers[0]:], markers[0]):
+        label += "".join(line.split())
+        if label == target:
+            # A narrow pi menu can wrap “Trust parent folder” immediately after “Trust”.
+            if expected == "→ Trust":
+                following = "".join("".join(lines[i + 1:]).split())
+                return following.startswith("Trustparentfolder")
+            return True
+        if not target.startswith(label):
+            break
+    return False
 
 
 def trust_prompt(info: dict) -> str | None:

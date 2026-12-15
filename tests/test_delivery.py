@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ensemble import conductor_activity, delivery, ops, store
+from ensemble import conductor_activity, delivery, hc as hc_module, ops, store
 from ensemble.hc import Hc
 
 
@@ -139,9 +139,199 @@ def test_failed_send_is_retried_next_round(w):
     real_get = d.hc.get
     d.hc.get = lambda t: (real_get(t), w.set_status(parser, "blocked", turn=1))[0]
     d.deliver_once()
+    assert len(w.calls("send")) == 1
     assert w.members()["parser"]["last_nudged_seq"] == 1
+    assert "pending_send" not in w.members()["parser"]
     w.set_status(parser, "idle", turn=1)
     assert len(once(w)) == 1
+
+
+def test_read_during_terminal_lookup_drops_read_mentions_and_rechecks_urgency(w, monkeypatch):
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "working", turn=1)
+    w.ok("post", "--urgent", "@parser change")
+    w.ok("post", "@parser ordinary")
+    hc = Hc()
+    d = delivery.Delivery(store.Ensemble(w.dir), hc, recheck=0)
+    real_get = hc.get
+
+    def read_first(target):
+        info = real_get(target)
+        assert "#2" in w.ok("read", term=term, env={"ENSEMBLE_READ_BUDGET": "1"})
+        assert w.members()["parser"]["last_read_seq"] == 2
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hc, "get", read_first)
+        assert d.deliver_once() == 0
+    assert not w.calls("send")
+    w.set_status(term, "idle", turn=2)
+    assert d.deliver_once() == 1
+    assert "#3" in w.calls("send")[0]["argv"][-1] and "#2" not in w.calls("send")[0]["argv"][-1]
+    w.ok("post", "@parser read while idle")
+
+    def read_all(target):
+        info = real_get(target)
+        w.ok("read", term=term)
+        return info
+
+    monkeypatch.setattr(hc, "get", read_all)
+    assert d.deliver_once() == 0
+    assert len(w.calls("send")) == 1
+
+
+def test_rotation_during_lookup_delivers_only_to_the_replacement(w, monkeypatch):
+    w.start()
+    old = w.add("parser")
+    w.set_status(old, "idle", turn=1)
+    w.ok("post", "@parser look")
+    hc = Hc()
+    d = delivery.Delivery(store.Ensemble(w.dir), hc, recheck=0)
+    real_get = hc.get
+
+    def rotate(target):
+        info = real_get(target)
+        w.ok("rotate", "parser", "--no-note")
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hc, "get", rotate)
+        assert d.deliver_once() == 0
+    new = w.members()["parser"]["terminal"]
+    assert new != old and not w.calls("send")
+    w.set_status(new, "idle", turn=1)
+    assert d.deliver_once() == 1
+    assert w.calls("send")[0]["argv"][-2] == new
+
+
+@pytest.mark.parametrize("identity", [
+    {"labels": {"ensemble": "other", "ensemble.name": "parser"}},
+    {"labels": {"ensemble.name": "someone-else"}},
+    {"status": {"app": "codex", "state": "idle"}},
+    {"foreground": {"argv": ["/opt/bin/codex", "--resume"]}},
+])
+def test_live_identity_must_match_the_roster(w, identity):
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "idle", turn=1)
+    w.hc_edit(lambda st: st["terminals"][term].update(identity))
+    w.ok("post", "@parser look")
+    assert once(w) == []
+
+
+@pytest.mark.parametrize("outcome", ["processed", "missed"])
+def test_unconfirmed_send_survives_restart_and_reconciles_cursor_and_progress(w, monkeypatch, outcome):
+    w.ok("new", "--lang", "en", "Test")
+    term = w.add("parser")
+    w.set_status(term, "idle", turn=1)
+    w.ok("post", "@parser look")
+    w.hc_edit(lambda st: st.update(send_timeout={term: outcome}))
+    monkeypatch.setattr(hc_module, "SEND_TIMEOUT", 0.6)
+    e = store.Ensemble(w.dir)
+    assert delivery.Delivery(e, Hc(), recheck=0).deliver_once() == 0
+    saved = w.members()["parser"]
+    assert saved["last_read_seq"] == saved["last_nudged_seq"] == 1 and "last_push" not in saved
+    assert "is unconfirmed" in w.ok("status")
+    d = delivery.Delivery(e, Hc(), recheck=0)
+    w.ok("post", "--urgent", "@parser update")
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 1
+    timestamp = saved["pending_send"]["retry_at"] + 1
+    monkeypatch.setattr(delivery.time, "time", lambda: timestamp)
+    if outcome == "processed":
+        assert d.deliver_once() == 0  # A new turn gives the member longer to read.
+        assert len(w.calls("send")) == 1
+        w.ok("read", term=term)
+        timestamp = saved["pending_send"]["retry_by"] + 1
+        assert d.deliver_once() == 0
+        assert len(w.calls("send")) == 1
+    else:
+        assert d.deliver_once() == 1
+        assert len(w.calls("send")) == 2
+        text = w.calls("send")[-1]["argv"][-1]
+        assert "#2" in text and "#3" in text
+        assert d.deliver_once() == 0
+    assert "is unconfirmed" not in w.ok("status")
+
+
+def test_restart_while_send_is_in_flight_gives_the_member_time_to_read(w, monkeypatch):
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "idle", turn=1)
+    w.ok("post", "@parser look")
+    e, hc = store.Ensemble(w.dir), Hc()
+    real_send = hc.send
+
+    def interrupt(terminal, text):
+        real_send(terminal, text)
+        raise SystemExit
+
+    monkeypatch.setattr(hc, "send", interrupt)
+    with pytest.raises(SystemExit):
+        delivery.Delivery(e, hc).deliver_once()
+    d = delivery.Delivery(e, Hc(), recheck=0)
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 1
+    w.ok("read", term=term)
+    assert d.deliver_once() == 0 and len(w.calls("send")) == 1
+
+
+@pytest.mark.parametrize("kind, status, records, label", [
+    ("update", None, {"startup/update": {"state": "blocked", "msg": "private command"}}, "software update decision"),
+    ("trust", None, {"startup/trust": {"state": "blocked", "app": "codex"}}, "folder trust decision"),
+    ("unknown", None, {"startup/private command": {"state": "blocked"}}, "unclassified input"),
+    ("permission", {"state": "blocked", "kind": "permission", "msg": "private command"}, {}, "permission request"),
+    ("question", {"state": "blocked", "kind": "question", "msg": "private command"}, {}, "question"),
+])
+def test_late_dialog_is_one_current_item_while_another_member_works(w, kind, status, records, label):
+    w.ok("new", "--lang", "en", "Test")
+    term = w.add("parser", agent="codex")
+    busy = w.add("busy")
+    w.set_status(busy, "working", turn=1)
+    w.set_status(term, "idle", turn=0)
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc(), recheck=0)
+    d.check_startup()
+    assert "startup_prompt" not in w.members()["parser"]
+    w.hc_edit(lambda st: st["terminals"][term].update(status=status, records=records))
+    d.check_startup()  # No event and no unread mention are needed to discover it.
+    note = w.members()["parser"]["startup_prompt"]
+    assert note["kind"] == kind and note["terminal"] == term and note["at"]
+    assert ("cwd" in note) == (kind == "trust")
+    d.poke()
+    d.check_startup()
+    assert w.members()["parser"]["startup_prompt"] == note
+    output = w.ok("status")
+    assert label in output and output.count(f"hc attach {term}") == 1 and "private command" not in output
+    dialogs = json.loads(w.ok("survey", "--json"))["startup_dialogs"]
+    assert len(dialogs) == 1 and dialogs[0]["dialog"] == f"startup/{kind}" and dialogs[0]["terminal"] == term
+    assert "private command" not in json.dumps(note) + json.dumps(dialogs)
+    w.ok("post", "--urgent", "@parser next")
+    assert d.deliver_once() == 0 and not w.calls("send") and not w.calls("keys")
+    w.hc_edit(lambda st: st["terminals"][term].update(status={"state": "working"}, records={}, turn=1))
+    d.poke()
+    d.check_startup()
+    assert "startup_prompt" not in w.members()["parser"]
+    assert f"hc attach {term}" not in w.ok("status")
+    assert json.loads(w.ok("survey", "--json"))["startup_dialogs"] == []
+
+
+def test_rotation_during_dialog_lookup_does_not_record_or_answer_old_prompt(w, monkeypatch):
+    w.start()
+    old = w.add("parser", agent="codex")
+    w.hc_edit(lambda st: st["terminals"][old].update(records={"startup/trust": {"state": "blocked"}}))
+    hc = Hc()
+    real_get = hc.get
+    d = delivery.Delivery(store.Ensemble(w.dir), hc, recheck=0)
+
+    def rotate(target):
+        info = real_get(target)
+        w.ok("rotate", "parser", "--no-note")
+        return info
+
+    monkeypatch.setattr(hc, "get", rotate)
+    d.check_startup()
+    assert w.members()["parser"]["terminal"] != old
+    assert "startup_prompt" not in w.members()["parser"]
+    assert not w.calls("keys")
 
 
 def wait_for(cond, timeout=10):
@@ -161,7 +351,7 @@ def scope_reminders(w):
     return [p for p in w.board() if p.get("kind") == "scope_stale"]
 
 
-def test_stale_scope_reminds_once_and_restatement_resets_it(w, monkeypatch):
+def test_stale_scope_reminds_once_after_the_last_task_is_accepted(w, monkeypatch):
     # Ordering must still work when the scope updates and acceptances share a timestamp.
     monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:01:00")
     fields = ("--request", "Fix it", "--done-when", "Tests pass", "--left-out", "Skip art")
@@ -186,20 +376,68 @@ def test_stale_scope_reminds_once_and_restatement_resets_it(w, monkeypatch):
     first, = scope_reminders(w)
     assert first["agent"] == "场记" and first["mentions"] == ["conductor"]
     assert "Left out line may no longer be true" in first["text"]
+    assert "ens scope --confirm" in first["text"]
     assert "ens scope with --request, --done-when and --left-out" in first["text"]
     assert sent[0][0] == "t1" and f"#{first['seq']}" in sent[0][1]
     once(w)
     assert scope_reminders(w) == [first]
 
-    w.ok("scope", *fields)
-    once(w)
-    assert scope_reminders(w) == [first]
     last = w.add("last")
     w.ok("post", "@conductor [done] Fixed", term=last)
     w.ok("accept", "E-3")
     once(w)
+    assert scope_reminders(w) == [first]
+
+
+@pytest.mark.parametrize("confirm", [("--confirm",), (
+    "--request", "Fix more", "--done-when", "Both fixes pass", "--left-out", "Skip art",
+)])
+def test_confirmed_scope_waits_a_day_and_still_reminds_only_once(w, monkeypatch, confirm):
+    now = 1_800_000_000
+    monkeypatch.setattr(ops.time, "time", lambda: now)
+    w.ok("new", "Test", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", "Skip art")
+    dev = w.add("dev")
+    w.ok("post", "@conductor [done] Fixed", term=dev)
+    w.ok("accept", "E-1")
     once(w)
-    assert len(scope_reminders(w)) == 2
+    first, = scope_reminders(w)
+
+    w.ok("scope", *confirm)
+    confirmed = w.board()[-1]
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc())
+    d.check_scope()
+    assert scope_reminders(w) == [first]
+    next_dev = w.add("next")
+    w.ok("post", "@conductor [done] Fixed", term=next_dev)
+    w.ok("accept", "E-2")
+    now += 24 * 60 * 60 - 1
+    d.check_scope()
+    once(w)
+    assert scope_reminders(w) == [first]
+
+    now += 1
+    d.check_scope()
+    _, second = scope_reminders(w)
+    assert second["scope_seq"] == confirmed["seq"]
+    now += 24 * 60 * 60
+    once(w)
+    assert scope_reminders(w) == [first, second]
+
+
+def test_changed_left_out_can_remind_without_waiting_a_day(w):
+    w.ok("new", "Test", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", "Skip art")
+    w.ok("scope", "--confirm")
+    w.ok("scope", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", "Skip sound")
+    changed = w.board()[-1]
+    once(w)
+    assert not scope_reminders(w)
+
+    dev = w.add("dev")
+    w.ok("post", "@conductor [done] Fixed", term=dev)
+    w.ok("accept", "E-1")
+    once(w)
+    reminder, = scope_reminders(w)
+    assert reminder["scope_seq"] == changed["seq"]
 
 
 @pytest.mark.parametrize("left_out", [" Nothing. ", "无。"])

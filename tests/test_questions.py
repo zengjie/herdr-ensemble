@@ -67,3 +67,34 @@ def test_user_is_reserved_and_never_a_notification_target(w):
     w.ok("task", "布局")
     w.ok("post", "@user @dev 布局", "--task", "E-2")
     assert w.board()[-1]["mentions"] == ["dev"] and w.tasks()["E-2"]["owner"] == "dev"
+
+
+def test_two_views_answer_once_and_reject_stale_correction(w):
+    from concurrent.futures import ThreadPoolExecutor
+    from ensemble import ops
+
+    w.start()
+    w.ok("ask", "颜色？")
+    e = store.Ensemble(w.dir)
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(lambda _: ops.answer(e, "Q-1", "A", None, previous=0), range(2))
+    assert a == b and w.board() == [w.board()[0], a]
+    assert wait.pending(e, "conductor") == [a]
+    w.ok("answer", "--previous", str(a["seq"]), "Q-1", "B")
+    assert w.ens("answer", "--previous", str(a["seq"]), "Q-1", "C")[0]
+    assert w.ens("answer", "--previous", "0", "Q-1", "C")[0]
+    w.ok("answer", "Q-1", "A")
+    w.ok("answer", "Q-1", "A")
+    assert [p["text"] for p in w.board()[1:]] == ["A", "B", "A"]
+
+
+def test_board_cards(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js is needed for the Herdr board unit test")
+    subprocess.run(["node", Path(__file__).with_name("mod_cards.cjs"), tmp_path], check=True, timeout=10)

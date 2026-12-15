@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from . import agents, ops, roles, rules
+from . import agents, ops, roles, rules, workspace
 from .hc import Hc, HcError
 from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
@@ -164,24 +164,104 @@ def _line(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
-def _first_line(text: str, limit: int = 200) -> str:
-    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
-    return _line(first, limit)
+def _evidence(post: dict) -> str:
+    task = f" [{post['task']}]" if post.get("task") else ""
+    return f"#{post['seq']} {post['agent']}{task}: “{_line(post['text'], 500)}”"
 
 
 def recap(e: Ensemble) -> str:
     meta, members, posts = e.meta(), e.members(), e.posts()
     tasks = e.tasks()["tasks"]
+    active = {name: m for name, m in members.items() if not m.get("dismissed")}
+    present = {name: m for name, m in active.items() if name != CONDUCTOR}
+    briefs = {t["id"]: t.get("brief_seq") for t in tasks}
+    brief_seqs = set(briefs.values())
+    latest = {}
+    current = {}
+    mentions = {}
+    landings = {}
+    legacy_land = None
+    # Like ens status, count ordinary mentions since the recipient last posted.
+    for p in posts:
+        name, seq, task = p["agent"], p["seq"], p.get("task")
+        mentions.pop(name, None)
+        if not p.get("kind") and seq not in brief_seqs:
+            for recipient in p.get("mentions", ()):
+                if recipient in active:
+                    mentions.setdefault(recipient, []).append(p)
+        if name in present and leading_tag(p["text"]) in ("checkpoint", "handoff", "done"):
+            latest[name] = p
+            assignment = present[name].get("task")
+            brief_seq = briefs.get(assignment)
+            if task == assignment or (task is None and brief_seq is not None and seq > brief_seq):
+                current[name] = p
+        if p.get("kind") == "land":
+            if "target_sha" in p:
+                landings[p["member"], task] = p
+            else:
+                legacy_land = p
+
+    scope = meta.get("scope")
     out = [msg("recap_title", meta["title"], e.id, msg("ended_suffix") if meta.get("ended") else "", meta["cwd"],
-               meta.get("created", "-")),
-           msg("recap_cursor", e.last_seq(), members[CONDUCTOR]["last_read_seq"]), ""]
+               meta.get("created", "-"))]
+    if scope and all(field in scope for field in ("request", "done_when", "left_out")):
+        seq = scope.get("updated_seq")
+        source = msg("recap_scope_post", seq) if seq else msg("recap_scope_initial" if seq == 0 else "recap_scope")
+        out += [source, ops.scope_text(scope)]
+    else:
+        out.append(msg("recap_scope_missing"))
 
     asked = ops.questions(posts, include_answered=True)
+    pending = {q: p for q, p in asked.items() if "answer" not in p}
+    out += ["", msg("recap_pending", len(pending))]
+    for q, p in pending.items():
+        out.append(f"  {q} {_evidence(p)}")
+        if p.get("options"):
+            out.append(msg("recap_options", msg("separator").join(p["options"])))
+    if not pending:
+        out.append(msg("recap_none"))
+
+    reported = [t for t in tasks if t["state"] == "reported"]
+    out += ["", msg("recap_reported", len(reported))]
+    for t in reported:
+        ref = f"#{t['result_seq']}" if t.get("result_seq") else "-"
+        out.append(msg("recap_reported_task", t["id"], t.get("owner") or "-", ref, t["title"]))
+    if not reported:
+        out.append(msg("recap_none"))
+
+    out += ["", msg("recap_mentions")]
+    for name, pending_posts in mentions.items():
+        for p in pending_posts:
+            out.append(f"  {name} ← {_evidence(p)}")
+    if not mentions:
+        out.append(msg("recap_none"))
+
+    out += ["", msg("recap_members")]
+    for name, m in present.items():
+        post = current.get(name)
+        last = _evidence(post) if post else msg("recap_no_report")
+        if post is None and name in latest:
+            last = msg("recap_historical", _evidence(latest[name]))
+        program = m.get("agent") or "-"
+        if m.get("model") or m.get("effort"):
+            program += f" {m.get('model') or '-'}/{m.get('effort') or '-'}"
+        out.append(msg("recap_member", name, program, m.get("task") or "-", last))
+    if not present:
+        out.append(msg("recap_none"))
+
+    if landings or legacy_land:
+        out += ["", msg("recap_landings")]
+        for p in sorted(landings.values(), key=lambda p: p["seq"]):
+            out.append(msg("recap_land", p["seq"], p["member"], p.get("task") or "-", p["target_sha"],
+                           msg("recap_land_merged" if p["merged"] else "recap_land_stopped"),
+                           workspace.check_text(p["before_check"]), workspace.check_text(p["after_check"])))
+        if legacy_land:
+            out.append(msg("recap_land_legacy", legacy_land["seq"]))
+
     answered = {q: p for q, p in asked.items() if "answer" in p}
-    out.append(msg("recap_answered", len(answered)))
+    out += ["", msg("recap_answered", len(answered))]
     for q, p in answered.items():
-        task = f" [{p['task']}]" if p.get("task") else ""
-        out.append(f"  {q}{task} {_line(p['text'], 500)}")
+        out.append(f"  {q} {_evidence(p)}")
         if p.get("options"):
             out.append(msg("recap_options", msg("separator").join(p["options"])))
         out.append(msg("recap_answer", _line(p["answer"], 500)))
@@ -190,27 +270,12 @@ def recap(e: Ensemble) -> str:
 
     out += ["", msg("recap_tasks", len(tasks))]
     for t in tasks:
-        out.append(msg("recap_task", t["id"], t["state"], t["owner"] or "-", t["title"]))
+        out.append(msg("recap_task", t["id"], t["state"], t.get("owner") or "-", t["title"]))
     if not tasks:
         out.append(msg("recap_none"))
 
-    out += ["", msg("recap_members")]
-    present = [(n, m) for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
-    for name, m in present:
-        mine = [p for p in posts if p["agent"] == name and leading_tag(p["text"]) in ("done", "handoff")]
-        last = msg("recap_last", mine[-1]["seq"], _first_line(mine[-1]["text"])) if mine else msg("recap_no_report")
-        program = m["agent"] + (f" {m.get('model') or '-'}/{m.get('effort') or '-'}" if m.get("model") or m.get("effort") else "")
-        out.append(msg("recap_member", name, program, m["task"] or "-", last))
-    if not present:
-        out.append(msg("recap_none"))
-
-    pending = ops.questions(posts)
-    out += ["", msg("recap_pending", len(pending))]
-    for q, p in pending.items():
-        out.append(f"  {q} {_line(p['text'], 500)}")
-        if p.get("options"):
-            out.append(msg("recap_options", msg("separator").join(p["options"])))
-    if not pending:
-        out.append(msg("recap_none"))
+    conductor_read = members.get(CONDUCTOR, {}).get("last_read_seq")
+    if conductor_read is not None:
+        out += ["", msg("recap_cursor", posts[-1]["seq"] if posts else 0, conductor_read)]
     out += ["", msg("recap_next")]
     return "\n".join(out)

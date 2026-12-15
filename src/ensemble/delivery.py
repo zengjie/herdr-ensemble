@@ -16,10 +16,27 @@ import time
 
 from . import conductor_activity, context, limits, ops, rules, stall, wait
 from .messages import agent_msg, msg, using_language
-from .hc import Hc, HcError
+from .hc import SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
 
 AVAILABLE = ("idle", "done")
+RETRY_AFTER_TIMEOUT = 15
+RETRY_AFTER_PROGRESS = 60
+SCOPE_CONFIRM_COOLDOWN = 24 * 60 * 60
+
+
+def _floor(member: dict) -> int:
+    pushed = member.get("last_push", {})
+    pushed_seq = pushed["seq"] if pushed.get("terminal") == member["terminal"] else 0
+    return max(member["last_read_seq"], pushed_seq)
+
+
+def pending_send(member: dict) -> dict | None:
+    attempt = member.get("pending_send")
+    if (attempt and not member["dismissed"] and attempt["terminal"] == member["terminal"]
+            and attempt["seq"] > _floor(member)):
+        return attempt
+    return None
 
 
 def log(msg: str) -> None:
@@ -49,6 +66,7 @@ class Delivery:
         self._offset = 0                # 看板已经读到的字节位置
         self._mentions: list[dict] = []  # 只留带点名的帖子的 seq、agent、mentions、urgent
         self._next_check: dict[str, float] = {}
+        self._startup_checks: dict[str, tuple[str, float]] = {}
         self.wait_grace = float(os.environ.get("ENSEMBLE_WAIT_GRACE", "45"))
 
         self._stall_after = float(os.environ.get("ENSEMBLE_STALL_AFTER", stall.INTERVAL))
@@ -63,13 +81,17 @@ class Delivery:
         self._conductor_turn: int | None = None
         self._reminded_activity: int | None = None
         self._scope_board_size = None
+        self._scope_recheck_at: float | None = None
 
     def check_scope(self) -> None:
         # 范围更新、验收以及作废任务都会写看板。
         size = self.ens.board_path.stat().st_size
-        if size == self._scope_board_size:
+        if size == self._scope_board_size and (
+            self._scope_recheck_at is None or time.time() < self._scope_recheck_at
+        ):
             return
         with self.ens.lock(), using_language(self.lang):
+            self._scope_recheck_at = None
             self._remind_scope()
         self._scope_board_size = size
 
@@ -89,9 +111,15 @@ class Delivery:
             return
         if any(p.get("kind") == "scope_stale" and p.get("scope_seq") == version for p in posts):
             return
+        confirmed_at = scope.get("left_out_confirmed_at")
+        if confirmed_at is not None:
+            recheck_at = confirmed_at + SCOPE_CONFIRM_COOLDOWN
+            if time.time() < recheck_at:
+                self._scope_recheck_at = recheck_at
+                return
         text = (f"@{CONDUCTOR} The scope's Left out line may no longer be true. "
-                "Run ens scope with --request, --done-when and --left-out to update or restate the scope "
-                "and reset this reminder.")
+                "If the scope still holds, run ens scope --confirm. "
+                "To change it, run ens scope with --request, --done-when and --left-out.")
         ops._append(self.ens, self.ens.members(), msg("scribe"), text, kind="scope_stale", scope_seq=version)
 
     def check_conductor_work(self, now: float, info: dict | None) -> None:
@@ -227,7 +255,7 @@ class Delivery:
                 continue
             p = json.loads(line)
             # 换终端后，已通知但没读的点名可能已被清掉。只在增量里看到切换记录时重读一次。
-            if self._offset and p.get("kind") == "model":
+            if self._offset and p.get("kind") in ("model", "rotate", "conductor_back"):
                 self._offset = 0
                 self._mentions.clear()
                 self._next_check.clear()
@@ -248,6 +276,28 @@ class Delivery:
     def poke(self, terminal: str | None = None) -> None:
         """某个终端的状态变了：下一轮不必等 recheck，立刻重新问。"""
         self._next_check.clear()
+        self._startup_checks.clear()
+
+    def check_startup(self) -> None:
+        """Recheck starting or blocked members even when hc sends no event for a record."""
+        now = time.monotonic()
+        for name, m in self.ens.members().items():
+            terminal = m["terminal"]
+            if name == CONDUCTOR or m["dismissed"] or not terminal:
+                self._startup_checks.pop(name, None)
+                continue
+            last_terminal, due = self._startup_checks.get(name, (None, 0))
+            if terminal == last_terminal and now < due:
+                continue
+            self._startup_checks[name] = (terminal, now + self.recheck)
+            try:
+                info = self.hc.get(terminal) or {}
+            except HcError:
+                continue
+            dialog = ops.startup_dialog(self.ens.id, name, m, info)
+            ops.remember_startup(self.ens, name, m, dialog)
+            if not dialog and (info.get("state") != "live" or info.get("turn")):
+                self._startup_checks[name] = (terminal, float("inf"))
 
     def stop_for_conductor_loss(self, conductor: str, info: dict | None) -> bool:
         with self.ens.lock():
@@ -278,10 +328,7 @@ class Delivery:
         for name, m in members.items():
             if m["dismissed"] or not m["terminal"]:
                 continue
-            # last_nudged_seq 也会被 ens wait 推进。只用明确送进当前终端的序号去重。
-            pushed = m.get("last_push", {})
-            pushed_seq = pushed["seq"] if pushed.get("terminal") == m["terminal"] else 0
-            floor = max(m["last_read_seq"], pushed_seq)
+            floor = _floor(m)
             floors.append(floor)
             pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name]
             if not pending:
@@ -297,7 +344,10 @@ class Delivery:
                 continue
             if not stopping and time.monotonic() < self._next_check.get(name, 0):
                 continue
-            if self._notify(name, m, pending, stopping=stopping):
+            prior = pending_send(m)
+            if not stopping and prior and time.time() < prior["retry_at"]:
+                continue
+            if self._notify(name, m, pending, stop_notice=stop_notice):
                 sent += 1
             else:
                 self._next_check[name] = time.monotonic() + self.recheck
@@ -306,29 +356,83 @@ class Delivery:
             self._mentions = [p for p in self._mentions if p["seq"] > low]
         return sent
 
-    def _notify(self, name: str, m: dict, pending: list[dict], *, stopping: bool = False) -> bool:
+    def _notify(self, name: str, m: dict, pending: list[dict], *, stop_notice: int | None = None) -> bool:
+        terminal = m["terminal"]
+        stopping = stop_notice is not None
         try:
-            info = self.hc.get(m["terminal"])
+            info = self.hc.get(terminal)
         except HcError as err:
-            log(msg("delivery_lookup", name, m['terminal'], err.message))
+            log(msg("delivery_lookup", name, terminal, err.kind))
+            return False
+        if not info or not matches_member(info, self.ens.id, name, m):
             return False
         if not self._available(m, info, urgent=any(p["urgent"] for p in pending), stopping=stopping):
             return False
-        with using_language(self.lang):
-            text = agent_msg("notice_pushed") + rules.notice(pending)
-        try:
-            self.hc.send(m["terminal"], text)
-        except HcError as err:
-            log(msg("delivery_failed", name, m['terminal'], err.kind, err.message))
-            return False
-        top = pending[-1]["seq"]
+        state = (info.get("status") or {}).get("state")
+        turn = info.get("turn")
         with self.ens.lock():
             members = self.ens.members()
-            if name in members and members[name]["terminal"] == m["terminal"]:
-                members[name]["last_nudged_seq"] = max(members[name]["last_nudged_seq"], top)
-                members[name]["last_push"] = {"terminal": m["terminal"], "seq": top}
+            current = members.get(name)
+            if (self.ens.meta().get("ended") or not current or current["dismissed"]
+                    or any(current[key] != m[key] for key in ("terminal", "agent", "launched"))):
+                return False
+            floor = _floor(current)
+            pending = [p for p in pending if p["seq"] > floor]
+            if not pending:
+                return False
+            if stopping:
+                loss = ops.conductor_loss(self.ens.posts(), members[CONDUCTOR]["terminal"])
+                if not loss or loss["seq"] != stop_notice or not any(p["seq"] == stop_notice for p in pending):
+                    return False
+            elif state == "working" and not any(p["urgent"] for p in pending):
+                return False
+            oldest = pending[0]
+            if (not stopping and time.monotonic() - oldest["seen_at"] < self.wait_grace
+                    and (wait.waiter_alive(current) or oldest["seq"] <= current["last_nudged_seq"])):
+                return False
+            now = time.time()
+            prior = pending_send(current)
+            if prior and (not stopping or prior["seq"] >= stop_notice):
+                if now < prior["retry_at"]:
+                    return False
+                if (turn, state) != (prior["turn"], prior["state"]) and now < prior["retry_by"]:
+                    prior["retry_at"] = prior["retry_by"]
+                    self.ens.save_members(members)
+                    return False
+            top = pending[-1]["seq"]
+            # Persist before send so a restart during hc's draft wait also reconciles the attempt.
+            attempt = {"terminal": terminal, "seq": top, "turn": turn, "state": state,
+                       "retry_at": now + SEND_TIMEOUT + RETRY_AFTER_TIMEOUT,
+                       "retry_by": now + SEND_TIMEOUT + RETRY_AFTER_PROGRESS}
+            current["pending_send"] = attempt
+            self.ens.save_members(members)
+        text = agent_msg("notice_pushed") + rules.notice(pending)
+        error = None
+        try:
+            self.hc.send(terminal, text)
+        except HcError as err:
+            error = err
+        uncertain = error is not None and error.kind == "send_uncertain"
+        with self.ens.lock():
+            members = self.ens.members()
+            current = members.get(name)
+            if (current and not current["dismissed"] and current["terminal"] == terminal
+                    and current.get("pending_send") == attempt):
+                if uncertain and pending_send(current):
+                    now = time.time()
+                    attempt.update(retry_at=now + RETRY_AFTER_TIMEOUT, retry_by=now + RETRY_AFTER_PROGRESS)
+                    current["pending_send"] = attempt
+                else:
+                    current.pop("pending_send")
+                if error is None:
+                    current["last_nudged_seq"] = max(current["last_nudged_seq"], top)
+                    current["last_push"] = {"terminal": terminal, "seq": top}
                 self.ens.save_members(members)
-        log(msg("notified", name, m['terminal'], msg("separator").join('#' + str(p['seq']) for p in pending)))
+        if error is not None:
+            log(msg("send_unconfirmed", name, terminal, top) if uncertain
+                else msg("delivery_failed", name, terminal, error.kind))
+            return False
+        log(msg("notified", name, terminal, msg("separator").join('#' + str(p['seq']) for p in pending)))
         return True
 
     @staticmethod
@@ -339,6 +443,8 @@ class Delivery:
         blocked（在等人批准）、error、没有上报状态的都不送。
         """
         if not info or info.get("state") != "live":
+            return False
+        if any(rec.get("state") == "blocked" for rec in (info.get("records") or {}).values()):
             return False
         state = (info.get("status") or {}).get("state")
         if state == "working":
@@ -367,7 +473,7 @@ def _watch_events(hc: Hc, args: list[str], wake: queue.Queue, stop: threading.Ev
         try:
             with proc.stdout:
                 for line in proc.stdout:
-                    if '"status"' in line or '"turn"' in line:  # 标题变化之类的事件很多，不关心
+                    if any(key in line for key in ('"status"', '"turn"', '"records"')):
                         wake.put(1)
         finally:
             with lock:
@@ -502,6 +608,7 @@ def run(ens: Ensemble) -> int:
             try:
                 if check_conductor:
                     d.check_conductor_work(time.monotonic(), info)
+                d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())

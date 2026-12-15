@@ -44,6 +44,7 @@ def test_old_ensemble_needs_scope_before_add(w, monkeypatch):
     meta = json.loads(path.read_text())
     del meta["scope"]
     path.write_text(json.dumps(meta))
+    assert "尚未记录范围" in w.ens("scope", "--confirm")[2]
     assert "ens scope" in w.ens("add", "dev", "--agent", "claude", "Fix it")[2]
     assert not w.calls("run") and not w.tasks() and not w.board()
     monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:02:00")
@@ -73,3 +74,27 @@ def test_scope_and_status_show_when_the_scope_was_last_set(w, monkeypatch):
         output = w.ok(command)
         assert "Scope last set: 2026-12-14 09:02:00" in output
         assert "09:01:00" not in output
+
+
+def test_scope_confirm_preserves_the_three_fields_and_refreshes_timestamp(w, monkeypatch):
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:01:00")
+    request = "  Include @all\nwith its context.\n"
+    w.ok("new", "Test", "--lang", "en", "--request", "-", "--done-when", "Pass\nall tests",
+         "--left-out", "Skip art", stdin=request)
+    ens = store.Ensemble(w.dir)
+    before = ens.meta()["scope"]
+    assert "Use --confirm on its own" in w.ens("scope", "--confirm", "--left-out", "Skip sound")[2]
+    term = w.add("dev")
+    assert w.ens("scope", "--confirm", term=term)[0]
+    assert ens.meta()["scope"] == before
+
+    monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:02:00")
+    output = w.ok("scope", "--confirm")
+    assert request in output and "Scope last set: 2026-12-14 09:02:00" in output
+    after = ens.meta()["scope"]
+    for key in ("request", "done_when", "left_out"):
+        assert after[key] == before[key]
+    post = w.board()[-1]
+    assert post["kind"] == "scope" and post["mentions"] == []
+    assert post["seq"] == after["updated_seq"] and post["seq"] > before["updated_seq"]
+    assert post["scope"]["updated_at"] == after["updated_at"]

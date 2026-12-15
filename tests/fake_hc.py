@@ -22,6 +22,7 @@ def fail(kind, message, code):
 def main():
     argv = sys.argv[1:]
     cmd = argv[0]
+    send_timeout = None
     if cmd == "events":
         # 假 hc 不产生事件，投递进程靠定时检查发现变化
         while True:
@@ -53,7 +54,7 @@ def main():
                     if a == "--cwd":
                         cwd = opts[i + 1]
                 terms[addr] = {"address": addr, "name": name, "cwd": cwd, "labels": labels, "argv": program,
-                               "state": "live", "status": st.get("initial_status"), "turn": 0,
+                               "screen": st.pop("screen", None), "state": "live", "status": st.get("initial_status"), "turn": 0,
                                "records": st.get("initial_records", {}), "foreground": st.get("foreground", {})}
                 out = {"address": addr, "name": name, "state": "live", "turn": 0}
         elif cmd in ("get", "label", "send", "read", "keys", "kill", "rm"):
@@ -80,16 +81,29 @@ def main():
                 elif state == "blocked":
                     err = ("blocked", f"{target} is blocked", 9)
                 else:
+                    send_timeout = st.get("send_timeout", {}).pop(target, None)
+                    if send_timeout == "processed":
+                        t["turn"] += 1
+                        t["status"]["state"] = "done"
                     out = {"started": True}
             elif cmd == "read":
-                out = {"how": "screen", "complete": True, "text": st.get("screen",
-                       "  Trust this folder?\n› 1. Trust and continue\n  2. Back to Agent Command Center")}
+                app = (t.get("status") or {}).get("app")
+                screens = {
+                    "claude-code": ["❯ No, exit", "❯ Yes, I trust this folder"],
+                    "antigravity": ["> Yes, I trust this folder", "> No, exit"],
+                    "pi": ["→ Trust\n   Trust parent folder (/tmp)"],
+                }
+                screen = screens[app][int(t.get("down", False))] if app in screens else (
+                    "  Trust this folder?\n› 1. Trust and continue\n  2. Back to Agent Command Center")
+                out = {"how": "screen", "complete": True, "text": t["screen"] if t.get("screen") is not None else st.get("screen", screen)}
             elif cmd == "keys":
                 keys = argv[argv.index(target) + 1:]
                 claude = (t.get("status") or {}).get("app") == "claude-code"
-                if not st.get("keys_stuck"):
-                    # 点「不信任」会让程序退出：claude 是 enter，其他程序由测试用 decline_keys 指定
-                    denied = (claude and keys == ["enter"]) or keys == st.get("decline_keys")
+                if keys == ["down"]:
+                    t["down"] = True
+                elif not st.get("keys_stuck"):
+                    sequence = (["down"] if t.pop("down", False) else []) + keys
+                    denied = (claude and sequence == ["enter"]) or sequence == st.get("decline_keys")
                     if denied:
                         t["state"] = "finished"
                     t["status"] = None if denied else {"state": "working"}
@@ -109,6 +123,9 @@ def main():
         os.replace(STATE + ".tmp", STATE)
     if err:
         fail(*err)
+    if send_timeout:
+        # The caller can time out both before and after the server processes a send.
+        time.sleep(10)
     print(json.dumps(out))
 
 

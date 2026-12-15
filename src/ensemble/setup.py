@@ -7,18 +7,18 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import modinstall
 from .messages import msg
 from .store import EnsembleError
 
 NAME = "ensemble"
-# 文件里带这一行，说明是 ens setup 写的：升级时可以直接覆盖，--remove 只删带它的文件。
+# 保留旧版标记，安装记录另存文件哈希，用于判断正文是否改过。
 MARKER = "<!-- Installed by `ens setup`; `ens setup --remove` deletes this file. -->"
 # 这句话会写进 YAML 头，里面不能有冒号加空格。
 DESCRIPTION = "Start an Ensemble. You become the conductor and split the user's task across agent members."
@@ -85,64 +85,47 @@ def targets() -> list[Target]:
     ]
 
 
-def _read(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
+@dataclass
+class FileChange:
+    agent: str
+    path: Path
+    old: bytes | None
+    new: bytes | None
+    backup: Path | None = None
 
 
-def _install(force: bool) -> int:
-    code = 0
-    for t in targets():
-        if not t.detect():
-            print(msg("setup_skipped", t.agent))
-            continue
-        path, text = t.path(), t.render()
-        old = _read(path)
-        if old == text:
-            print(msg("setup_same", t.agent, path))
-        elif old is not None and MARKER not in old and not force:
-            print(msg("setup_differs", path), file=sys.stderr)
-            code = 1
-            continue
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            print(msg("setup_wrote", t.agent, path))
-        print(msg("setup_use", t.agent, t.usage))
-    return code
-
-
-def _remove() -> int:
-    removed = False
-    owners: dict[Path, list[str]] = {}
-    for t in targets():
-        owners.setdefault(t.path(), []).append(t.agent)
-    for path, agents in owners.items():
-        old = _read(path)
-        if old is None:
-            continue
-        if MARKER not in old:
+def _skill_changes(path: Path, agents: str, text: bytes, *, remove: bool, force: bool) -> list[FileChange]:
+    old = modinstall._read(path)
+    receipt = path.with_name(".ensemble-install.json")
+    old_receipt, previous = modinstall._receipt(receipt)
+    known = old is not None and (old == text or modinstall._hash(old) == previous.get(path.name))
+    if remove:
+        if old is not None and not known:
             print(msg("setup_not_ours", path))
-            continue
-        path.unlink()
-        try:
-            path.parent.rmdir()  # 目录是 ens setup 建的；里面还有别的文件就留着
-        except OSError:
-            pass
-        print(msg("setup_removed", " / ".join(agents), path))
-        removed = True
-    if not removed:
-        print(msg("setup_nothing"))
-    return 0
+            return []
+        changes = [FileChange(agents, path, old, None)] if old is not None else []
+        if old_receipt is not None:
+            changes.append(FileChange(agents, receipt, old_receipt, None))
+        return changes
+
+    changes = []
+    if old == text:
+        print(msg("setup_same", agents, path))
+    else:
+        if old is not None and not known and not force:
+            raise EnsembleError(msg("setup_differs", path))
+        backup = modinstall._backup_path(path) if old is not None else None
+        changes.append(FileChange(agents, path, old, text, backup))
+    new_receipt = modinstall._receipt_bytes({path.name: modinstall._hash(text)})
+    if old_receipt != new_receipt:
+        changes.append(FileChange(agents, receipt, old_receipt, new_receipt))
+    return changes
 
 
-def _guard_settings(remove, path, agent, matcher):
-    path = path.resolve()
+def _guard_change(remove: bool, path: Path, agent: str, matcher: str) -> FileChange | None:
     entry = {"matcher": matcher, "hooks": [{"type": "command", "command": "ens guard"}]}
     try:
-        original = _read(path)
+        original = modinstall._read(path)
         data = json.loads(original) if original is not None else {}
         hooks = data.setdefault("hooks", {})
         entries = hooks.setdefault("PreToolUse", [])
@@ -150,59 +133,121 @@ def _guard_settings(remove, path, agent, matcher):
             raise ValueError("hooks.PreToolUse")
         if remove:
             if entry not in entries:
-                return
+                return None
             entries.remove(entry)
             if not entries:
                 del hooks["PreToolUse"]
             if not hooks:
                 del data["hooks"]
             if not data and agent == "Codex":
-                if _read(path) != original:
-                    raise ValueError(path)
-                path.unlink()
-                print(msg("setup_removed", agent, path))
-                return
+                return FileChange(agent, path, original, None)
         elif entry in entries:
-            return
+            return None
         else:
+            for existing in entries:
+                commands = existing.get("hooks") if isinstance(existing, dict) else None
+                if isinstance(commands, list) and any(
+                    isinstance(hook, dict) and hook.get("command") == "ens guard" for hook in commands
+                ):
+                    raise EnsembleError(msg("setup_guard_conflict", path))
             entries.append(entry)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
-            try:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-                f.write("\n")
-                f.close()
-                if _read(path) != original:
-                    raise ValueError(path)
-                os.replace(f.name, path)
-            finally:
-                Path(f.name).unlink(missing_ok=True)
-        print(msg("setup_wrote", agent, path))
+        new = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+        return FileChange(agent, path, original, new)
     except (ValueError, AttributeError, OSError) as err:
         raise EnsembleError(msg("guard_settings", path, err)) from err
 
 
-def run(*, remove: bool, force: bool, claude_guard: bool = False, codex_guard: bool = False) -> int:
-    if remove or claude_guard:
-        _guard_settings(remove, _claude_dir() / "settings.json", "Claude Code", "^(Edit|Write)$")
-    if remove or codex_guard:
-        _guard_settings(remove, _codex_dir() / "hooks.json", "Codex", "^apply_patch$")
-    if remove:
-        return _remove()
-    from . import modinstall
+def run(*, remove: bool, force: bool, claude_guard: bool = False, codex_guard: bool = False,
+        dry_run: bool = False) -> int:
+    errors = []
+    changes = []
+    board = None
+    if not remove:
+        try:
+            board = modinstall.plan(install=True, force=force)
+        except (EnsembleError, OSError) as err:
+            errors.append(str(err))
+        if shutil.which("ens") is None:
+            errors.append(msg("setup_no_ens", INSTALL))
 
-    code = 0
+    skills: dict[Path, list[Target]] = {}
+    for t in targets():
+        if not remove and not t.detect():
+            print(msg("setup_skipped", t.agent))
+            continue
+        path = modinstall._absolute(t.path())
+        skills.setdefault(path, []).append(t)
+
+    for path, owners in skills.items():
+        try:
+            texts = {t.render().encode() for t in owners}
+            if len(texts) != 1:
+                raise EnsembleError(msg("setup_destination_conflict", path))
+            changes.extend(_skill_changes(path, " / ".join(t.agent for t in owners), texts.pop(),
+                                          remove=remove, force=force))
+            if not remove:
+                for t in owners:
+                    print(msg("setup_use", t.agent, t.usage))
+        except (EnsembleError, OSError) as err:
+            errors.append(str(err))
+
+    for enabled, directory, filename, agent, matcher in (
+        (claude_guard, _claude_dir, "settings.json", "Claude Code", "^(Edit|Write)$"),
+        (codex_guard, _codex_dir, "hooks.json", "Codex", "^apply_patch$"),
+    ):
+        if remove or enabled:
+            path = modinstall._absolute(directory() / filename)
+            try:
+                if change := _guard_change(remove, path, agent, matcher):
+                    changes.append(change)
+                elif not remove:
+                    print(msg("setup_same", agent, path))
+            except (EnsembleError, OSError) as err:
+                errors.append(str(err))
+
+    if board is not None:
+        for path in skills.keys() | {change.path for change in changes}:
+            if path.is_relative_to(board.target) or path.is_relative_to(board.receipt):
+                errors.append(msg("setup_destination_conflict", path))
+
+    if dry_run:
+        if board is not None:
+            modinstall.preview(board)
+        for change in changes:
+            if change.backup is not None:
+                print(msg("install_preview_backup", change.path, change.backup))
+            key = "install_preview_remove" if change.new is None else "install_preview_write"
+            print(msg(key, change.path))
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    if dry_run:
+        if remove and not changes:
+            print(msg("setup_nothing"))
+        return 0
+
     try:
-        code = modinstall.run(install=True, force=force)
-    except (EnsembleError, OSError) as err:
-        # 看板没装上也继续装 slash command，最后用退出码告诉调用者。
-        print(err, file=sys.stderr)
-        code = 1
-    code = _install(force) or code
-    if shutil.which("ens") is None:
-        # 命令文件让 agent 运行 ens；PATH 上没有 ens，agent 就开不了场。
-        print(msg("setup_no_ens", INSTALL), file=sys.stderr)
-        code = 1
+        if board is not None:
+            modinstall.apply(board)
+        for change in changes:
+            modinstall._write(change.path, change.old, change.new, change.backup)
+            if change.backup is not None:
+                print(msg("mod_backup", change.backup))
+            key = "setup_removed" if change.new is None else "setup_wrote"
+            print(msg(key, change.agent, change.path))
+        if remove:
+            for path in skills.keys() & {change.path for change in changes}:
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
+            if not changes:
+                print(msg("setup_nothing"))
+            return 0
+    except OSError as err:
+        raise EnsembleError(msg("mod_error", err)) from err
+
     print(msg("setup_other"))
     print(msg("setup_restart"))
-    return code
+    return modinstall.check(board)

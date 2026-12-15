@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ensemble import board
+from ensemble import board, ops
 from ensemble.store import Ensemble
 
 
@@ -142,12 +142,57 @@ def test_board_needs_no_membership(w):
     assert code == 0 and "名册" in out
 
 
-def test_questions_older_than_recent_posts_still_count(w):
-    w.start()
-    w.ok("ask", "颜色？")
-    for i in range(42):
-        w.ok("post", f"进度 {i}")
+@pytest.fixture
+def long_board(w, monkeypatch):
+    now = "2026-12-13 10:00:00"
+    monkeypatch.setattr(ops, "now", lambda: now)
+    w.start("Board regression")
+    alice = w.add("alice")
+    w.ok("ask", "选什么颜色？", "--option", "绿色", "--option", "蓝色")
+    w.ok("post", "@conductor [done] /old/report.md", "--force", term=alice)
+    posts = w.board()
+    assert posts[1]["q"] == "Q-1"
+    posts[1]["mentions"] = ["alice"]
+    special = {
+        12: "长文\n" * 300 + "`a.B`\n" + "后文" * 300 + "A.b",
+        699: "Release 检查 " * 12 + "完成",
+        700: "最新进度 Latest update\n" + "中" * 90000,
+    }
+    for seq in range(4, 701):
+        posts.append(dict(seq=seq, agent="alice", text=special.get(seq, "进度 Update " * 35),
+                          time=now, mentions=[]))
+    file = w.dir / "board.jsonl"
+    file.write_text("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in posts), encoding="utf-8")
+    return alice
+
+
+def test_long_board_in_terminal_and_mod(w, long_board):
+    alice = long_board
+    w.set_status(alice, "blocked")
+    before = (w.dir / "members.json").read_bytes()
+    out = w.ok("board", "--once", env={"COLUMNS": "40"})
+    assert "等用户决定：1" in out
+    assert "!! blocked" in next(line for line in out.splitlines() if line.startswith("alice "))
+    wrapped = "Release 检查 " * 2 + "Release 检查"
+    assert f"\n  {wrapped}\n" in out
+    assert "最新进度 Latest update" in out
+    assert (w.dir / "members.json").read_bytes() == before
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed for the Herdr board unit test")
+    assert "Q-1" in w.ok("questions")
+    assert "等用户决定：1 件" in w.ok("status")
+    assert w.tasks()["E-1"]["result_seq"] == 3
+    script = Path(__file__).with_name("mod_history.cjs")
+    args = json.loads(subprocess.check_output([node, script, w.dir], timeout=15))
+    assert "等用户决定：0 件" in w.ok("status")
+    assert "蓝色" in w.ok("questions", "--all")
+    w.ok(*args, term=None)
+    assert "--help" in w.ok("questions", "--all")
+    w.ok("read", term=alice)
     w.ok("read")
-    assert "等用户决定：1" in w.ok("board", "--once")
-    w.ok("answer", "Q-1", "蓝")
-    assert "等用户决定：0" in w.ok("board", "--once")
+    w.hc_edit(lambda st: st["terminals"].pop(alice))
+    out = w.ok("board", "--once")
+    assert "等用户决定：0" in out and "终端不在了" in out
+    assert "#2 conductor" not in out and "#1204 user" in out

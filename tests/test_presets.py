@@ -122,7 +122,7 @@ def test_declining_trust_ends_the_program_and_reopens_the_task(w, agent, status,
     w.hc_edit(lambda s: s.update(initial_status=status, decline_keys=keys))
     w.ok("add", "dev", "--agent", agent, "test", env={"ENSEMBLE_TRUST_WAIT": "1"})
     w.ok("trust", "dev", "--no", "--user", "-e", w.dir.name, term=None)
-    assert w.calls("keys")[0]["argv"][3:] == keys
+    assert [c["argv"][3] for c in w.calls("keys")] == keys
     assert "dev" not in w.members() and w.tasks()["E-1"]["state"] == "open"
 
 

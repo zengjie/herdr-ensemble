@@ -133,8 +133,10 @@ def test_land_rebases_checks_twice_and_dismisses(w, repo, lang):
     assert git(repo, "rev-parse", "HEAD^") == base
     assert log.read_text().splitlines() == [str(path), str(repo)]
     p = w.board()[-1]
-    assert not p["mentions"] and landed[:8] in p["text"] and p["text"].count("通过" if lang == "zh" else "passed") == 2
+    assert not p["mentions"] and landed in p["text"] and p["text"].count("退出码 0" if lang == "zh" else "exit code 0") == 2
     assert p["text"] == "[land] " + output.strip()
+    assert (p["kind"], p["member"], p["task"], p["target_sha"], p["merged"]) == ("land", "author", "E-1", landed, True)
+    assert p["before_check"] == p["after_check"] == {"status": "exited", "exit_code": 0}
     assert ("新提交" if lang == "zh" else "no new commits") in fails(w, "land", "author")
     w.ok("dismiss", "author")
     assert not path.exists() and not git(repo, "branch", "--list", "ens/*")
@@ -187,12 +189,55 @@ def test_check_override_and_failures_before_and_after(w, repo):
     w.ok("new", "test", "--check", "exit 17")
     path = add(w)
     member = commit(path, "a", "new")
-    assert "合入前" in fails(w, "land", "author")
+    code, _, err = w.ens("land", "author")
+    assert code == 1 and "合入前" in err and "退出码 17" in err
     assert not (repo / "a").exists()
-    err = fails(w, "land", "author", "--check", f'test "$PWD" = "{path}"')
-    assert "合入后" in err and member[:8] in err
+    pre = w.board()[-1]
+    assert pre["kind"] == "land" and pre["target_sha"] == member and pre["merged"] is False
+    assert pre["before_check"] == {"status": "exited", "exit_code": 17}
+    assert pre["after_check"] == {"status": "not_run"}
+    assert "lands" not in json.loads((w.dir / "guard.json").read_text())
+    code, _, err = w.ens("land", "author", "--check", f'test "$PWD" = "{path}" || exit 23')
+    assert code == 1 and "合入后" in err and member in err and "退出码 23" in err
     assert git(repo, "rev-parse", "HEAD") == member
-    assert not w.board()[-1]["mentions"] and "失败" in w.board()[-1]["text"]
+    post = w.board()[-1]
+    assert not post["mentions"] and "失败" in post["text"]
+    assert post["target_sha"] == member and post["merged"] is True
+    assert post["before_check"] == {"status": "exited", "exit_code": 0}
+    assert post["after_check"] == {"status": "exited", "exit_code": 23}
+    assert json.loads((w.dir / "guard.json").read_text())["lands"][-1][-1] == member
+    recap = w.ok("recap")
+    assert f"#{post['seq']} author  任务 E-1  {member}  已合入" in recap and "退出码 23" in recap
+    assert f"#{pre['seq']} author" not in recap
+
+    later = commit(path, "b", "second commit")
+    recap = w.ok("recap")
+    assert member in recap and later not in recap
+    w.ok("land", "author", "--check", "false | true")
+    retry = w.board()[-1]
+    assert retry["target_sha"] == later and retry["merged"] is True
+    assert retry["before_check"] == retry["after_check"] == {"status": "exited", "exit_code": 0}
+    recap = w.ok("recap")
+    assert later in recap and member not in recap
+    assert "退出码 0" in recap and "通过" not in recap
+
+
+def test_land_records_skipped_checks_and_excludes_check_command_and_output(w, repo):
+    w.ok("new", "test")
+    path = add(w)
+    first = commit(path, "a", "first")
+    w.ok("land", "author")
+    event = w.board()[-1]
+    assert event["target_sha"] == first and event["merged"] is True
+    assert event["before_check"] == event["after_check"] == {"status": "skipped"}
+    out = w.ok("recap")
+    assert first in out and out.count("没有跑检查") == 2
+
+    commit(path, "b", "second")
+    w.ok("land", "author", "--check", "printf '%s%s' check-output- private")
+    for private in ("check-output-", "check-output-private", "printf"):
+        assert private not in (w.dir / "board.jsonl").read_text()
+        assert private not in w.ok("recap")
 
 
 def test_skip_checks_and_reject_wrong_base(w, repo):

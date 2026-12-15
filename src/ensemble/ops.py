@@ -7,10 +7,11 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
+from datetime import datetime
 
 from . import agents, roles, rules, workspace as worktrees  # stats 连带导入 sqlite3、uuid，只在验收、退回和交付时才导入
 from .messages import agent_msg, environment_language, language, msg
-from .hc import Hc, HcError
+from .hc import Hc, HcError, matches_member
 from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, all_ensembles, leading_tag, parse_mentions, state_root
 
 MAX_MEMBERS = 5
@@ -360,20 +361,28 @@ def scope_text(scope: dict | None) -> str:
     return text
 
 
-def update_scope(e: Ensemble, scope: dict) -> None:
+def update_scope(e: Ensemble, scope: dict | None) -> None:
     with e.lock():
         meta = e.meta()
         if meta.get("ended"):
             raise EnsembleError(msg("ensemble_ended", e.id))
+        if scope is None:
+            current = meta.get("scope")
+            if not current:
+                raise EnsembleError(msg("scope_missing"))
+            scope = {key: current[key] for key in ("request", "done_when", "left_out")}
         _append_scope(e, e.members(), meta, scope)
         e.save_meta(meta)
 
 
 def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict) -> None:
     scope = {**scope, "updated_at": now()}
+    previous = meta.get("scope")
+    if previous and scope["left_out"] == previous["left_out"]:
+        scope["left_out_confirmed_at"] = time.time()
     text = scope_text(scope)
-    if meta.get("scope"):
-        text += "\n\n" + msg("scope_previous") + "\n" + scope_text(meta["scope"])
+    if previous:
+        text += "\n\n" + msg("scope_previous") + "\n" + scope_text(previous)
     post = _append(e, members, CONDUCTOR, text, kind="scope", notify=[], scope=scope)
     meta["scope"] = {**scope, "updated_seq": post["seq"]}
 
@@ -478,13 +487,20 @@ def ask(e: Ensemble, text: str, options: list[str], task: str | None) -> dict:
                        q=f"Q-{number}", **({"options": options} if options else {}))
 
 
-def answer(e: Ensemble, q: str, text: str, via: str | None) -> dict:
+def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | None = None) -> dict:
     if not text.strip():
         raise EnsembleError(msg("empty_answer"))
     with e.lock():
-        question = questions(e.posts(), include_answered=True).get(q)
+        posts = e.posts()
+        question = questions(posts, include_answered=True).get(q)
         if not question:
             raise EnsembleError(msg("no_question", q))
+        latest = next((p for p in reversed(posts) if p.get("kind") == "answer" and p["q"] == q), None)
+        if latest and latest["text"] == text:
+            return latest
+        seq = latest["seq"] if latest else 0
+        if previous is not None and previous != seq:
+            raise EnsembleError(msg("answer_changed", q, seq))
         asker = question["agent"]
         return _append(e, e.members(), "user", text, kind="answer", q=q,
                        notify=[] if via == asker else [asker], **({"via": via} if via else {}))
@@ -680,6 +696,7 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
                        last_nudged_seq=current["last_read_seq"])
         current.pop("waiter", None)
         current.pop("startup_prompt", None)
+        current.pop("trust_attempt", None)
         current.pop("model_role", None)
         try:
             address = _run_member(e, hc, name, new, command, None)
@@ -696,8 +713,9 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
 
 def _dialog_state(info: dict) -> str:
     status = info.get("status") or {}
-    blocked = [key for key, rec in (info.get("records") or {}).items() if rec.get("state") == "blocked"]
-    return " / ".join(filter(None, [info.get("state"), status.get("state"), status.get("msg"), *blocked])) or msg("terminal_gone")
+    records = info.get("records") or {}
+    blocked = [key for key in ("startup/update", "startup/trust") if (records.get(key) or {}).get("state") == "blocked"]
+    return " / ".join(filter(None, [info.get("state"), status.get("state"), *blocked])) or msg("terminal_gone")
 
 
 def role_model_error(hc: Hc, m: dict, info: dict) -> str | None:
@@ -716,6 +734,78 @@ def role_model_error(hc: Hc, m: dict, info: dict) -> str | None:
     return None
 
 
+def startup_dialog(ens_id: str, name: str, member: dict, info: dict) -> dict | None:
+    """Describe a live dialog using structured hc evidence only."""
+    if (name == CONDUCTOR or member["dismissed"] or info.get("state") != "live"
+            or not matches_member(info, ens_id, name, member)):
+        return None
+    status = info.get("status") or {}
+    records = {key: rec for key, rec in (info.get("records") or {}).items() if rec.get("state") == "blocked"}
+    agent = agents.trust_prompt(info)
+    cwd = None
+    if agent and agent == member["agent"]:
+        kind, evidence = "trust", records.get("startup/trust", status)
+        cwd = _terminal_cwd(info)
+        if cwd and os.path.isabs(cwd):
+            cwd = os.path.realpath(cwd)
+    elif "startup/update" in records:
+        kind, evidence = "update", records["startup/update"]
+    else:
+        blocked = list(records.items())
+        if status.get("state") == "blocked":
+            blocked.insert(0, ("", status))
+        if not blocked:
+            return None
+        kind, evidence = "unknown", blocked[0][1]
+        for key, rec in blocked:
+            category = {"startup/permission": "permission", "startup/question": "question"}.get(key, rec.get("kind"))
+            if category in ("permission", "question"):
+                kind = category
+                evidence = rec
+                break
+    terminal = member["terminal"]
+    previous = member.get("startup_prompt") or {}
+    same_dialog = (previous.get("kind") == kind and previous.get("terminal", terminal) == terminal
+                   and previous.get("cwd") == cwd)
+    at = previous.get("at") if same_dialog and kind != "trust" else None
+    if at is None:
+        at = evidence.get("updated_at") or evidence.get("at")
+        if at is None and evidence is status:
+            at = info.get("status_ms")
+    if isinstance(at, (int, float)) and 0 < at < float("inf"):
+        at = at / 1000 if at >= 10**12 else at
+    elif isinstance(at, str):
+        try:
+            at = datetime.fromisoformat(at).timestamp()
+        except (ValueError, OverflowError, OSError):
+            at = None
+    else:
+        at = None
+    if at is None and same_dialog:
+        at = previous.get("at")
+    dialog = {"kind": kind, "terminal": terminal, "at": at if at is not None else time.time()}
+    if cwd and os.path.isabs(cwd):
+        dialog["cwd"] = cwd
+    return dialog
+
+
+def remember_startup(e: Ensemble, name: str, observed_member: dict, dialog: dict | None) -> None:
+    if dialog == observed_member.get("startup_prompt"):
+        return
+    with e.lock():
+        members = e.members()
+        member = members.get(name)
+        if (not member or member["dismissed"] or e.meta().get("ended")
+                or member["terminal"] != observed_member["terminal"]
+                or member.get("startup_prompt") != observed_member.get("startup_prompt")):
+            return
+        if dialog:
+            member["startup_prompt"] = dialog
+        else:
+            member.pop("startup_prompt", None)
+        e.save_members(members)
+
+
 def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float, *, allow_automatic: bool = True) -> str | None:
     """自动确认本场的工作目录，或记录启动信任提示供看板显示。"""
     name, terminal = m["name"], m["terminal"]
@@ -728,12 +818,10 @@ def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float, *, allow_automatic
             return None
         if model_error := role_model_error(hc, m, info):
             raise EnsembleError(model_error)
-        agent = agents.trust_prompt(info)
-        if agent and m["agent"] == agent:
-            actual = _terminal_cwd(info)
-            cwd = actual or m["workspace"]
+        dialog = startup_dialog(e.id, name, m, info)
+        if dialog and dialog["kind"] == "trust":
             notice = None
-            if allow_automatic and _can_auto_trust(e, e.meta(), name, m, actual):
+            if allow_automatic and _can_auto_trust(e, e.meta(), name, m, dialog.get("cwd")):
                 try:
                     accepted_notice = trust(e, hc, name, automatic=m)
                     if m.get("model_role"):
@@ -741,25 +829,16 @@ def startup_notice(e: Ensemble, hc: Hc, m: dict, wait: float, *, allow_automatic
                     return accepted_notice
                 except (EnsembleError, HcError) as err:
                     notice = str(err)
-                    # 自动确认失败后，只有仍在等待信任决定时才给看板登记。
                     try:
-                        if agents.trust_prompt(hc.get(terminal) or {}) != agent:
-                            return notice
+                        dialog = startup_dialog(e.id, name, m, hc.get(terminal) or {})
                     except HcError:
                         return notice
-            with e.lock():
-                members = e.members()
-                member = members.get(name)
-                if not member or member["dismissed"] or member["terminal"] != terminal:
-                    return None
-                member["startup_prompt"] = {"kind": "trust", "cwd": cwd, "at": now()}
-                e.save_members(members)
+            remember_startup(e, name, m, dialog)
             return notice
-        records = info.get("records") or {}
-        if (records.get("startup/update") or {}).get("state") == "blocked":
-            return msg("startup_update", name, terminal)
-        if agent or any(r.get("state") == "blocked" for r in records.values()):
-            return msg("startup", name, _dialog_state(info), terminal)
+        remember_startup(e, name, m, dialog)
+        if dialog:
+            age = max(0, int(time.time() - dialog["at"]))
+            return msg("terminal_dialog", name, msg(f"dialog_{dialog['kind']}"), msg("survey_secs", age), terminal)
         status = info.get("status") or {}
         if (time.monotonic() >= deadline
                 or (m.get("model_role") and info.get("state") == "finished")
@@ -780,19 +859,19 @@ def _can_auto_trust(e: Ensemble, meta: dict, name: str, member: dict, actual: st
             and os.path.realpath(actual) == os.path.realpath(cwd))
 
 
-def waiting_for_trust(members: dict, get_info):
+def waiting_for_trust(ens_id: str, members: dict, get_info):
     for name, member in members.items():
         terminal = member["terminal"]
         if name == CONDUCTOR or member["dismissed"] or not terminal or member["agent"] not in agents.PRESETS:
             continue
         info = get_info(terminal) or {}
-        if agents.trust_prompt(info) == member["agent"]:
+        if matches_member(info, ens_id, name, member) and agents.trust_prompt(info) == member["agent"]:
             cwd = _terminal_cwd(info) or member["workspace"]
             yield name, member, cwd
 
 
 def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: dict | None = None,
-          expected: dict | None = None, expected_cwd: str | None = None) -> str:
+          expected: dict | None = None, expected_cwd: str | None = None, card: list | None = None) -> str:
     """核对当前提示，只发送一次按键。自动确认只用于刚由 ens add 启动的终端。"""
     with e.lock():
         members, meta = e.members(), e.meta()
@@ -804,10 +883,18 @@ def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: d
         terminal, agent, cwd = m["terminal"], m["agent"], m["workspace"]
         if agent not in agents.PRESETS:
             raise EnsembleError(msg("trust_custom", name, terminal))
+        if m.get("trust_attempt") == terminal:
+            raise EnsembleError(msg("trust_pending", terminal))
         info = hc.get(terminal) or {}
-        if agents.trust_prompt(info) != agent:
+        if not matches_member(info, e.id, name, m) or agents.trust_prompt(info) != agent:
             raise EnsembleError(msg("trust_wrong", name, _dialog_state(info)))
         actual = _terminal_cwd(info)
+        if not actual or not os.path.isabs(actual):
+            raise EnsembleError(msg("trust_card"))
+        dialog = startup_dialog(e.id, name, m, info)
+        if card is not None and (not dialog or dialog != m.get("startup_prompt")
+                                 or card != [terminal, agent, cwd, os.path.realpath(actual), dialog["at"]]):
+            raise EnsembleError(msg("trust_card"))
         if automatic is not None:
             if (terminal != automatic["terminal"] or cwd != automatic["workspace"]
                     or not _can_auto_trust(e, meta, name, m, actual)):
@@ -815,17 +902,26 @@ def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: d
         else:
             recorded_cwd = (m.get("startup_prompt") or {}).get("cwd")
             expected_cwd = expected_cwd or recorded_cwd
-            cwd = actual or cwd
+            cwd = actual
             if expected_cwd and os.path.realpath(cwd) != os.path.realpath(expected_cwd):
                 raise EnsembleError(msg("trust_mismatch", name, expected_cwd, cwd))
         prompt = agents.PRESETS[agent]["trust"]
         if decline and "no" not in prompt:
             raise EnsembleError(msg("trust_manual_decline", terminal))
-        if "selected" in prompt:
-            selected = re.findall(r"^[ \t]*›[ \t]+\d+\.[ \t]+(\w+)", hc.screen(terminal), re.M)
-            if selected != [prompt["selected"]]:
+        # A key may reach the terminal even if hc times out. Persist the claim
+        # before the first key, and keep it on every unconfirmed exit.
+        for step, key in enumerate(prompt["no" if decline else "yes"]):
+            if step:
+                time.sleep(0.1)
+                fresh = hc.get(terminal) or {}
+                if startup_dialog(e.id, name, {**m, "startup_prompt": dialog}, fresh) != dialog:
+                    raise EnsembleError(msg("trust_card"))
+            if "focus" in prompt and not agents.trust_selected(hc.screen(terminal), prompt["focus"][step]):
                 raise EnsembleError(msg("trust_unverified", terminal))
-        hc.keys(terminal, prompt["no" if decline else "yes"])
+            if not step:
+                m["trust_attempt"] = terminal
+                e.save_members(members)
+            hc.keys(terminal, [key])
         deadline = time.monotonic() + 2
         while True:
             after = hc.get(terminal)
@@ -833,7 +929,8 @@ def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: d
                 if not decline:
                     raise EnsembleError(msg("trust_gone", name))
                 break
-            if not decline and after.get("state") == "live" and not agents.trust_prompt(after):
+            if (not decline and after.get("state") == "live" and matches_member(after, e.id, name, m)
+                    and not agents.trust_prompt(after) and not startup_dialog(e.id, name, m, after)):
                 break
             if time.monotonic() >= deadline:
                 if decline:
@@ -845,6 +942,7 @@ def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: d
             auto = automatic is not None
             note = msg("trust_auto" if auto else "trust_yes", name, cwd)
             m.pop("startup_prompt", None)
+            m.pop("trust_attempt", None)
             e.save_members(members)
             _append(e, members, CONDUCTOR if auto else "user", note, kind="trust", notify=[],
                     member=name, cwd=cwd, automatic=auto)
@@ -876,11 +974,14 @@ def land(e: Ensemble, name: str, check: str | None) -> str:
         if not member or member["dismissed"] or not member.get("branch"):
             raise EnsembleError(msg("no_worktree", name))
 
-        def record(text, before, after):
+        def record(text, before, evidence):
             from . import guard
             with e.lock():
-                guard.landed(e, before, after)
-                _append(e, e.members(), CONDUCTOR, f"[land] {text}", kind="land")
+                if evidence["merged"]:
+                    guard.landed(e, before, evidence["target_sha"])
+                tag = "land" if evidence["merged"] else "landcheck"
+                _append(e, e.members(), CONDUCTOR, f"[{tag}] {text}", kind="land", notify=[],
+                        member=name, task=member.get("task"), **evidence)
 
         return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record)
 
@@ -912,6 +1013,7 @@ def dismiss(e: Ensemble, hc: Hc, name: str, force: bool = False) -> dict:
         members, tasks = e.members(), e.tasks()
         members[name]["dismissed"] = True
         members[name].pop("startup_prompt", None)
+        members[name].pop("trust_attempt", None)
         reopened = []
         for t in tasks["tasks"]:
             if t["owner"] == name and t["state"] in UNFINISHED:

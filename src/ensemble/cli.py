@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -55,7 +56,7 @@ def cmd_mod(args) -> int:
     from . import modinstall
 
     try:
-        return modinstall.run(install=args.action == "install", force=args.force)
+        return modinstall.run(install=args.action == "install", force=args.force, dry_run=args.dry_run)
     except OSError as err:
         raise EnsembleError(msg("mod_error", err)) from err
 
@@ -64,7 +65,7 @@ def cmd_setup(args) -> int:
     from . import setup
 
     return setup.run(remove=args.remove, force=args.force, claude_guard=args.claude_guard,
-                     codex_guard=args.codex_guard)
+                     codex_guard=args.codex_guard, dry_run=args.dry_run)
 
 
 def cmd_guard(args) -> int:
@@ -123,9 +124,12 @@ def _scope(args) -> dict:
 
 def cmd_scope(args) -> int:
     e = _ensemble(args)
-    if any(value is not None for value in (args.request, args.done_when, args.left_out)):
+    has_fields = any(value is not None for value in (args.request, args.done_when, args.left_out))
+    if args.confirm and has_fields:
+        raise EnsembleError(msg("scope_confirm_conflict"))
+    if args.confirm or has_fields:
         ops.require_conductor(e, _terminal(), msg("scope_action"))
-        ops.update_scope(e, _scope(args))
+        ops.update_scope(e, None if args.confirm else _scope(args))
     print(ops.scope_text(e.meta().get("scope")))
     return 0
 
@@ -253,7 +257,7 @@ def _trust_command(e: store.Ensemble, name: str | None) -> str:
 
 def _print_trust_hint(e: store.Ensemble, members: dict, get_info, key: str) -> None:
     try:
-        waiting = list(ops.waiting_for_trust(members, get_info))
+        waiting = list(ops.waiting_for_trust(e.id, members, get_info))
     except HcError as err:
         print(f"ens: {err}", file=sys.stderr)
         return
@@ -285,6 +289,14 @@ def cmd_add(args) -> int:
 
 def cmd_trust(args) -> int:
     e = _ensemble(args)
+    card = None
+    if args.card is not None:
+        try:
+            card = json.loads(args.card)
+        except ValueError:
+            raise EnsembleError(msg("trust_card"))
+        if not args.name or not isinstance(card, list):
+            raise EnsembleError(msg("trust_card"))
     if args.no and args.name is None:
         raise EnsembleError(msg("trust_no_member"))
     if not args.user:
@@ -294,9 +306,9 @@ def cmd_trust(args) -> int:
         raise EnsembleError(msg("trust_user", command))
     hc = Hc()
     if args.name is not None:
-        _confirm_trust(e, hc, args.name, decline=args.no)
+        _confirm_trust(e, hc, args.name, decline=args.no, card=card)
         return 0
-    waiting = list(ops.waiting_for_trust(e.members(), hc.get))
+    waiting = list(ops.waiting_for_trust(e.id, e.members(), hc.get))
     if not waiting:
         print(msg("trust_none"))
     result = 0
@@ -310,8 +322,8 @@ def cmd_trust(args) -> int:
 
 
 def _confirm_trust(e: store.Ensemble, hc: Hc, name: str, *, decline: bool = False,
-                   expected: dict | None = None, expected_cwd: str | None = None) -> None:
-    print(ops.trust(e, hc, name, decline=decline, expected=expected, expected_cwd=expected_cwd))
+                   expected: dict | None = None, expected_cwd: str | None = None, card: list | None = None) -> None:
+    print(ops.trust(e, hc, name, decline=decline, expected=expected, expected_cwd=expected_cwd, card=card))
     member = e.members().get(name, {})
     if member.get("model_role"):
         notice = ops.startup_notice(e, hc, dict(member, name=name),
@@ -451,7 +463,7 @@ def cmd_ask(args) -> int:
 def cmd_answer(args) -> int:
     e = _ensemble(args)
     via = ops.who_is(e, _terminal()) if args.user else ops.require_member(e, _terminal())
-    p = ops.answer(e, args.q, args.text, via)
+    p = ops.answer(e, args.q, args.text, via, previous=args.previous)
     print(msg("answered", p['q'], p['seq']))
     return 0
 
@@ -546,7 +558,8 @@ def cmd_survey(args) -> int:
 
 
 def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None = None) -> int:
-    from . import context
+    import time
+    from . import context, delivery, survey
 
     meta, members = e.meta(), e.members()
     hc = Hc()
@@ -592,8 +605,14 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     for name, m in members.items():
         if not m["dismissed"] and (error := ops.role_model_error(hc, dict(m, name=name), infos.get(name) or {})):
             print(error)
-    by_terminal = {members[name]["terminal"]: info for name, info in infos.items()}
-    _print_trust_hint(e, members, by_terminal.get, "status_trust")
+    if not meta.get("ended"):
+        for name, m in members.items():
+            if dialog := ops.startup_dialog(e.id, name, m, infos.get(name) or {}):
+                print(survey.dialog_line(name, dialog["kind"], dialog["terminal"], survey._age(time.time(), dialog["at"])))
+            if attempt := delivery.pending_send(m):
+                print(msg("send_unconfirmed", name, attempt["terminal"], attempt["seq"]))
+        by_terminal = {members[name]["terminal"]: info for name, info in infos.items()}
+        _print_trust_hint(e, members, by_terminal.get, "status_trust")
     return 0
 
 
@@ -790,6 +809,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", help=msg("setup_help"), description=msg("setup_help"))
     s.add_argument("--remove", action="store_true", help=msg("setup_remove_help"))
     s.add_argument("--force", action="store_true", help=msg("setup_force_help"))
+    s.add_argument("--dry-run", action="store_true", help=msg("install_dry_run_help"))
     s.add_argument("--claude-guard", action="store_true", help=msg("guard_setup", "Claude Code"))
     s.add_argument("--codex-guard", action="store_true", help=msg("guard_setup", "Codex"))
     s.set_defaults(func=cmd_setup)
@@ -798,11 +818,12 @@ def build_parser() -> argparse.ArgumentParser:
     command("allow-edit", cmd_allow_edit, msg("allow_help")).add_argument("file")
 
     s = sub.add_parser("mod", help=msg("mod_help"))
-    s.set_defaults(func=cmd_mod, force=False)
+    s.set_defaults(func=cmd_mod, force=False, dry_run=False)
     actions = s.add_subparsers(dest="action", required=True)
     actions.add_parser("status", help=msg("mod_status_help"))
     install = actions.add_parser("install", help=msg("mod_install_help"))
     install.add_argument("--force", action="store_true", help=msg("mod_force_help"))
+    install.add_argument("--dry-run", action="store_true", help=msg("install_dry_run_help"))
 
     s = command("new", cmd_new, msg("new_help"))
     s.add_argument("title")
@@ -815,6 +836,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--check", help=msg("check_help"))
 
     scope = command("scope", cmd_scope, msg("scope_help"))
+    scope.add_argument("--confirm", action="store_true", help=msg("scope_confirm_help"))
     for parser in (s, scope):
         parser.add_argument("--request", help=msg("request_help"))
         parser.add_argument("--done-when", help=msg("done_when_help"))
@@ -838,6 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("name", nargs="?", help=msg("trust_name_help"))
     s.add_argument("--user", action="store_true", help=msg("trust_user_help"))
     s.add_argument("--no", action="store_true", help=msg("trust_no_help"))
+    s.add_argument("--card", default=None, help=argparse.SUPPRESS)
 
     s = command("model", cmd_model, msg("switch_help"))
     s.add_argument("name")
@@ -901,6 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("answer", cmd_answer, msg("answer_help"))
     s.add_argument("q", metavar="Q-n")
     s.add_argument("text", metavar=msg("answer"))
+    s.add_argument("--previous", type=int, help=argparse.SUPPRESS)
     s.add_argument("--user", action="store_true", help=msg("user_help"))
 
     s = command("questions", cmd_questions, msg("questions_help"))
@@ -969,9 +993,15 @@ def main(argv: list[str] | None = None) -> int:
     invocation = usage.Invocation(_terminal())
     token = usage.current.set(invocation)
     code, error = 1, None
+    dry_run = False
     try:
-        activity = conductor_activity.record(_terminal())
-        args = build_parser().parse_args(argv)
+        try:
+            args = build_parser().parse_args(argv)
+        except SystemExit:
+            conductor_activity.record(_terminal())
+            raise
+        dry_run = getattr(args, "dry_run", False)
+        activity = [] if dry_run else conductor_activity.record(_terminal())
         with using_language(getattr(args, "lang", None) or environment_language()):
             try:
                 if args.func is cmd_wait:
@@ -998,7 +1028,8 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         usage.current.reset(token)
-        invocation.finish(code, error)
+        if not dry_run:
+            invocation.finish(code, error)
 
 
 if __name__ == "__main__":

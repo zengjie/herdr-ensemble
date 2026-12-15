@@ -1,4 +1,6 @@
 """ens setup 的测试：HOME 和 Herdr 配置目录都在临时目录里，不碰真实的 ~/.claude、~/.agents、~/.config/herdr-app。"""
+import json
+
 import pytest
 
 from ensemble import setup
@@ -95,15 +97,15 @@ def test_agent_on_path_counts_as_installed(w, home, monkeypatch):
 
 
 def test_setup_fails_when_ens_is_not_on_path(w, home, monkeypatch):
-    # 用仓库里的虚拟环境或 uvx 运行 ens setup 时，命令文件写好了，但 agent 的 shell 找不到 ens。
+    # PATH 上缺少 ens 时，安装在写文件前报告。
     (home / ".claude").mkdir()
     empty = w.tmp / "empty"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
     code, _, err = w.ens("setup", term=None)
     assert code == 1 and "uv tool install" in err
-    text = claude_file(home).read_text()
-    assert "cannot find `ens`" in text and "uv tool install" in text
+    assert not claude_file(home).exists()
+    assert not (home / ".config/herdr-app/mods").exists()
 
 
 def test_different_file_is_not_overwritten_without_force(w, home):
@@ -116,32 +118,140 @@ def test_different_file_is_not_overwritten_without_force(w, home):
     assert mine.read_text() == "my own command"
     w.ok("setup", "--force", term=None)
     assert "ens guide" in mine.read_text()
+    backup, = mine.parent.glob("SKILL.md-backup-*")
+    assert backup.read_text() == "my own command"
     assert (home / ".config/herdr-app/mods/ensemble/main.js").is_file()
 
 
-def test_older_file_written_by_setup_is_upgraded_without_force(w, home):
+def test_clean_skill_upgrade_then_edited_skill_conflicts(w, home, monkeypatch):
     (home / ".claude").mkdir()
+    w.ok("setup", term=None)
+    skill = claude_file(home)
+    original = skill.read_text()
+    monkeypatch.setattr(setup, "BODY", setup.BODY + "\nNew instructions.\n")
+
+    out = w.ok("setup", "--dry-run", term=None)
+    assert "备份" in out and str(skill) in out and skill.read_text() == original
+    w.ok("setup", term=None)
+    upgraded = skill.read_text()
+    assert "New instructions." in upgraded
+
+    edited = upgraded + "My own instructions.\n"
+    skill.write_text(edited)
+    for flags in ((), ("--dry-run",)):
+        code, _, err = w.ens("setup", *flags, term=None)
+        assert code == 1 and "--force" in err
+        assert skill.read_text() == edited
+    w.ok("setup", "--remove", term=None)
+    assert skill.read_text() == edited
+
+
+def test_legacy_marked_skill_requires_evidence(w, home):
     old = claude_file(home)
     old.parent.mkdir(parents=True)
-    old.write_text(f"older text\n{setup.MARKER}\n")
+    edited = f"older text\n{setup.MARKER}\n"
+    old.write_text(edited)
+    code, _, err = w.ens("setup", term=None)
+    assert code == 1 and "--force" in err and old.read_text() == edited
+
+    old.write_text(setup._claude_skill())
+    inode = old.stat().st_ino
     w.ok("setup", term=None)
-    assert "ens guide" in old.read_text()
+    assert old.stat().st_ino == inode
+    assert (old.parent / ".ensemble-install.json").is_file()
 
 
-def test_board_problem_does_not_stop_the_command_files(w, home):
+def test_board_conflict_stops_commands_and_guards(w, home):
     (home / ".claude").mkdir()
     board = home / ".config/herdr-app/mods/ensemble"
     board.mkdir(parents=True)
     (board / "main.js").write_text("someone else's board")
-    code, _, err = w.ens("setup", term=None)
-    assert code and "--force" in err and claude_file(home).is_file()
+    code, _, err = w.ens("setup", "--claude-guard", term=None)
+    assert code and "--force" in err
+    assert not claude_file(home).exists()
+    assert not (home / ".claude/settings.json").exists()
 
 
-def test_missing_herdr_config_dir_is_reported_but_commands_are_installed(w, home):
+def test_missing_herdr_config_dir_is_reported_before_writes(w, home):
     (home / ".claude").mkdir()
     (home / ".config/herdr-app").rmdir()
-    code, _, err = w.ens("setup", term=None)
-    assert code and "Herdr app" in err and claude_file(home).is_file()
+    for flags in ((), ("--dry-run",)):
+        code, _, err = w.ens("setup", *flags, term=None)
+        assert code and "Herdr app" in err and not claude_file(home).exists()
+
+
+def test_preview_is_read_only_and_skips_check(w, home):
+    (home / ".claude").mkdir()
+    (home / ".codex").mkdir()
+    (home / ".gemini/antigravity-cli").mkdir(parents=True)
+    app = w.tmp / "herdr-app"
+    check_log = w.tmp / "check.log"
+    app.write_text(f'#!/bin/sh\nprintf "%s" "$2" > "{check_log}"\n')
+    app.chmod(0o755)
+    before = set(home.rglob("*"))
+    out = w.ok("setup", "--dry-run", "--claude-guard", "--codex-guard")
+    assert out.count(str(codex_file(home))) == 1
+    for path in (claude_file(home), home / ".claude/settings.json", home / ".codex/hooks.json"):
+        assert str(path) in out
+    assert "herdr-app check" in out
+    assert set(home.rglob("*")) == before and not check_log.exists()
+
+    w.ok("setup", "--claude-guard", "--codex-guard")
+    assert check_log.read_text() == str(home / ".config/herdr-app/mods/ensemble")
+    out = w.ok("setup", "--remove", "--dry-run")
+    assert "将删除" in out and str(claude_file(home)) in out and claude_file(home).exists()
+
+
+def test_previews_do_not_record_conductor_activity(w, monkeypatch):
+    from ensemble import conductor_activity
+
+    def record(terminal):
+        pytest.fail(f"Preview tried to record activity for {terminal}")
+
+    monkeypatch.setattr(conductor_activity, "record", record)
+    w.ok("setup", "--dry-run")
+    w.ok("mod", "install", "--dry-run")
+    assert not w.root.exists()
+
+
+def test_different_skills_cannot_share_a_destination(w, home, monkeypatch):
+    (home / ".codex").mkdir()
+    (home / ".agents").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".agents"))
+    code, _, err = w.ens("setup", "--force")
+    assert code == 1 and "目标路径重叠" in err
+    assert not codex_file(home).exists()
+    assert not (home / ".config/herdr-app/mods").exists()
+
+
+def test_guard_conflict_stops_all_writes(w, home):
+    (home / ".claude").mkdir()
+    settings = home / ".claude/settings.json"
+    original = json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Write", "hooks": [{"type": "command", "command": "ens guard"}]}
+    ]}})
+    settings.write_text(original)
+    for flags in (("--dry-run",), ("--force",)):
+        code, _, err = w.ens("setup", "--claude-guard", "--codex-guard", *flags)
+        assert code == 1 and str(settings) in err
+        assert not claude_file(home).exists()
+        assert not (home / ".codex").exists()
+        assert not (home / ".config/herdr-app/mods").exists()
+        assert settings.read_text() == original
+
+    settings.write_text("{}")
+    w.ok("setup", "--claude-guard", "--codex-guard")
+
+
+def test_setup_refuses_symlinked_config_directory(w, home):
+    real = home / "other-config"
+    real.mkdir()
+    (home / ".claude").symlink_to(real, target_is_directory=True)
+    for flags in (("--dry-run",), ("--force",)):
+        code, _, err = w.ens("setup", "--claude-guard", *flags)
+        assert code == 1 and "符号链接" in err
+        assert not list(real.iterdir())
+        assert not (home / ".config/herdr-app/mods").exists()
 
 
 def test_remove_deletes_only_what_setup_wrote(w, home):
@@ -194,7 +304,6 @@ def test_blocked_state_folder_is_reported_without_a_traceback(monkeypatch, capsy
     ("--codex-guard", ".codex/hooks.json", "^apply_patch$"),
 ])
 def test_optional_guard(w, home, flag, filename, matcher):
-    import json
     settings = home / filename
     settings.parent.mkdir()
     original = {"hooks": {"PreToolUse": [{"matcher": "Write", "hooks": []}]}, "other": True}

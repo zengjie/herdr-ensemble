@@ -7,6 +7,27 @@ import sys
 
 from .messages import msg
 
+SEND_TIMEOUT = 90
+_PRESET_APPS = {"claude-code": "claude", "claude": "claude", "codex": "codex",
+                "agy": "agy", "antigravity": "agy", "pi": "pi", "grok": "grok"}
+
+
+def matches_member(info: dict, ensemble: str, name: str, member: dict) -> bool:
+    """Check the terminal address, the labels ens assigned, and any known program identity."""
+    if info.get("address", member["terminal"]) != member["terminal"]:
+        return False
+    if member["role"] == "conductor":
+        return True  # The conductor brings an existing terminal and has no assigned preset.
+    labels = info.get("labels") or {}
+    if labels.get("ensemble") != ensemble or labels.get("ensemble.name") != name:
+        return False
+    agent = member.get("agent")
+    if agent not in _PRESET_APPS.values():
+        return True
+    argv = (info.get("foreground") or {}).get("argv") or []
+    apps = ((info.get("status") or {}).get("app"), os.path.basename(argv[0]) if argv else None)
+    return all(app not in _PRESET_APPS or _PRESET_APPS[app] == agent for app in apps)
+
 
 class HcError(Exception):
     def __init__(self, kind: str, message: str, code: int):
@@ -71,7 +92,13 @@ class Hc:
 
     def send(self, terminal: str, text: str) -> dict:
         """把文字贴进终端并回车。对方有没写完的草稿时 hc 会等，所以超时放得宽。"""
-        return self._call(["send", "--json", terminal, text], timeout=90)
+        try:
+            return self._call(["send", "--json", terminal, text], timeout=SEND_TIMEOUT)
+        except HcError as err:
+            if err.kind == "timeout" or err.code < 0:
+                # Killing the CLI cannot tell us whether the server already submitted the text.
+                raise HcError("send_uncertain", err.message, err.code) from err
+            raise
 
     def screen(self, terminal: str) -> str:
         """只取当前屏幕。读不到屏幕时不能凭历史内容判断选中项。"""

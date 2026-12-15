@@ -1,0 +1,138 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { spawnSync } = require("node:child_process");
+const source = fs.readFileSync(path.join(__dirname, "../herdr-mod/mods/ensemble/main.js"), "utf8")
+  .replace(/^import .*;$/gm, "").replace("export default class", "class");
+
+const calls = [], clicks = new Map(), labels = [], pending = [], jumps = [];
+function element() {
+  let id;
+  const el = new Proxy({}, { get: (_, method) => (...args) => {
+    if (method === "when" && args[0]) args[1](el);
+    if (method === "id") id = args[0];
+    if (method === "on_click") clicks.set(id, args[0]);
+    if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+    return el;
+  } });
+  return el;
+}
+const cx = { notify() {}, spawn(fn) { pending.push(fn(cx)); }, timer: { after() {} } };
+const now = Date.parse("2026-12-13T10:10:00Z");
+Date.now = () => now;
+let respond = () => { throw Error("timeout"); };
+const Board = vm.runInNewContext(source + "\nEnsembleBoard", {
+  Date, View: class {}, checking: () => false, div: element, svg: element, v_flex: element, h_flex: element,
+  Input: { new: element }, TextView: { markdown: element },
+  async exec(cmd, args) { calls.push([cmd, ...args]); return respond(); },
+});
+function board(lang = "en", agent = "codex") {
+  const b = new Board();
+  const root = process.argv[2];
+  b.resetFor(root + "/demo");
+  const q = { p: { seq: 1, q: "Q-1", text: "?", agent: "conductor" }, last: null };
+  Object.assign(b, {
+    root, meta: { lang, cwd: "/main" }, history: { questions: new Map([["Q-1", q]]), lastBy: new Map([["conductor", 1]]) },
+    members: { dev: { agent, terminal: "t1", workspace: "/work", startup_prompt:
+      { kind: "trust", terminal: "t1", at: Date.now()/1000 - 120, cwd: "/work2" } } },
+    stateOf: () => "none", voiceOf: () => null, agentOf: () => null, peek: t => jumps.push(t),
+    reload: async () => {}, markdownOf: text => text, value: "",
+    inputs: { [lang]: { set_value: text => b.value = text, value: () => b.value } },
+  });
+  b.useLang();
+  b.draw = narrow => { clicks.clear(); labels.length = 0; b.attentionView({}, narrow); };
+  return b;
+}
+async function test() {
+  for (const lang of ["en", "zh"]) for (const narrow of [true, false]) {
+    for (const agent of ["pi", "codex", "claude", "agy", "grok"]) {
+      const b = board(lang, agent);
+      b.draw(narrow);
+      assert.equal(clicks.has("trust-n-dev"), !["pi", "codex"].includes(agent));
+      assert.ok(clicks.has("trust-y-dev"));
+      assert.ok(b.trustWhere(b.members.dev, "/work2").other);
+      assert.ok(!b.trustWhere(b.members.dev, "/work/src").other);
+      b.fromSnapshot = true;
+      b.draw(narrow);
+      assert.ok(!clicks.has("trust-y-dev"));
+      b.fromSnapshot = false;
+      for (const kind of ["update", "unknown", "permission", "question", "trust"]) {
+        const m = b.members.dev;
+        m.startup_prompt = { kind, at: Date.now()/1000 - 120, terminal: "t1", msg: "private" };
+        b.stateOf = () => kind === "unknown" ? "blocked" : "none";
+        b.draw(narrow);
+        assert.equal(b.youItems().length, 1);
+        assert.equal(b.needsCount(), 2);
+        assert.ok(!labels.join("").includes("private") && !clicks.has("trust-y-dev"));
+        assert.ok(labels.some(s => s.includes("2")));
+        clicks.get("ab-dev-b")({}, cx);
+        assert.equal(jumps.at(-1), "t1");
+      }
+      const oldButton = clicks.get("ab-dev-b");
+      b.members.dev = { ...b.members.dev, terminal: "t2" };
+      const before = jumps.length;
+      oldButton({}, cx);
+      assert.equal(jumps.length, before, "a prompt from the previous terminal cannot open it");
+      assert.equal(b.youItems().length, 0);
+      delete b.members.dev.startup_prompt;
+      assert.equal(b.needsCount(), 1);
+    }
+  }
+  const b = board();
+  b.draw(false);
+  const press = clicks.get("trust-y-dev");
+  press({}, cx);
+  press({}, cx);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].at(-1)).slice(0, 4), ["t1", "codex", "/work", "/work2"]);
+  b.members.dev.terminal = "t2";
+  await Promise.all(pending);
+  press({}, cx);
+  assert.equal(calls.length, 1);
+  assert.equal(Object.keys(b.trustError).length, 0);
+  const a = board();
+  let finishAnswer;
+  respond = () => new Promise((_, reject) => { finishAnswer = reject; });
+  const q = a.history.questions.get("Q-1");
+  q.last = { text: "A", seq: 5 };
+  a.editAnswer("Q-1", q.last);
+  a.value = "draft";
+  a.draw(false);
+  const send = clicks.get("qs-Q-1");
+  q.last = { text: "B", seq: 6 };
+  send({}, cx);
+  send({}, cx);
+  finishAnswer(new Error("timeout"));
+  await Promise.all(pending);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][calls[1].indexOf("--previous")+1], "5");
+  a.draw(false);
+  assert.ok(labels.includes("Current answer: B"));
+  assert.equal(a.value, "draft");
+  assert.ok(labels.some(s => s.includes("unconfirmed")));
+  q.last = { text: "draft", seq: 7 };
+  a.questionState();
+  assert.equal(a.editing, null);
+  const c = board();
+  c.draw(false);
+  c.sendAnswer("Q-1", "test", cx);
+  c.resetFor(c.root + "/other");
+  finishAnswer(new Error("timeout"));
+  await Promise.all(pending);
+  assert.equal(c.editing, null);
+  assert.equal(c.value, "");
+  assert.equal(Object.keys(c.drafts).length, 0);
+
+  // Execute the actual shell dispatcher with a missing shim and a shim that fails after writing.
+  const [cmd, ...args] = calls[1];
+  const root = process.argv[2], log = path.join(root, "calls"), shim = args[4];
+  fs.mkdirSync(path.dirname(shim), { recursive: true });
+  fs.writeFileSync(path.join(root, "ens"), '#!/bin/sh\necho path >> "$ENSEMBLE_STATE_DIR/calls"\n', { mode: 0o755 });
+  const run = () => spawnSync(cmd, args, { env: { PATH: root + ":/bin" } }).status;
+  assert.equal(run(), 0);
+  fs.writeFileSync(shim, '#!/bin/sh\necho shim >> "$ENSEMBLE_STATE_DIR/calls"\nexit 1\n', { mode: 0o755 });
+  assert.equal(run(), 1);
+  assert.equal(fs.readFileSync(log, "utf8"), "path\nshim\n");
+}
+test().catch(err => { console.error(err); process.exitCode = 1; });

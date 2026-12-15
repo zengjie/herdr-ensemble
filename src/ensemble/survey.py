@@ -99,6 +99,98 @@ def _failures(directories, cutoff: float, now: float) -> tuple[list[dict], list[
     return failures, repeated
 
 
+def _conductor(hc, terminal, posts, now, report):
+    loss = ops.conductor_loss(posts, terminal)
+    try:
+        info = hc.get(terminal) if terminal else None
+        without_conductor = not info or info.get("state") != "live"
+    except HcError:
+        report["terminal_checks"] = "unavailable"
+        info = None
+        without_conductor = loss is not None
+    if without_conductor:
+        finished_ms = (info or {}).get("finished_ms") or (loss or {}).get("finished_ms")
+        stamp = finished_ms / 1000 if finished_ms is not None else (loss or {}).get("time")
+        return {"age_seconds": _age(now, stamp)}
+    return None
+
+
+def _waiting_share(e, posts, now):
+    from .share import _WAIT
+
+    # A request post survives completion. Only the caller's transient directory
+    # exists during the wait, and a crashed caller can leave one behind.
+    request = next((p for p in reversed(posts) if p.get("kind") == "share_request"), None)
+    if request:
+        age = _age(now, request.get("time"))
+        match = re.search(r"--done (share-[a-z0-9_]+)\b", request["text"])
+        if match and age is not None and age < _WAIT:
+            directory = e.path / match[1]
+            if directory.is_dir() and not (directory / "done").exists():
+                return {"kind": "share", "age_seconds": age}
+
+
+def pending(*, hc: Hc, now: float) -> dict:
+    """Read only the open boards. One corrupt file must not hide other projects."""
+    report = {"ensembles": [], "terminal_checks": "ok"}
+    root = store.state_root()
+    try:
+        paths = sorted(root.iterdir(), reverse=True)
+    except FileNotFoundError:
+        return report
+    # all_ensembles sorts by metadata before we can catch individual read errors.
+    for path in paths:
+        if not path.is_dir():
+            continue
+        e = store.Ensemble(path)
+        group = {"id": e.id, "items": []}
+        try:
+            try:
+                (path / "ensemble.json").stat()
+            except FileNotFoundError:
+                if not e.board_path.exists():
+                    continue
+            meta = e.meta()
+            if meta.get("ended"):
+                continue
+            for field in ("title", "cwd"):
+                if meta.get(field) is not None and not isinstance(meta[field], str):
+                    raise ValueError
+                group[field] = meta.get(field)
+            if not meta or not (path / "members.json").is_file() or not e.board_path.is_file():
+                raise ValueError
+            members = e.members()
+            posts = e.posts()
+            conductor = members.get(store.CONDUCTOR, {})
+            terminal = conductor.get("terminal") if not conductor.get("dismissed") else None
+            if terminal is not None and not isinstance(terminal, str):
+                raise ValueError
+            owner = {"member": store.CONDUCTOR, "terminal": terminal}
+            items = group["items"]
+            if loss := _conductor(hc, terminal, posts, now, report):
+                items.append({"kind": "orphan", **owner, **loss})
+            for q, post in ops.questions(posts).items():
+                if not isinstance(post["text"], str):
+                    raise ValueError
+                items.append({"kind": "ask", **owner, "q": q, "text": post["text"][:160],
+                              "age_seconds": _age(now, post.get("time"))})
+            if share := _waiting_share(e, posts, now):
+                items.append({**owner, **share})
+            roster = [(e.id, name, m) for name, m in members.items()
+                      if name != store.CONDUCTOR and not m.get("dismissed") and m.get("terminal")]
+            try:
+                for row in _startup(hc, roster, float("-inf"), now):
+                    items.append({"kind": row["dialog"].removeprefix("startup/"), "member": row["member"],
+                                  "terminal": row["terminal"], "age_seconds": row["age_seconds"]})
+            except HcError:
+                report["terminal_checks"] = "unavailable"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            group["unreadable"] = True
+        if group["items"] or group.get("unreadable"):
+            report["ensembles"].append(group)
+    return report
+
+
 def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: float) -> dict:
     ensembles = [selected] if selected else store.all_ensembles()
     cutoff = now - since if since is not None else float("-inf")
@@ -128,20 +220,12 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
         without_conductor = False
         if not meta.get("ended"):
             terminal = members.get(store.CONDUCTOR, {}).get("terminal")
-            loss = ops.conductor_loss(posts, terminal)
-            try:
-                info = hc.get(terminal) if terminal else None
-                without_conductor = not info or info.get("state") != "live"
-            except HcError:
-                report["terminal_checks"] = "unavailable"
-                info = None
-                without_conductor = loss is not None
+            loss = _conductor(hc, terminal, posts, now, report)
+            without_conductor = loss is not None
             if without_conductor:
-                finished_ms = (info or {}).get("finished_ms") or (loss or {}).get("finished_ms")
-                stamp = finished_ms / 1000 if finished_ms is not None else (loss or {}).get("time")
                 report["without_conductor"].append({
                     "ensemble": e.id, "members_present": sum(n != store.CONDUCTOR for n in members),
-                    "age_seconds": _age(now, stamp), "directory": meta.get("cwd") or ".",
+                    **loss, "directory": meta.get("cwd") or ".",
                 })
         pending = {task["result_seq"] for task in e.tasks()["tasks"]
                    if not meta.get("ended") and task["state"] == "reported" and task.get("result_seq")}

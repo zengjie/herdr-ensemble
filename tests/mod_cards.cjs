@@ -124,6 +124,51 @@ async function test() {
   assert.equal(c.value, "");
   assert.equal(Object.keys(c.drafts).length, 0);
 
+  for (const lang of ["en", "zh"]) for (const narrow of [true, false]) {
+    const b = board(lang), timers = [], selected = [];
+    const context = { notify() {}, spawn(fn) { pending.push(fn(context)); },
+      timer: { after(ms, fn) { assert.equal(ms, 30000); timers.push(fn); } } };
+    const report = { ensembles: ["t7", "t71"].map((terminal, i) => ({
+      id: "group" + i, title: "Same", cwd: "/work/" + i, items: [
+        { kind: "permission", member: "dev", terminal, age_seconds: 60 },
+        { kind: "ask", q: "Q-2", text: "Which?", member: "conductor", terminal: "t1", age_seconds: 8 },
+      ],
+    })) };
+    let reads = 0;
+    b.runEns = async (_, args) => {
+      assert.equal(args.join(" "), "survey --pending");
+      reads++;
+      return { code: 0, stdout: JSON.stringify(report) };
+    };
+    b.openBoardTab = id => selected.push(id);
+    b.draw(narrow);
+    assert.equal(reads, 0);
+    const open = clicks.get("all-ensembles");
+    await open(null, context);
+    await Promise.all(pending);
+    const render = () => b.overviewView({}, element(), narrow);
+    render();
+    assert.equal(reads, 1);
+    for (const text of ["group0", "group1", "t7", "t71", "/work/1", lang === "en" ? "All ensembles" : "全部合奏"])
+      assert.ok(labels.includes(text));
+    clicks.get("jump-group1-0")(null, context);
+    assert.equal(jumps.at(-1), "t71");
+    timers.shift()(context);
+    await Promise.all(pending);
+    assert.equal(reads, 2);
+    render();
+    clicks.get("overview-back")(null, context);
+    timers.shift()(context);
+    assert.equal(reads, 2);
+    assert.deepEqual(selected, []);
+    open(null, context);
+    await Promise.all(pending);
+    render();
+    clicks.get("jump-group0-1")(null, context);
+    assert.deepEqual(selected, ["group0"]);
+    assert.equal(b.overview, null);
+  }
+
   // Execute the actual shell dispatcher with a missing shim and a shim that fails after writing.
   const [cmd, ...args] = calls[1];
   const root = process.argv[2], log = path.join(root, "calls"), shim = args[4];

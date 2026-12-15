@@ -548,6 +548,11 @@ def cmd_survey(args) -> int:
 
     from . import survey
 
+    if args.pending:
+        if args.ensemble or args.since:
+            raise EnsembleError(msg("survey_pending_help"))
+        print(json.dumps(survey.pending(hc=Hc(), now=time.time()), ensure_ascii=False))
+        return 0
     selected = _ensemble(args) if args.ensemble else None
     report = survey.collect(selected, args.since, hc=Hc(), now=time.time())
     if args.json:
@@ -940,6 +945,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .survey import duration
 
     s = command("survey", cmd_survey, msg("survey_help"))
+    s.add_argument("--pending", action="store_true", help=msg("survey_pending_help"))
     s.add_argument("--since", type=duration, metavar=msg("survey_duration_arg"), help=msg("survey_since_help"))
     s.add_argument("--json", action="store_true", help=msg("survey_json_help"))
 
@@ -1000,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
         except SystemExit:
             conductor_activity.record(_terminal())
             raise
-        dry_run = getattr(args, "dry_run", False)
+        dry_run = getattr(args, "dry_run", False) or (args.func is cmd_survey and args.pending)
         activity = [] if dry_run else conductor_activity.record(_terminal())
         with using_language(getattr(args, "lang", None) or environment_language()):
             try:

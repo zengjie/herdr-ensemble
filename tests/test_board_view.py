@@ -196,3 +196,54 @@ def test_long_board_in_terminal_and_mod(w, long_board):
     out = w.ok("board", "--once")
     assert "等用户决定：0" in out and "终端不在了" in out
     assert "#2 conductor" not in out and "#1204 user" in out
+
+
+def test_all_ensembles_pending(w, long_board):
+    from ensemble.agents import PRESETS
+
+    first = Ensemble(w.dir)
+    w.hc_edit(lambda st: st["terminals"][long_board].update(
+        status=PRESETS["claude"]["trust"]["status"], turn=None, records={}))
+    other = Ensemble(w.root / "other")
+    other.path.mkdir()
+    other.save_meta({"title": "Other", "cwd": "/another/project", "created": ops.now()})
+    other.save_members({"alice": dict(first.members()["alice"], terminal="t71")})
+    other.board_path.write_text("")
+    w.hc_edit(lambda st: st["terminals"].update(t71=dict(
+        st["terminals"][long_board], address="t71", labels={"ensemble": "other", "ensemble.name": "alice"},
+        status={"state": "blocked", "kind": "question", "msg": "private command"})))
+    ended = Ensemble(w.root / "ended")
+    ended.path.mkdir()
+    ended.save_meta({"ended": True})
+    assert "Q-1" in w.ok("questions", "-e", first.id)
+    survey = json.loads(w.ok("survey", "--json"))
+    bad = w.root / "broken"
+    bad.mkdir()
+    (bad / "ensemble.json").write_text("{")
+    before = {f: f.read_bytes() for f in w.root.rglob("*") if f.is_file()}
+    raw = w.ok("survey", "--pending", term=None)
+    assert before == {f: f.read_bytes() for f in w.root.rglob("*") if f.is_file()}
+    assert "private command" not in raw and "trust this folder" not in raw
+    groups = {g["id"]: g for g in json.loads(raw)["ensembles"]}
+    assert groups["broken"]["unreadable"]
+    assert set(groups) == {first.id, "other", "broken"}
+    assert groups["other"]["cwd"] == "/another/project"
+    assert [i["kind"] for i in groups[first.id]["items"]] == ["ask", "trust"]
+    assert groups[first.id]["items"][0]["q"] == "Q-1"
+    assert [i["kind"] for i in groups["other"]["items"]] == ["orphan", "question"]
+    assert [r["ensemble"] for r in survey["without_conductor"]] == ["other"]
+    assert {(r["ensemble"], r["terminal"]) for r in survey["startup_dialogs"]} == {
+        (g["id"], g["items"][-1]["terminal"]) for g in groups.values() if g["items"]}
+
+
+def test_pending_share_only_while_waiting(w):
+    w.start()
+    e = Ensemble(w.dir)
+    request = e.path / "share-abc"
+    request.mkdir()
+    with e.board_path.open("a") as file:
+        print(json.dumps(dict(seq=2, kind="share_request", time=ops.now(),
+                              text="Run `ens quip --done share-abc`")), file=file)
+    assert json.loads(w.ok("survey", "--pending"))["ensembles"][0]["items"][0]["kind"] == "share"
+    (request / "done").touch()
+    assert not json.loads(w.ok("survey", "--pending"))["ensembles"]

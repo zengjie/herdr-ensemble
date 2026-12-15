@@ -101,6 +101,9 @@ const STR = {
     find: "搜索", findHint: "输入文字或 #序号，按回车", prevHit: "上一处", nextHit: "下一处", back: "返回", noHits: "没有找到", briefLink: "说明", reportLink: "交付",
     loadingHistory: "正在读取历史帖子", incomplete: "帖子记录不完整",
     missing: "这场合奏的记录已经不在了，下面是最后一次读到的",
+    allTitle: "全部合奏", allTip: "查看本机所有进行中合奏的待处理事项", allBack: "返回看板", allBoard: "去看板",
+    allFailed: "刷新失败，已有内容可能已过时", allLoading: "正在读取全部合奏…", allEmpty: "没有待处理的事",
+    allUnreadable: "无法读取这场合奏的状态", allPartial: "无法核实部分终端状态", allShare: "分享正在等指挥补写文案", allUnknown: "时间未知",
     waitingTitle: (n) => `等你处理的事 ${n}`,
     asked: (name, q, age) => `${name} 问你（${q}${age ? `，${age}` : ""}）`,
     askedLine: (name, q, first) => `${name} 问你（${q}）：${first}`,
@@ -217,6 +220,9 @@ const STR = {
     find: "Search", findHint: "Text or #number, then Enter", prevHit: "Prev", nextHit: "Next", back: "Back", noHits: "No results", briefLink: "Brief", reportLink: "Report",
     loadingHistory: "Reading post history", incomplete: "Post history incomplete",
     missing: "This ensemble's records are gone. Showing the last copy read.",
+    allTitle: "All ensembles", allTip: "See pending items in all open ensembles on this machine", allBack: "Back to board", allBoard: "Go to board",
+    allFailed: "Refresh failed. Previous results may be out of date.", allLoading: "Reading open ensembles…", allEmpty: "Nothing pending",
+    allUnreadable: "Could not read this ensemble", allPartial: "Some terminal states are unavailable", allShare: "Waiting for share captions", allUnknown: "Age unknown",
     waitingTitle: (n) => `Waiting for you · ${n}`,
     asked: (name, q, age) => `${name} asked you (${q}${age ? `, ${age}` : ""})`,
     askedLine: (name, q, first) => `${name} asked you (${q}): ${first}`,
@@ -1069,7 +1075,7 @@ export default class EnsembleBoard extends View {
       run("tab.select", { id: tab.id });
       return;
     }
-    run("tab.new", { space: space.id, name: legacy + suffix, mod: "ensemble", props: { ensemble: id }, focus: true });
+    run("tab.new", { space: space.id, name: legacy + suffix, mod: "ensemble", props: { ensemble: id, state_dir: this.root }, focus: true });
   }
 
   // 画：通用小部件 ---------------------------------------------------------------
@@ -1139,11 +1145,15 @@ export default class EnsembleBoard extends View {
   }
 
   // Choose the executable before starting it. A timeout can follow a successful write.
+  runEns(dir, args, timeout) {
+    const script = 'export ENSEMBLE_STATE_DIR="$1"; cmd="$2"; shift 2; if [ ! -x "$cmd" ]; then cmd=ens; fi; exec "$cmd" "$@"';
+    return exec("sh", ["-c", script, "sh", this.root, `${dir}/bin/ens`, ...args], { timeout });
+  }
+
   async runCard(dir, args, timeout) {
     const words = STR[this.lang];
-    const script = 'export ENSEMBLE_STATE_DIR="$1"; cmd="$2"; shift 2; if [ ! -x "$cmd" ]; then cmd=ens; fi; exec "$cmd" "$@"';
     try {
-      const r = await exec("sh", ["-c", script, "sh", this.root, `${dir}/bin/ens`, ...args], { timeout });
+      const r = await this.runEns(dir, args, timeout);
       if (r.code === 0) return null;
       return (r.stderr || r.stdout || words.exitCode(r.code)).trim().split("\n")[0];
     } catch { return words.uncertain; }
@@ -1601,6 +1611,89 @@ export default class EnsembleBoard extends View {
     return (this.summaryOf(p) ?? stripLead(p.text).split("\n")[0]).slice(0, 90);
   }
 
+  allButton(t) {
+    return div().id("all-ensembles").flex_none().px(6).py(3).rounded(5).text_size(11.5).text_color(t.muted)
+      .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(W.allTip).child(W.allTitle)
+      .on_click((_e, cx) => {
+        this.overview = {};
+        this.refreshOverview(cx, this.overview);
+        cx.notify();
+      });
+  }
+
+  refreshOverview(cx, view) {
+    if (view !== this.overview || checking()) return;
+    cx.spawn(async cx => {
+      try {
+        const r = await this.runEns(this.dir, ["survey", "--pending"], 20000);
+        if (r.code !== 0) throw Error();
+        const report = JSON.parse(r.stdout);
+        if (!Array.isArray(report.ensembles)) throw Error();
+        view.report = report;
+        view.at = Date.now();
+        view.failed = false;
+      } catch { view.failed = true; }
+      if (view !== this.overview) return;
+      cx.notify();
+      cx.timer.after(30000, cx => this.refreshOverview(cx, view));
+    });
+  }
+
+  overviewView(t, root, narrow) {
+    const view = this.overview, report = view.report;
+    const groups = report?.ensembles ?? [];
+    const count = groups.reduce((n, g) => n + g.items.length, 0);
+    const button = (id, label, action) => div().id(id).flex_none().px(8).py(4).rounded(5).bg(t.chrome)
+      .text_size(11.5).cursor_pointer().hover(s => s.bg(t.hover)).tooltip(label).child(label)
+      .on_click((_e, cx) => { if (this.overview === view && view.report === report) action(cx); });
+    const close = cx => { this.overview = null; cx.notify(); };
+    root.child(h_flex().h(44).flex_none().px(12).gap(8).border_b(1).border_color(t.border)
+      .child(div().font_semibold().text_size(14).child(W.allTitle))
+      .child(div().flex_1().text_color(t.dim).child(report ? String(count) : ""))
+      .child(button("overview-back", W.allBack, close)));
+    const list = v_flex().id("all-list").flex_1().min_h(0).overflow_y_scrollbar().mode("always")
+      .items_center().p(10).gap(10).bg(t.background);
+    if (view.failed) list.child(div().text_color(t.ansi3).child(W.allFailed));
+    else if (!report) list.child(W.allLoading);
+    else if (report.terminal_checks === "unavailable") list.child(div().text_color(t.ansi3).child(W.allPartial));
+    else if (!groups.length) list.child(W.allEmpty);
+    const clip = text => div().flex_1().min_w(0).truncate().tooltip(text).child(text);
+    for (const g of groups) {
+      const card = v_flex().w_full().max_w(FEED_MAX).flex_none().p(10).gap(6).rounded(8)
+        .bg(t.surface).border(1).border_color(t.border);
+      const title = div().font_semibold().truncate().tooltip(g.title || g.id).child(g.title || g.id);
+      const id = div().flex_none().text_size(11).text_color(t.muted).child(g.id);
+      if (!g.title) card.child(title);
+      else if (narrow) card.child(title).child(id);
+      else card.child(h_flex().gap(8).child(title.min_w(0)).child(id));
+      if (g.cwd) card.child(div().truncate().text_size(11).text_color(t.muted).tooltip(g.cwd).child(g.cwd));
+      if (g.unreadable) card.child(div().text_color(t.ansi3).child(W.allUnreadable));
+      for (const [i, item] of g.items.entries()) {
+        const { kind, member, terminal } = item;
+        const board = ["ask", "share", "orphan"].includes(kind);
+        const category = kind === "ask" ? item.q + " · " + item.text.split("\n")[0]
+          : kind === "share" ? W.allShare : kind === "orphan" ? W.noConductor : W.dialogs[kind] ?? W.dialogs.unknown;
+        const age = item.age_seconds == null ? W.allUnknown : ago(new Date(view.at - item.age_seconds * 1000));
+        const owner = member === "conductor" ? W.conductorTag : member;
+        const jump = button("jump-" + g.id + "-" + i, board ? W.allBoard : W.openTerminal, cx => {
+          if (board) {
+            close(cx);
+            if (this.dir !== this.root + "/" + g.id) this.openBoardTab(g.id, g.title || g.id);
+          } else this.peek(terminal);
+        });
+        const row = v_flex().gap(4).pt(6).border_t(1).border_color(t.border);
+        row.child(h_flex().gap(6).child(clip(category)).child(div().flex_none().text_size(11).text_color(t.dim).child(age)));
+        const who = h_flex().gap(6).text_size(11.5).text_color(t.muted).child(clip(owner));
+        if (terminal) who.child(div().flex_none().child(terminal));
+        if (narrow) row.child(who).child(h_flex().child(jump));
+        else row.child(who.child(jump));
+        card.child(row);
+      }
+      list.child(card);
+    }
+    return root.child(list);
+  }
+
   attentionView(t, narrow) {
     const items = this.youItems();
     const { open, answered } = this.questionState();
@@ -1643,7 +1736,8 @@ export default class EnsembleBoard extends View {
     return v_flex().id("attention").flex_none().mx(10).mt(10).rounded(8).border(1)
       .when(fixedH != null, (el) => el.h(fixedH).overflow_hidden().transition("height", 160))
       .border_color(t.blocked + "55").bg(t.blocked + "14")
-      .child(h_flex().h(26).px(10).items_center().text_size(11.5).font_medium().text_color(t.blocked).child(W.waitingTitle(total)))
+      .child(h_flex().h(26).px(10).items_center().text_size(11.5).font_medium().text_color(t.blocked)
+        .child(div().flex_1().min_w(0).truncate().child(W.waitingTitle(total))).child(this.allButton(t)))
       .children(qRows).children(trusts.map((x) => this.trustCard(t, x))).children(rows);
   }
 
@@ -2670,7 +2764,7 @@ export default class EnsembleBoard extends View {
     return box;
   }
 
-  header(t, narrow) {
+  header(t, narrow, hasAttention) {
     const ended = Boolean(this.meta?.ended);
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
     const working = present.filter((x) => x.st === "working").length;
@@ -2688,7 +2782,8 @@ export default class EnsembleBoard extends View {
       .child(ended ? this.chip(t, W.ended, t.dim) : div())
       .child(div().flex_1())
       .child(stale ? div().text_size(11).text_color(t.ansi3).truncate().min_w(0).tooltip(this.error ?? "").child(stale)
-        : div().text_size(11).text_color(t.dim).flex_none().child(right));
+        : div().text_size(11).text_color(t.dim).flex_none().child(right))
+      .children(hasAttention ? [] : [this.allButton(t)]);
   }
 
   conductorLossView(t) {
@@ -2782,6 +2877,7 @@ export default class EnsembleBoard extends View {
     this.assignVoices();
     const root = v_flex().id("ens-root").size_full().bg(t.chrome).text_color(t.foreground).text_size(12)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); });
+    if (this.overview) return this.overviewView(t, root, this.size.width < NARROW);
     if (!this.dir) return this.centered(t, root, W.noEnsembleTitle, W.noEnsembleHint, false, true);
     if (!this.meta && !this.loaded) return this.frameView(t, root);
     if (!this.meta) return this.centered(t, root, W.notFoundTitle, W.notFoundHint(this.dir.split("/").pop()));
@@ -2800,6 +2896,7 @@ export default class EnsembleBoard extends View {
         : this.feedView(t, true);
       body = v_flex().flex_1().min_h(0).child(this.tabsRow(t)).child(page);
     }
-    return root.child(this.header(t, narrow)).child(this.conductorLossView(t) ?? div()).child(this.scopeView(t)).child(this.attentionView(t, narrow) ?? div()).child(body);
+    const attention = this.attentionView(t, narrow);
+    return root.child(this.header(t, narrow, !!attention)).child(this.conductorLossView(t) ?? div()).child(this.scopeView(t)).child(attention ?? div()).child(body);
   }
 }

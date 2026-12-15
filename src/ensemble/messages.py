@@ -50,6 +50,8 @@ MESSAGES = {
     "survey_duration": {"zh": "请输入带单位的时长，例如 30m 或 2h。单位可用 s、m、h、d。", "en": "Enter a positive duration such as 30m or 2h. Units are s, m, h and d."},
     "survey_duration_arg": {"zh": "时长", "en": "DURATION"},
     "survey_since_help": {"zh": "只统计这段时间内发生的事件", "en": "Only include events from this period"},
+    "survey_pending_help": {"zh": "以 JSON 列出本机全部开放合奏的待处理项，不可与 -e 或 --since 同用",
+                            "en": "List pending items across open local ensembles as JSON. Omit -e and --since."},
     "survey_json_help": {"zh": "输出 JSON", "en": "Output JSON"},
     "survey_failures": {"zh": "失败的命令", "en": "Failed commands"},
     "survey_repeated_failures": {"zh": "同一人反复遇到的命令错误", "en": "Repeated failures by caller"},

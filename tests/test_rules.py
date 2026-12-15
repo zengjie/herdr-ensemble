@@ -1,7 +1,7 @@
 """看板点名、开头标签和通知文字的边界情况。"""
 import pytest
 
-from ensemble.rules import notice
+from ensemble.rules import first_message, notice
 from ensemble.store import leading_tag, parse_mentions
 
 
@@ -54,3 +54,10 @@ def test_notice_keeps_all_post_numbers_and_lists_each_author_once():
         {"seq": 8, "agent": "tests"},
     ]
     assert notice(posts) == "Mentions in posts #3, #5, #8 from tests, docs. Run ens read to see them."
+
+
+def test_member_rules_require_permission_for_desktop_launches():
+    message = first_message(title="Test", name="dev", task="E-1", seq=1, brief="Run checks")
+    assert ("- Do not launch GUI apps, open windows, or run binaries that can raise system dialogs on the user’s "
+            "machine unless the brief explicitly allows it. Prefer headless, simulated, or stubbed runs. "
+            "If you need a real launch, ask the conductor first.") in message.splitlines()

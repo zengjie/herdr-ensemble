@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from ensemble.messages import msg, using_language
+
 
 def git(path, *args):
     return subprocess.check_output(["git", *args], cwd=path, text=True).strip()
@@ -83,7 +85,31 @@ def test_workspace_defaults_and_overrides(w, repo, agent, options, isolated):
         assert git(actual, "branch", "--show-current") == member["branch"] == f"ens/{w.dir.name}/dev"
     else:
         assert actual == str(repo.resolve()) and "branch" not in member
+    first_message = w.hc()["terminals"][member["terminal"]]["argv"][-1]
+    shared_rule = ("Do not commit on any branch unless the brief explicitly authorizes a commit "
+                   "and names the branch. By default, leave your changes in place and report them.")
+    assert (shared_rule in first_message) == ("inherit" in options)
     assert "没有可用的 Git 提交" not in out
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_parallel_shared_editors_warn_on_add_and_status(w, repo, lang):
+    w.ok("new", "--lang", lang, "test")
+    with using_language(lang):
+        warning = msg("workspace_parallel_editors")
+
+    def add_in_role(name, role, *options):
+        return w.ok("add", name, "--agent", "claude", "--role", role, *options, "test")
+
+    assert warning not in add_in_role("first", "build", "--workspace", "inherit")
+    assert warning not in add_in_role("isolated", "hard")
+    assert warning not in add_in_role("reviewer", "review", "--workspace", "inherit")
+    assert warning not in w.ok("status")
+    assert add_in_role("second", "chore", "--workspace", "inherit").splitlines().count(warning) == 1
+    assert warning not in add_in_role("observer", "look", "--workspace", "inherit")
+    assert w.ok("status").splitlines().count(warning) == 1
+    w.ok("dismiss", "first")
+    assert warning not in w.ok("status", "--all")
 
 
 @pytest.mark.parametrize("initialized,lang,notice", [
@@ -98,6 +124,7 @@ def test_workspace_default_falls_back_without_commit(w, initialized, lang, notic
     member = w.members()["dev"]
     assert w.hc()["terminals"][member["terminal"]]["cwd"] == member["workspace"] == str(w.workdir.resolve())
     assert "branch" not in member and out.splitlines().count(notice) == 1
+    assert "Do not commit on any branch" in w.hc()["terminals"][member["terminal"]]["argv"][-1]
 
 
 def test_non_repo(w, monkeypatch):

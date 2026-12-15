@@ -554,6 +554,15 @@ def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[
 # 入场和离场 -----------------------------------------------------------------
 
 
+def shares_workspace_for_editing(member: dict, cwd: str) -> bool:
+    return (not member["dismissed"] and member["role"] == "member" and member["workspace"] == cwd
+            and member.get("member_role", member.get("model_role")) in roles.FILE_CHANGING_ROLES)
+
+
+def shared_editors(members: dict, cwd: str) -> int:
+    return sum(shares_workspace_for_editing(m, cwd) for m in members.values())
+
+
 def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
                effort: str | None = None, workspace: str | None = None, task_id: str | None = None,
                role: str | None = None) -> dict:
@@ -590,9 +599,11 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         # 名册里先记下这位成员（终端还没有），任务说明才能点它的名
         members[name] = _member_record(role="member", terminal=None, agent=agent, model=model,
                                        workspace=meta["cwd"], task=task["id"], seq=0, launched=True, effort=effort)
-        default_worktree = workspace is None and role in ("build", "hard", "chore")
+        default_worktree = workspace is None and role in roles.FILE_CHANGING_ROLES
         isolated = workspace == "worktree" or (default_worktree and worktrees.has_head_commit(meta["cwd"]))
         member = members[name]
+        if role:
+            member["member_role"] = role
         member["parent"] = members[who]["terminal"]
         if defaults and agent not in agents.PRESETS:
             member["role_options"] = True
@@ -605,6 +616,8 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             member["started"] = time.time()
         if isolated:
             member.update(worktrees.create(meta["cwd"], e.id, name))
+        shared_editor = shares_workspace_for_editing(member, meta["cwd"])
+        shared_warning = workspace == "inherit" and shared_editor and shared_editors(members, meta["cwd"]) > 1
         try:
             command = _member_command(e, member)
             p = _append(e, members, who, f"@{name} {brief}", task=task["id"], kind="brief")
@@ -622,7 +635,7 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         e.save_members(members)
 
     message = rules.first_message(title=meta["title"], name=name, task=task["id"], seq=p["seq"], brief=brief,
-                                  branch=member.get("branch"), scope=meta["scope"])
+                                  branch=member.get("branch"), scope=meta["scope"], shared_editor=shared_editor)
     if agent == "codex":
         message = _marker(e, name) + message
     try:
@@ -646,7 +659,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         result = dict(members[name], name=name)
     if role and not defaults:
         result["role_notice"] = msg("role_missing", agent, role)
-    if default_worktree and not isolated:
+    if shared_warning:
+        result["workspace_notice"] = msg("workspace_parallel_editors")
+    elif default_worktree and not isolated:
         result["workspace_notice"] = msg("workspace_shared_no_commit", name)
     return result
 

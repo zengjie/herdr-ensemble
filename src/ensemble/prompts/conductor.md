@@ -79,7 +79,7 @@ Cut by "one thing that can be delivered on its own", not by trade. One member ta
 - Add a second member only in two cases: two pieces of work do not depend on each other and can run at the same time, or you need a member who did not take part in the implementation to review it.
 - When you need a design opinion or a review, start a short-lived member, give it one concrete question, and dismiss it once it has answered.
 - A sign that the work was cut wrong: most of a member's posts are agreeing field names or formats with another member, or waiting for the other to reply. Merge those pieces into one member.
-- With a Git commit checked out, `ens add` defaults to separate worktrees for `build`, `hard`, and `chore` and shares your directory for `review` and `look` unless you set `--workspace`.
+- Share your directory with at most one file-changing member and any read-only members, and give parallel file-changing members their own worktrees (the Git default for `build`, `hard`, and `chore`).
 
 ## Wait for mentions
 

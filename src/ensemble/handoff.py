@@ -88,6 +88,10 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         effort = effort or (None if changed else m.get("effort"))
         role_options = not changed and m.get("role_options", False)
     new = dict(m, agent=new_agent, parent=parent, model=model, effort=effort, role_options=role_options)
+    if role:
+        new["member_role"] = role
+    elif "member_role" not in new and m.get("model_role"):
+        new["member_role"] = m["model_role"]
     new.pop("session_id", None)
     new.pop("started", None)
     if new_agent == "claude":
@@ -123,7 +127,8 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         accepted = task["state"] == "accepted"
         message = rules.first_message(title=meta["title"], name=name, task=task["id"],
                                       seq=None if accepted else seq, branch=m.get("branch"), scope=meta.get("scope"),
-                                      brief=agent_msg("accepted_wait") if accepted else brief)
+                                      brief=agent_msg("accepted_wait") if accepted else brief,
+                                      shared_editor=ops.shares_workspace_for_editing(new, meta["cwd"]))
         if note:
             message += agent_msg("handoff_intro", handoff["seq"], handoff["text"].strip(), old_task)
             if accepted:
@@ -144,7 +149,8 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
             e.save_tasks(tasks)
         for key in ("session_id", "started"):
             current.pop(key, None)
-        current.update({k: new[k] for k in ("agent", "model", "effort", "parent", "session_id", "started") if k in new})
+        current.update({k: new[k] for k in ("agent", "model", "effort", "parent", "session_id", "started", "member_role")
+                        if k in new})
         current.update(terminal=address, launched=True, last_nudged_seq=current["last_read_seq"])
         if role_options:
             current["role_options"] = True

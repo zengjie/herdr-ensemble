@@ -85,6 +85,12 @@ def test_rotation_replaces_the_member_with_a_new_one_carrying_the_note(w):
     assert e.members()["dev"]["launched"]
 
 
+def test_shared_editor_rotation_keeps_commit_rule(w):
+    start_member(w, role="build", workspace="inherit")
+    w.ok("rotate", "dev", "--no-note")
+    assert "Do not commit on any branch" in w.calls("run")[-1]["argv"][-1]
+
+
 def test_rotation_keeps_model_effort_cursor_and_unread_mentions(w):
     start_member(w, model="opus", effort="high")
     w.ok("post", "@dev 先看这个")  # dev 没读到

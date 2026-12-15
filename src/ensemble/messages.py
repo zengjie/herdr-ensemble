@@ -515,6 +515,10 @@ MESSAGES = {
         "zh": '{0} 与指挥共用目录，因为当前目录没有可用的 Git 提交。',
         "en": '{0} shares the conductor’s directory because there is no Git commit checked out there.',
     },
+    "workspace_parallel_editors": {
+        "zh": "多个会改文件的成员共用指挥目录。构建和测试会读到彼此未完成的改动，提交须由指挥协调，成员的 agent 可能拒绝执行提交。省略 --workspace inherit 可使用独立工作区。",
+        "en": "Multiple file-changing members share the conductor’s directory. Builds and tests will see each other’s unfinished edits. The conductor must coordinate commits, and a member’s agent may refuse to commit. Omit --workspace inherit to use separate worktrees.",
+    },
     "existing_task": {"zh": '交给它的现有任务；不写就新建一条', "en": 'Assign an existing task (defaults to creating one)'},
     "brief_help": {"zh": '任务说明；省略或写 - 时从标准输入读', "en": 'Task brief. Omit or use - to read from stdin.'},
     "switch_help": {
@@ -1163,6 +1167,7 @@ AGENT_MESSAGES = {
 Rules
 - {language_rule}
 - Edit only the files assigned to you in the brief.
+- Do not launch GUI apps, open windows, or run binaries that can raise system dialogs on the user’s machine unless the brief explicitly allows it. Prefer headless, simulated, or stubbed runs. If you need a real launch, ask the conductor first.
 - Communicate with the conductor and other members only on the board. Use `ens post "<text>"`. For long messages, quotes or line breaks, use `ens post - <<'EOF'`, then the text, then `EOF` on its own line. Never use hc send.
 - Run `ens read` after each step and before posting `[done]`. Repeat until you have read all mentions.
 - Put the `--task` option outside the message quotes, for example `ens post --task {task} "@conductor [done] Finished"`.
@@ -1180,6 +1185,7 @@ Rules
 Task brief
 {brief}""",
     "worktree_rule": "\n- Work in your own worktree. Commit your changes on branch {0} and include the commit ID in your [done] post.",
+    "shared_editing_rule": "\n- You share the conductor’s directory. Do not commit on any branch unless the brief explicitly authorizes a commit and names the branch. By default, leave your changes in place and report them.",
     # 投递进程直接发进终端的通知前面加这一句：发进去的字和用户打的字在屏幕上看起来一样，要让 agent 和读对话的人分得清。
     # ens wait 打印的通知不加：那是命令的输出，不会被当成用户说的话。
     "notice_pushed": "[Ensemble notice from the delivery process, not typed by the user] ",

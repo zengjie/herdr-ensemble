@@ -5,8 +5,10 @@ from .messages import agent_msg, language_rule
 
 
 def first_message(*, title: str, name: str, task: str, seq: int | None, brief: str, branch: str | None = None,
-                  scope: dict | None = None) -> str:
+                  scope: dict | None = None, shared_editor: bool = False) -> str:
     workspace_rule = agent_msg("worktree_rule", branch) if branch else ""
+    if shared_editor:
+        workspace_rule = agent_msg("shared_editing_rule")
     assignment = agent_msg("accepted_assignment", task) if seq is None else agent_msg("assignment", task, seq)
     if scope:
         criteria = " ".join(scope["done_when"].splitlines())

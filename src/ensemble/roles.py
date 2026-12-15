@@ -6,7 +6,8 @@ import json
 from .messages import msg
 from .store import EnsembleError, state_root
 
-ROLES = ("build", "hard", "chore", "review", "look")
+FILE_CHANGING_ROLES = ("build", "hard", "chore")
+ROLES = (*FILE_CHANGING_ROLES, "review", "look")
 FIELDS = ("model", "effort")
 
 # Codex model descriptions come from its 0.177.4 local model list.

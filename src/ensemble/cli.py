@@ -609,6 +609,8 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     print(msg("status_header", meta['title'], e.id, msg("ended_suffix") if meta.get('ended') else '', e.last_seq()))
     print(msg("questions_pending", questions))
     print(msg("trust_enabled" if meta.get("trust_workspace") else "trust_disabled"))
+    if not meta.get("ended") and ops.shared_editors(members, meta["cwd"]) > 1:
+        print(msg("workspace_parallel_editors"))
     pid = spawned_pid or ops.delivery_pid(e)
     if not meta.get("ended"):
         print(msg("delivery", msg("running") + str(pid) if pid else msg("delivery_missing")))

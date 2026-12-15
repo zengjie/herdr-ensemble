@@ -3,6 +3,8 @@ import json
 import multiprocessing
 import os
 
+import pytest
+
 
 def test_user_can_end_from_outside_after_the_conductor_leaves(w):
     w.start()
@@ -111,9 +113,33 @@ def test_post_rejects_unknown_and_dismissed_names(w):
     assert len(w.board()) == n
 
 
+@pytest.mark.parametrize("lang,expected", [
+    ("zh", "如果这不是要通知某人的内容（如代码、包名、CSS 规则或占位符），请去掉 at 号或用反引号括起来；如果要通知某人，请从在场名单里选名字。"),
+    ("en", "If this is not meant to notify anyone (such as code, a package name, a CSS rule, or a placeholder), remove the at-sign or wrap it in backticks; if it is, choose a name from the active list."),
+])
+def test_unknown_mention_error_explains_how_to_fix(w, lang, expected):
+    from ensemble.messages import MESSAGES
+
+    assert expected in MESSAGES["unknown_mention"][lang]
+
+
+def test_unknown_mention_error_keeps_refused_word_and_present_members(w):
+    w.start()
+    code, _, err = w.ens("post", "@nobody hello")
+    assert code != 0
+    assert "@nobody" in err and "在场的有：conductor" in err
+
+
 def test_post_ignores_at_signs_inside_code(w):
     w.start()
     w.ok("post", "用 `@dataclass` 装饰，邮箱 a@b.com\n```\n@property\n```")
+    assert w.board()[0]["mentions"] == []
+
+
+def test_post_accepts_unknown_at_sign_word_inside_backticks(w):
+    w.start()
+    w.ok("post", "use `@package` in the example")
+    assert w.board()[0]["text"] == "use `@package` in the example"
     assert w.board()[0]["mentions"] == []
 
 

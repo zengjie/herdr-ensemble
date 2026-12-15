@@ -591,7 +591,19 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             raise EnsembleError(msg("name_taken", name))
         present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
         if len(present) >= MAX_MEMBERS:
-            raise EnsembleError(msg("member_limit", len(present), MAX_MEMBERS))
+            done = [f"{name} ({member.get('task') or '-'})" for name, member in members.items()
+                    if name != CONDUCTOR and not member["dismissed"] and
+                    (tasks.get("tasks") and any(task["id"] == member.get("task") and task["state"] == "accepted"
+                                                   for task in tasks["tasks"]) or
+                     any(leading_tag(p["text"]) == "done" and p.get("task") == member.get("task")
+                         and p.get("agent") == name for p in e.posts()))]
+            if done:
+                guidance = ("；可以离场：" + "、".join(done) + "。运行 ens dismiss <name> 离场。" if language.get() == "zh"
+                            else "; ready to leave: " + ", ".join(done) + ". Run ens dismiss <name> to dismiss one.")
+            else:
+                guidance = ("；所有在场成员仍在工作，指挥可以等待，或用 ens limits 查看上限。" if language.get() == "zh"
+                            else "; every present member is still working. Wait, or run ens limits to view the limit.")
+            raise EnsembleError(msg("member_limit", len(present), MAX_MEMBERS, guidance))
         if task_id:
             task = _open_task(tasks, task_id)
         else:

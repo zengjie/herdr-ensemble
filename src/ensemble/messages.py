@@ -707,7 +707,10 @@ MESSAGES = {
         "zh": '{0} 现在是 {1}，只有 reported（成员已发 [done]）的任务才能接受或打回',
         "en": '{0} is {1}. Only tasks marked reported by a [done] post can be accepted or returned.',
     },
-    "unknown_mention": {"zh": '帖子点了 @{0}，名册里没有这个名字。在场的有：{1}', "en": 'Unknown member @{0}. Active members: {1}.'},
+    "unknown_mention": {
+        "zh": '帖子点了 @{0}，名册里没有这个名字；在场的有：{1}。如果这不是要通知某人的内容（如代码、包名、CSS 规则或占位符），请去掉 at 号或用反引号括起来；如果要通知某人，请从在场名单里选名字。',
+        "en": 'Unknown member @{0}; active members: {1}. If this is not meant to notify anyone (such as code, a package name, a CSS rule, or a placeholder), remove the at-sign or wrap it in backticks; if it is, choose a name from the active list.',
+    },
     "left_mention": {"zh": '帖子点了 @{0}，它已经离场。在场的有：{1}', "en": '@{0} has left. Active members: {1}.'},
     "empty_post": {"zh": '帖子是空的', "en": 'A post cannot be empty.'},
     "not_owner": {"zh": '{0} 的负责人是 {1}，不是你', "en": 'You do not own {0}. Current owner: {1}.'},
@@ -731,8 +734,8 @@ MESSAGES = {
         "en": 'This ensemble has already used the name {0}. Choose another name.',
     },
     "member_limit": {
-        "zh": '在场成员已经有 {0} 位，上限是 {1} 位。先让做完的成员离场',
-        "en": 'There are {0} active members (limit {1}). Dismiss a member who has finished.',
+        "zh": '在场成员已经有 {0} 位，上限是 {1} 位。先让做完的成员离场{2}',
+        "en": 'There are {0} active members (limit {1}). Dismiss a member who has finished{2}',
     },
     "not_open": {
         "zh": '{0} 现在是 {1}，负责人是 {2}；只有 open 的任务能交给新成员',
@@ -1172,7 +1175,7 @@ Rules
 - Run `ens read` after each step and before posting `[done]`. Repeat until you have read all mentions.
 - Put the `--task` option outside the message quotes, for example `ens post --task {task} "@conductor [done] Finished"`.
 - Start each post with @ followed by the one person who needs to act, for example `@conductor`. Each extra mention triggers another turn.
-- To refer to a name or all without notifying anyone, omit @ or put the mention in backticks.
+- To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
 - For work ready to merge, put `[checkpoint]` after the mention. Use `[done]` when finished. Include the checks you ran and their results in both.
 - Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours.
 - Write long output (test logs, diffs, search results) to a file and post only the path and the conclusion.

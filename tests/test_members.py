@@ -2,6 +2,9 @@
 import json
 import uuid
 
+import pytest
+from ensemble.messages import using_language
+
 
 def run_call(w, i=-1):
     argv = w.calls("run")[i]["argv"]
@@ -121,6 +124,35 @@ def test_add_refuses_a_sixth_member(w):
     assert code != 0 and "5" in err
     w.ok("dismiss", "m0")
     w.add("m5")
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_member_limit_names_members_with_accepted_or_done_tasks(w, lang):
+    with using_language(lang):
+        w.ok("new", "Test", "--lang", lang)
+        for i in range(5):
+            w.add(f"m{i}")
+        code, _, err = w.ens("post", "@conductor [done] complete", "--task", "E-3",
+                             term=w.members()["m2"]["terminal"])
+        assert code == 0, err
+        code, _, err = w.ens("add", "m5", "--agent", "claude", "new task")
+        expected_marker = "可以离场" if lang == "zh" else "ready to leave"
+        assert expected_marker in err
+    assert code != 0
+    assert "m2 (E-3)" in err and "ens dismiss <name>" in err
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_member_limit_without_finished_members_suggests_wait_or_limits(w, lang):
+    with using_language(lang):
+        w.ok("new", "Test", "--lang", lang)
+        for i in range(5):
+            w.add(f"m{i}")
+        code, _, err = w.ens("add", "m5", "--agent", "claude", "new task")
+        expected_marker = "仍在工作" if lang == "zh" else "still working"
+        assert expected_marker in err
+    assert code != 0
+    assert "ens limits" in err
 
 
 def test_add_failure_leaves_no_member_and_reopens_the_task(w):

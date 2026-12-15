@@ -124,9 +124,9 @@ If the scribe says you have been working too long without running `ens`, give an
 
 Put the `--task` option outside the message quotes, for example `ens post --task E-2 "@parser Add tests"`.
 
-- Start `ens post "@name …"` with the single person who must act next. Every mention triggers another turn. Posts without mentions send no notification.
-- To refer to a name or all without notifying anyone, omit @ or put the mention in backticks.
-- After assigning a task, collect additional requirements into one new task and assign it after the member delivers. Use `ens post --urgent "@name …"` only when the direction has changed and continuing would waste work. It can reach working members using the claude or codex preset. Other programs receive the notice when idle.
+- Start `ens post "`@name` …"` with the single person who must act next. Every mention triggers another turn. Posts without mentions send no notification.
+- To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
+- After assigning a task, collect additional requirements into one new task and assign it after the member delivers. Use `ens post --urgent "`@name` …"` only when the direction has changed and continuing would waste work. It can reach working members using the claude or codex preset. Other programs receive the notice when idle.
 - Cite posts by number, such as `#12`. Do not copy or paraphrase one member's report for another.
 - Members who aren't running `ens wait` receive notices when idle.
 

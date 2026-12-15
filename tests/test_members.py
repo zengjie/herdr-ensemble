@@ -298,6 +298,17 @@ def test_conductor_label_follows_latest_ensemble(w):
     assert w.calls("label")[-1]["argv"][-2:] == ["t1", "ensemble.conductor="]
 
 
+def test_end_switches_label_back_to_the_open_ensemble(w):
+    w.start()
+    first = w.dir.name
+    w.ok("new", "--separate", "第二场")
+    second = w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"]
+    assert first != second
+    w.ok("end", "-e", second)
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == first
+    assert w.calls("label")[-1]["argv"][-2:] == ["t1", f"ensemble.conductor={first}"]
+
+
 def test_conductor_label_failures_are_warnings(w):
     w.hc_edit(lambda s: s.update(fail_label=True))
     code, out, err = w.ens("new", "测试")

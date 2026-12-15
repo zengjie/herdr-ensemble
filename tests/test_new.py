@@ -26,22 +26,33 @@ def test_same_conductor_reuses_and_prints_status_without_applying_new_arguments(
     assert "The new arguments were not applied." in out and f"ens scope -e {e.id}" in out
     assert out.endswith(w.ok("status", "-e", e.id))
     assert len(store.all_ensembles()) == 1 and w.calls("label") == labels
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == e.id
     assert (e.meta(), e.members(), e.tasks(), e.posts()) == state
     # 复用时不会要求给齐新开场的范围参数，也不会去读标准输入。
     assert f"Reusing ensemble {e.id}." in w.ok("new", "Another title", "--request", "-", stdin="")
 
 
-@pytest.mark.parametrize("finished", [False, True])
-def test_takeover_preserves_ensemble_and_moves_only_its_label(w, finished):
+def test_same_conductor_reuse_repairs_missing_label(w):
+    w.ok("new", "Original", "--lang", "en")
+    w.hc_edit(lambda s: s["terminals"]["t1"]["labels"].pop("ensemble.conductor"))
+    status = w.ok("status")
+    assert status.count("Conductor terminal t1 is missing label ensemble.conductor.") == 1
+    out = w.ok("new", "Reused")
+    assert "is missing label" not in out
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == w.dir.name
+
+
+@pytest.mark.parametrize("old_label", [None, "same", "another-ensemble"])
+def test_takeover_preserves_ensemble_and_moves_only_its_label(w, old_label):
     w.start()
     w.add("dev")
     w.ok("task", "待分派")
     e = store.Ensemble(w.dir)
     before = (e.meta(), e.tasks(), e.posts(), e.members()["dev"])
     add_terminal(w)
-    if finished:
+    if old_label:
         w.hc_edit(lambda s: s["terminals"]["t1"].update(state="finished", labels={
-            "ensemble.conductor": e.id, "other": "keep",
+            "ensemble.conductor": e.id if old_label == "same" else old_label, "other": "keep",
         }))
     else:
         w.hc_edit(lambda s: s["terminals"].pop("t1"))
@@ -54,8 +65,10 @@ def test_takeover_preserves_ensemble_and_moves_only_its_label(w, finished):
     assert (e.meta(), e.tasks(), e.posts()[:-1], e.members()["dev"]) == before
     assert e.posts()[-1]["kind"] == "conductor_back"
     assert w.hc()["terminals"]["t2"]["labels"] == {"ensemble.conductor": e.id, "other": "keep"}
-    if finished:
+    if old_label == "same":
         assert w.hc()["terminals"]["t1"]["labels"] == {"other": "keep"}
+    elif old_label:
+        assert w.hc()["terminals"]["t1"]["labels"] == {"ensemble.conductor": old_label, "other": "keep"}
     assert len(store.all_ensembles()) == 1
 
 
@@ -127,6 +140,7 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     w.ok("accept", "E-1")
     w.ok("post", "[done] Previous round")
     w.ok("end", "--dismiss-all")
+    assert "ensemble.conductor" not in w.hc()["terminals"]["t1"]["labels"]
     rejected, _, err = w.ens("post", "-e", e.id, "While ended")
     assert rejected and "ended" in err
     before = e.meta()
@@ -172,6 +186,14 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     assert "E-2" in w.ok("task", "Follow-up", term="t2")
     w.ok("post", "[done] Follow-up finished", term="t2")
     assert "Follow-up finished" in w.ok("wait", "--done", "--timeout", "0", term="t2")
+
+
+def test_reopen_on_same_terminal_restores_label(w):
+    w.start()
+    w.ok("end")
+    assert "ensemble.conductor" not in w.hc()["terminals"]["t1"]["labels"]
+    w.ok("new", "Reopen")
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == w.dir.name
 
 
 @pytest.mark.parametrize("age,window,separate,reopens", [

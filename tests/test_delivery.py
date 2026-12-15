@@ -20,6 +20,48 @@ def once(w):
     return [(c["argv"][-2], c["argv"][-1]) for c in w.calls("send")[before:]]
 
 
+def test_periodic_label_check_repairs_live_conductor_and_member(w):
+    w.start()
+    member = w.add("dev")
+    finished = w.add("finished")
+    e = store.Ensemble(w.dir)
+    hc = Hc()
+    d = delivery.Delivery(e, hc)
+
+    def lose_labels(state):
+        terminals = state["terminals"]
+        terminals["t1"]["labels"].pop("ensemble.conductor")
+        terminals[member]["labels"]["ensemble"] = ""
+        terminals[finished]["labels"].pop("ensemble")
+        terminals[finished]["state"] = "finished"
+
+    w.hc_edit(lose_labels)
+    d.check_labels("t1", hc.get("t1"))
+    assert hc.get("t1")["labels"]["ensemble.conductor"] == e.id
+    assert hc.get(member)["labels"]["ensemble"] == e.id
+    assert "ensemble" not in hc.get(finished)["labels"]
+    w.ok("end", "--dismiss-all")
+    d.check_labels("t1", hc.get("t1"))
+    assert "ensemble.conductor" not in hc.get("t1")["labels"]
+
+
+def test_periodic_label_check_reports_conflict_without_replacing_it(w, capsys):
+    w.start()
+    member = w.add("dev")
+    first = store.Ensemble(w.dir)
+    w.ok("new", "--separate", "另一场")
+    hc = Hc()
+    other = hc.get("t1")["labels"]["ensemble.conductor"]
+    hc.label(member, "ensemble", other)
+    d = delivery.Delivery(first, hc)
+    before = w.calls("label")
+    for _ in range(2):
+        d.check_labels("t1", hc.get("t1"))
+    assert w.calls("label") == before
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2 and all(first.id in line and other in line for line in lines)
+
+
 def test_idle_member_gets_a_short_notice_not_the_full_text(w):
     w.start()
     parser = w.add("parser")

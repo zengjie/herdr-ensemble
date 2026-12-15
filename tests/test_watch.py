@@ -1,0 +1,259 @@
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+from ensemble import ops, store, watch
+from ensemble.hc import Hc
+
+from test_delivery import wait_for
+
+NOW = 1_800_000_000
+
+
+@pytest.fixture
+def setup_watch(w, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time())))
+    w.start()
+    home = store.Ensemble(w.dir)
+    assert "已关闭" in w.ok("watch", "status")
+    assert "尚未运行" in w.ok("watch", "on")
+    w.hc_edit(lambda s: s["terminals"].update(t2={"address": "t2", "state": "live", "labels": {}}))
+    monkeypatch.chdir(w.tmp)
+    w.ok("new", "另一场", "--separate", term="t2")
+    other, = (e for e in store.all_ensembles() if e.id != home.id)
+    return home, other
+
+
+def reports(home):
+    return [p for p in home.posts() if p.get("kind") == "watch"]
+
+
+def add_member(w, e):
+    w.ok("add", "dev", "--agent", "codex", "-e", e.id, "Test the watch", term="t2")
+    return e.members()["dev"]["terminal"]
+
+
+@pytest.mark.parametrize("kind, summary", [
+    ("failure", "accept [no_task]"),
+    ("startup", "startup/update dialog"),
+    ("orphan", "no live conductor"),
+    ("return", "E-1 returned ×2"),
+    ("unread", "unread mention"),
+    ("duplicate", "opened within an hour in the same directory"),
+])
+def test_each_signal_posts_once_to_watching_board(w, setup_watch, monkeypatch, kind, summary):
+    home, other = setup_watch
+    member = add_member(w, other) if kind in ("startup", "return", "unread") else None
+    if kind == "failure":
+        assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+    elif kind == "startup":
+        w.hc_edit(lambda s: s["terminals"][member].update(
+            records={"startup/update": {"state": "blocked", "updated_at": NOW}}))
+    elif kind == "orphan":
+        w.hc_edit(lambda s: s["terminals"]["t2"].update(state="finished", finished_ms=NOW * 1000))
+    elif kind == "return":
+        for _ in range(2):
+            w.ok("read", "-e", other.id, term=member)
+            w.ok("post", "-e", other.id, "--task", "E-1", "@conductor [done] ready", term=member)
+            w.ok("return", "-e", other.id, "E-1", "needs work", term="t2")
+        w.ok("read", "-e", other.id, term=member)
+        w.ok("read", "-e", other.id, term="t2")
+    elif kind == "unread":
+        w.ok("read", "-e", other.id, term=member)
+        w.ok("post", "-e", other.id, "@dev check", term="t2")
+    elif kind == "duplicate":
+        other.save_meta(dict(other.meta(), cwd=home.meta()["cwd"], created=ops.now()))
+    before = {p.name: p.read_bytes() for p in other.path.iterdir() if p.is_file()}
+    calls = len(w.hc()["calls"])
+    monkeypatch.setattr(time, "time", lambda: NOW + 1800)
+    watch.check(home, Hc(), time.time())
+    notice, = reports(home)
+    assert notice["agent"] == "场记" and notice["mentions"] == ["conductor"]
+    assert summary in notice["text"] and other.id in notice["text"]
+    assert notice["text"].count("\n- ") == 1
+    assert "since " in notice["text"] and "ens survey -e " in notice["text"]
+    if member:
+        assert f"/dev ({member})" in notice["text"]
+    assert {p.name: p.read_bytes() for p in other.path.iterdir() if p.is_file()} == before
+    assert all(c["argv"][0] == "get" for c in w.hc()["calls"][calls:])
+    watch.check(store.Ensemble(home.path), Hc(), NOW + 2700)
+    assert reports(home) == [notice]
+
+
+def test_quiet_off_own_conductor_interval_and_status(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
+    assert w.ens("accept", "-e", home.id, "E-999")[0] == 1
+    watch.check(home, Hc(), NOW)
+    assert reports(home) == []
+    assert "已开启" in w.ok("status", "-e", home.id)
+    assert ops.now() in w.ok("watch", "status", "-e", home.id)
+    assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+    watch.check(home, Hc(), NOW + 59)
+    assert reports(home) == []
+    assert watch.state(home)["last_run"] == NOW
+    w.ok("watch", "off", "-e", home.id)
+    calls = len(w.hc()["calls"])
+    watch.check(home, Hc(), NOW + 60)
+    assert len(w.hc()["calls"]) == calls
+    assert reports(home) == [] and watch.state(home)["last_run"] == NOW
+    w.ok("watch", "on", "-e", home.id)
+    watch.check(home, Hc(), NOW + 60)
+    notice, = reports(home)
+    assert f"{other.id}/conductor (t2)" in notice["text"] and home.id not in notice["text"]
+    assert w.ens("watch", "off", "-e", home.id, term="t2")[0] == 1
+    assert watch.state(home)["enabled"]
+
+
+def test_failure_growth_clearing_and_restart(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "60")
+
+    def fail():
+        assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+
+    fail()
+    watch.check(home, Hc(), NOW)
+    initial, = reports(home)
+    for _ in range(watch.FAILURE_GROWTH - 1):
+        fail()
+    watch.check(home, Hc(), NOW + 60)
+    assert reports(home) == [initial]
+    fail()
+    watch.check(home, Hc(), NOW + 120)
+    assert len(reports(home)) == 2 and "×4" in reports(home)[-1]["text"]
+    watch.check(home, Hc(), NOW + 4201)
+    assert len(reports(home)) == 2 and not watch.state(home)["reported"]
+    monkeypatch.setattr(time, "time", lambda: NOW + 4201)
+    fail()
+    watch.check(home, Hc(), NOW + 4261)
+    assert len(reports(home)) == 3 and "×1" in reports(home)[-1]["text"]
+
+
+def test_coalesces_and_recovers_post_if_stopped_before_saving(w, setup_watch):
+    home, other = setup_watch
+    w.hc_edit(lambda s: s["terminals"]["t2"].update(state="finished", finished_ms=NOW * 1000))
+    assert w.ens("accept", "-e", other.id, "E-999", term="t2")[0] == 1
+    before = watch.state(home)
+    watch.check(home, Hc(), NOW)
+    notice, = reports(home)
+    assert notice["text"].count("\n- ") == 2 and notice["text"].count("ens survey") == 1
+    home._write(watch.FILE, before)
+    watch.check(store.Ensemble(home.path), Hc(), NOW + 900)
+    assert reports(home) == [notice]
+    watch.check(home, Hc(), NOW + watch.REMIND_AFTER)
+    assert len(reports(home)) == 2
+    assert "no live conductor" in reports(home)[-1]["text"]
+    assert "unread mention" not in reports(home)[-1]["text"]
+
+
+def test_review_threshold_floor_restart_and_reset(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "1")
+    hc = Hc()
+    due_at = NOW + 6 * 3600
+    monkeypatch.setattr(time, "time", lambda: due_at - 60)
+    for _ in range(39):
+        w.ok("post", "-e", other.id, "Progress", term="t2")
+    with other.lock():
+        ops._append(other, other.members(), "Scribe", "Routine watch report", kind="watch", notify=[])
+    watch.check(home, hc, due_at - 59)
+    assert not reports(home)
+
+    watch.check(home, hc, due_at)
+    assert not reports(home)
+    w.ok("post", "-e", other.id, "Progress", term="t2")
+    watch.check(home, hc, due_at + 1)
+    monkeypatch.setattr(time, "time", lambda: due_at + 2)
+    notice, = reports(home)
+    assert "只读审阅" in notice["text"]
+    assert notice["mentions"] == ["conductor"]
+    assert f"{other.id} | 目录 {other.meta()['cwd']} | 指挥程序 未知 | 40 条新帖" in notice["text"]
+    assert "40 条新帖" in w.ok("watch", "status", "-e", home.id)
+    assert "尚未审阅" in w.ok("watch", "status", "-e", home.id)
+    watch.check(store.Ensemble(home.path), hc, due_at + 3599)
+    assert reports(home) == [notice]
+    assert w.ens("watch", "reviewed", "-e", home.id, term="t2")[0] == 1
+    result = w.ok("watch", "reviewed", "-e", home.id, "--note", "report accepted")
+    assert ops.now() in result and "report accepted" in result and "0 条新帖" in result
+    assert "No ensembles have unreviewed activity" in w.ok("watch", "brief", "-e", home.id)
+    w.ok("post", "-e", other.id, "New work", term="t2")
+    watch.check(store.Ensemble(home.path), hc, due_at + 6 * 3600 + 2)
+    assert reports(home) == [notice]
+    assert "1 条新帖" in w.ok("watch", "status", "-e", home.id)
+
+
+def test_review_brief_covers_open_and_newly_ended_ensembles(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "1")
+    monkeypatch.setattr(time, "time", lambda: NOW + 60)
+    w.ok("post", "-e", other.id, "Still working", term="t2")
+    w.hc_edit(lambda s: s["terminals"].update(t3={
+        "address": "t3", "state": "live", "status": {"app": "codex"}, "labels": {}}))
+    directory = w.tmp / "short"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    w.ok("new", "Short run", "--separate", term="t3")
+    short, = (e for e in store.all_ensembles() if e.id not in (home.id, other.id))
+    w.ok("end", "-e", short.id, term="t3")
+    w.hc_edit(lambda s: s["terminals"].pop("t3"))
+    initial = watch.state(home)
+    hc = Hc()
+    due_at = NOW + 6 * 3600
+    watch.check(home, hc, due_at - 1)
+    assert not reports(home)
+    watch.check(home, hc, due_at)
+    notice, = reports(home)
+    assert short.id in notice["text"] and other.id in notice["text"]
+    assert "指挥程序 codex | 0 条新帖" in notice["text"]
+    assert "1 场在统计期间开场并结束" in w.ok("watch", "status", "-e", home.id)
+
+    monkeypatch.setattr(time, "time", lambda: due_at)
+    output = w.ok("watch", "-e", home.id, "brief")
+    for entry in (other, short):
+        assert entry.id in output and str(entry.path) in output and entry.meta()["cwd"] in output
+    assert watch._review_time(NOW) in output and watch._review_time(due_at) in output
+    for text in ("board #1 through #1", "conductor program codex", "started and ended in this window",
+                 "ens status --read-only -e", "hc get", "hc read", "hc ls", "hc send", "hc keys", "hc kill",
+                 "command not found: ens", "sandbox denial", "~/.codex/sessions/", "~/.claude/projects/",
+                 "accepted work", "already fixed", "confidence", str(home.path / "survey-")):
+        assert text in output
+    before = {p.name: p.read_bytes() for p in other.path.iterdir() if p.is_file()}
+    w.ok("status", "--read-only", "-e", other.id, term="t2")
+    assert {p.name: p.read_bytes() for p in other.path.iterdir() if p.is_file()} == before
+
+    # The delivery process can stop after posting, before it saves watch.json.
+    home._write(watch.FILE, initial)
+    watch.check(store.Ensemble(home.path), hc, due_at + 1)
+    assert reports(home) == [notice]
+    assert watch.state(home)["last_review_due"] == due_at
+    watch.check(home, hc, NOW + watch.RECENTLY_ENDED + 61)
+    assert reports(home) == [notice]
+    assert w.ens("watch", "brief", "-e", home.id, term="t2")[0] == 1
+
+
+def test_running_delivery_reports_only_to_its_conductor_then_exits(w, setup_watch):
+    home, other = setup_watch
+    w.hc_edit(lambda s: s["terminals"]["t2"].update(state="finished"))
+    w.set_status("t1", "idle")
+    env = dict(os.environ, ENSEMBLE_TICK="0.05", HC_TERMINAL_ID="t1")
+    cmd = [sys.executable, "-m", "ensemble", "deliver", "-e", home.id]
+    with subprocess.Popen(cmd, env=env) as proc:
+        try:
+            assert wait_for(lambda: w.calls("send"))
+            notice, = reports(home)
+            sent, = w.calls("send")
+            assert sent["argv"][-2] == "t1" and f"#{notice['seq']}" in sent["argv"][-1]
+            assert reports(other) == []
+            assert "[watch]" in w.ok("read", "-e", home.id)
+            w.ok("end", "-e", home.id)
+            assert proc.wait(timeout=10) == 0
+            assert not (home.path / "delivery.pid").exists()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)

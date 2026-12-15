@@ -8,7 +8,7 @@ import sys
 
 from . import agents, ops, roles, store, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
 from .messages import agent_msg, environment_language, language, msg, using_language
-from .hc import Hc, HcError
+from .hc import CONDUCTOR_LABEL, Hc, HcError
 from .store import CONDUCTOR, EnsembleError
 
 
@@ -35,19 +35,34 @@ def _text(value: str | None) -> str:
 # 各个命令 -------------------------------------------------------------------
 
 
-def _conductor_label(e: store.Ensemble, *, clear: bool = False, terminal: str | None = None) -> None:
+def _conductor_label(e: store.Ensemble, *, clear: bool = False, repair: bool = False,
+                     terminal: str | None = None) -> None:
     hc = Hc()
     terminal = terminal or e.members()[CONDUCTOR]["terminal"]
-    key = "ensemble.conductor"
+    key = CONDUCTOR_LABEL
+    value = e.id
     try:
-        if clear:
+        if clear or repair:
             info = hc.get(terminal)
             if info is None:
-                print(msg("label_missing", terminal, key), file=sys.stderr)
+                if clear:
+                    print(msg("label_missing", terminal, key), file=sys.stderr)
                 return
-            if (info.get("labels") or {}).get(key) != e.id:
-                return  # 同一终端可能已经开始了另一场合奏
-        hc.label(terminal, key, "" if clear else e.id)
+            current = (info.get("labels") or {}).get(key)
+            if repair:
+                if current and current != e.id:
+                    print(msg("label_conflict", terminal, key, current, e.id), file=sys.stderr)
+                if current or info.get("state") != "live":
+                    return
+            else:
+                if current != e.id:
+                    return
+                value = ""
+                if info.get("state") == "live":
+                    value = next((other.id for other in store.all_ensembles()
+                                  if other.id != e.id and not other.meta().get("ended")
+                                  and other.members().get(CONDUCTOR, {}).get("terminal") == terminal), "")
+        hc.label(terminal, key, value)
     except HcError as err:
         print(msg("label_error", terminal, key, err.message), file=sys.stderr)
 
@@ -138,7 +153,7 @@ def _resume_conductor(e: store.Ensemble, terminal: str, old: str | None) -> int 
     from . import conductor_activity
 
     conductor_activity.record(terminal)
-    if old:
+    if old and old != terminal:
         _conductor_label(e, clear=True, terminal=old)
     _conductor_label(e, terminal=terminal)
     if os.environ.get("ENSEMBLE_NO_DELIVERY"):
@@ -166,7 +181,11 @@ def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
             if result is None:
                 continue
             action, old = result
-            pid = _resume_conductor(e, terminal, old) if action == "takeover" else None
+            pid = None
+            if action == "takeover":
+                pid = _resume_conductor(e, terminal, old)
+            else:
+                _conductor_label(e, repair=True, terminal=terminal)
             print(msg(f"new_{action}", e.id, terminal))
             print(msg("new_arguments_ignored", e.id))
             if others:
@@ -209,7 +228,7 @@ def cmd_new(args) -> int:
             if (result := _reopen_ensemble(ended, term, args.title, scope)) is not None:
                 return result
         e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace)
-    _conductor_label(e)
+        _conductor_label(e)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
     print(msg("created", args.title, e.id))
     print(ops.scope_text(e.meta()["scope"]))
@@ -542,6 +561,24 @@ def cmd_status(args) -> int:
     return _print_status(_ensemble(args), args.all)
 
 
+def cmd_watch(args) -> int:
+    import time
+
+    from . import watch
+
+    e = _ensemble(args)
+    if args.note is not None and args.action != "reviewed":
+        raise EnsembleError(msg("watch_note_only"))
+    watch.configure(e, args.action, _terminal(), note=args.note)
+    if args.action == "brief":
+        print(watch.brief(e, Hc(), time.time()))
+    else:
+        print(watch.status(e))
+        if args.action in ("status", "reviewed"):
+            print(watch.review_status(e, time.time()))
+    return 0
+
+
 def cmd_survey(args) -> int:
     import json
     import time
@@ -564,7 +601,7 @@ def cmd_survey(args) -> int:
 
 def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None = None) -> int:
     import time
-    from . import context, delivery, survey
+    from . import context, delivery, survey, watch
 
     meta, members = e.meta(), e.members()
     hc = Hc()
@@ -590,6 +627,10 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
                     ((info.get("status") or {}).get("state") or msg("no_status"))
             except HcError:
                 states[name] = msg("unavailable")
+    conductor_info = infos.get(CONDUCTOR) or {}
+    if (not meta.get("ended") and conductor_info.get("state") == "live"
+            and not (conductor_info.get("labels") or {}).get(CONDUCTOR_LABEL)):
+        print(msg("status_conductor_label_missing", members[CONDUCTOR]["terminal"], CONDUCTOR_LABEL))
     used = context.snapshot(e, members, infos)["members"]
     for name, state in states.items():
         m = members[name]
@@ -605,6 +646,7 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
         print(msg("status_conductor_gone", count))
         print(msg("conductor_recover", meta["cwd"], e.id))
     print(ops.scope_text(meta.get("scope")))
+    print(watch.status(e))
     if warning:
         print(warning)
     for name, m in members.items():
@@ -941,6 +983,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("status", cmd_status, msg("status_help"))
     s.add_argument("--all", action="store_true", help=msg("all_members"))
+    s.add_argument("--read-only", action="store_true", help=msg("status_read_only"))
+
+    s = command("watch", cmd_watch, msg("watch_help"))
+    s.add_argument("action", choices=("on", "off", "status", "reviewed", "brief"))
+    s.add_argument("--note", help=msg("watch_note_help"))
 
     from .survey import duration
 
@@ -1006,7 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
         except SystemExit:
             conductor_activity.record(_terminal())
             raise
-        dry_run = getattr(args, "dry_run", False) or (args.func is cmd_survey and args.pending)
+        dry_run = (getattr(args, "dry_run", False) or (args.func is cmd_survey and args.pending)
+                   or (args.func is cmd_status and args.read_only))
         activity = [] if dry_run else conductor_activity.record(_terminal())
         with using_language(getattr(args, "lang", None) or environment_language()):
             try:

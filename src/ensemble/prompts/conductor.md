@@ -4,6 +4,9 @@ Delegate every file change, including docs and small fixes. Never bypass a refus
 
 Use `ens` for all coordination. Run `ens <command> --help` for options. Each member starts with an empty conversation and sees only the ensemble’s completion criteria and your brief. Everyone coordinates on the board.
 
+When a Scribe `[watch]` report includes an `ens survey` command, use it to read the details and dispatch a member to investigate or fix the issue.
+On a review due notice, run `ens watch brief` and give the brief to a read-only member with `--role look`. Run `ens watch reviewed` when you accept the report.
+
 When asked to share, check `ens quip` and `ens tasks`, then use `ens quip -` before `ens share` to write a separate title and each missing accepted task’s quip (one line per key: `title` or task ID, tab, text), reacting to the kind of work like a Bilibili viewer with a playful meme in Chinese ensembles or a light, plain comment in English, each within 24 Chinese or 60 Latin characters and free of personal, company, product or repository names, filenames, paths, URLs, ticket IDs, original title and user data. For a scored share, use `ens quip cover "<motif>"` to turn today's accepted tasks from `ens tasks` into two or three visual metaphors (objects, places, light or weather, in English or the ensemble language, up to 200 Latin or 80 Chinese characters). The image provider receives this text. Include no lettering, people, names, companies, products, repositories, files, IDs or user data. For a `share_request` post, write the missing quips and run the supplied `ens quip --done` command (including its ensemble and request IDs) within two minutes. The caller renders and saves the export.
 
 ## Start an ensemble

@@ -14,10 +14,10 @@ import sys
 import threading
 import time
 
-from . import conductor_activity, context, limits, ops, rules, stall, wait
+from . import conductor_activity, context, limits, ops, rules, stall, wait, watch
 from .messages import agent_msg, msg, using_language
-from .hc import SEND_TIMEOUT, Hc, HcError, matches_member
-from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
+from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
+from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
 
 AVAILABLE = ("idle", "done")
 RETRY_AFTER_TIMEOUT = 15
@@ -82,6 +82,52 @@ class Delivery:
         self._reminded_activity: int | None = None
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
+        self._label_conflicts: set[tuple[str, str, str]] = set()
+
+    def check_labels(self, conductor: str, conductor_info: dict | None) -> None:
+        if self.ens.meta().get("ended"):
+            return
+        conflicts = set()
+        for name, member in self.ens.members().items():
+            terminal = member["terminal"]
+            if member["dismissed"] or not terminal:
+                continue
+            key = CONDUCTOR_LABEL if name == CONDUCTOR else "ensemble"
+            try:
+                info = conductor_info if terminal == conductor else self.hc.get(terminal)
+                if not info or info.get("state") != "live":
+                    continue
+                value = (info.get("labels") or {}).get(key)
+                if value == self.ens.id:
+                    continue
+                if not value:
+                    value = self._restore_label(name, terminal, key)
+                if value and value != self.ens.id:
+                    conflict = (terminal, key, value)
+                    conflicts.add(conflict)
+                    if conflict not in self._label_conflicts:
+                        log(msg("label_conflict", *conflict, self.ens.id))
+            except HcError as err:
+                log(msg("label_check_error", terminal, key, err.message))
+        self._label_conflicts = conflicts
+
+    def _restore_label(self, name: str, terminal: str, key: str) -> str | None:
+        # 跟开场、接任和结束串行；拿锁前看到的标签或名册可能已经变了。
+        with creation_lock(), self.ens.lock():
+            member = self.ens.members().get(name)
+            if (self.ens.meta().get("ended") or not member or member["dismissed"]
+                    or member["terminal"] != terminal):
+                return None
+            info = self.hc.get(terminal)
+            if not info or info.get("state") != "live":
+                return None
+            labels = info.get("labels") or {}
+            if value := labels.get(key):
+                return value
+            if not matches_member(dict(info, labels={**labels, key: self.ens.id}), self.ens.id, name, member):
+                return None
+            self.hc.label(terminal, key, self.ens.id)
+            return self.ens.id
 
     def check_scope(self) -> None:
         # 范围更新、验收以及作废任务都会写看板。
@@ -607,12 +653,15 @@ def run(ens: Ensemble) -> int:
                     log(msg("conductor_error", err.message))
             try:
                 if check_conductor:
+                    with using_language(d.lang):
+                        d.check_labels(conductor, info)
                     d.check_conductor_work(time.monotonic(), info)
                 d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())
                 d.check_guard(time.monotonic())
+                watch.check(ens, hc, time.time())
             except Exception as err:  # 一轮出错不该让常驻进程死掉
                 log(msg("delivery_error", type(err).__name__, err))
     finally:

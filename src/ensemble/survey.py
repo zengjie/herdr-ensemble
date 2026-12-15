@@ -55,8 +55,9 @@ def _startup(hc: Hc, roster: list, cutoff: float, now: float) -> list[dict]:
     return waiting
 
 
-def _failures(directories, cutoff: float, now: float) -> tuple[list[dict], list[dict]]:
+def _failures(directories, cutoff: float, now: float, *, watching: str | None = None) -> tuple[list[dict], list[dict]]:
     groups = {}
+    first = {}
     retries = defaultdict(Counter)
     for directory in directories:
         for entry in usage.entries(directory):
@@ -77,17 +78,23 @@ def _failures(directories, cutoff: float, now: float) -> tuple[list[dict], list[
                 if entry.get("outcome") == "wait_signal" or error in ("NonzeroExit", "KeyboardInterrupt"):
                     continue
             ens_id, caller, role = entry.get("ensemble"), entry.get("caller"), entry.get("role")
+            if watching and ens_id == watching and role == "conductor":
+                continue
             line = entry.get("error_line")
             refusal = command == "quip" and code == 1 and error in ("quip_refused", "NonzeroExit")
-            group = groups.setdefault((command, error, line if refusal else None), (line, Counter()))
+            key = (ens_id if watching else None, command, error, line if refusal else None)
+            group = groups.setdefault(key, (line, Counter()))
+            if watching:
+                first[key] = min(stamp, first.get(key, stamp))
             group[1][ens_id, caller, role] += 1
             if not refusal and role in ("conductor", "member"):
                 retries[ens_id, caller, role, command, tuple(options)][error] += 1
     failures = [
         {"command": command, "error": error, "error_line": line, "count": sum(callers.values()),
+         **({"age_seconds": _age(now, first[ens_id, command, error, refusal]), "refusal": refusal} if watching else {}),
          "callers": [{"ensemble": ens, "caller": caller, "role": role, "count": count}
                      for (ens, caller, role), count in callers.most_common()]}
-        for (command, error, _), (line, callers) in groups.items()
+        for (ens_id, command, error, refusal), (line, callers) in groups.items()
     ]
     repeated = [
         {"ensemble": ens, "caller": caller, "role": role, "command": command,
@@ -191,13 +198,19 @@ def pending(*, hc: Hc, now: float) -> dict:
     return report
 
 
-def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: float) -> dict:
+def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: float,
+            watching: str | None = None) -> dict:
     ensembles = [selected] if selected else store.all_ensembles()
+    if watching:
+        ensembles = [e for e in ensembles if not e.meta().get("ended", True)]
     cutoff = now - since if since is not None else float("-inf")
     directories = [e.path for e in ensembles]
-    if selected is None:
+    if selected is None and not watching:
         directories.append(store.state_root())
-    failures, repeated = _failures(directories, cutoff, now)
+    failures, repeated = _failures(directories, cutoff, now, watching=watching)
+    if watching:
+        # Older ongoing problems still matter. Only the failure journal rolls over.
+        cutoff = float("-inf")
     report = {"without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
               "returned_tasks": [], "unread_mentions": [], "unacted_done": [],
               "nearby_openings": [], "missing_scope": [], "terminal_checks": "ok"}
@@ -205,6 +218,8 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     roster = []
     for e in ensembles:
         meta = e.meta()
+        if watching and meta.get("ended", True):
+            continue
         opened = _timestamp(meta.get("created"))
         if opened is not None and cutoff <= opened <= now and meta.get("cwd"):
             openings[os.path.realpath(meta["cwd"])].append((opened, e.id))
@@ -214,6 +229,8 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
         members = {} if meta.get("ended") else {
             name: member for name, member in e.members().items() if not member.get("dismissed")
         }
+        if watching:
+            report.setdefault("terminals", {})[e.id] = {name: member.get("terminal") for name, member in members.items()}
         roster.extend((e.id, name, member) for name, member in members.items()
                       if name != store.CONDUCTOR and member.get("terminal"))
         posts = e.posts()
@@ -227,19 +244,26 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                     "ensemble": e.id, "members_present": sum(n != store.CONDUCTOR for n in members),
                     **loss, "directory": meta.get("cwd") or ".",
                 })
-        pending = {task["result_seq"] for task in e.tasks()["tasks"]
+        tasks = e.tasks()["tasks"]
+        pending = {task["result_seq"] for task in tasks
                    if not meta.get("ended") and task["state"] == "reported" and task.get("result_seq")}
+        active = {task["id"]: task.get("owner") for task in tasks if task["state"] not in ("accepted", "dropped")}
         returns = Counter()
+        returned_at = {}
         for post in posts:
             stamp = _timestamp(post.get("time"))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
-            if post.get("kind") == "return" and post.get("task"):
-                returns[post["task"]] += 1
+            if post.get("kind") == "return" and (task := post.get("task")):
+                returns[task] += 1
+                if watching:
+                    returned_at.setdefault(task, stamp)
             age = int(now - stamp)
             if age < STALE_SECONDS:
                 continue
-            for name in post.get("mentions", ()):
+            # A watch report must never become a signal for another watch.
+            mentions = () if watching and post.get("kind") == "watch" else post.get("mentions", ())
+            for name in mentions:
                 if without_conductor and name == store.CONDUCTOR:
                     continue
                 if name in members and members[name].get("last_read_seq", 0) < post["seq"]:
@@ -248,8 +272,13 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
             if post["seq"] in pending and ops.leading_tag_is_done(post, post["agent"]):
                 report["unacted_done"].append({"ensemble": e.id, "task": post["task"], "post": post["seq"],
                                                "member": post["agent"], "age_seconds": age})
-        report["returned_tasks"].extend({"ensemble": e.id, "task": task, "count": count}
-                                        for task, count in returns.most_common() if count >= 2)
+        for task, count in returns.most_common():
+            if count < 2 or (watching and task not in active):
+                continue
+            row = {"ensemble": e.id, "task": task, "count": count}
+            if watching:
+                row.update(member=active[task], age_seconds=_age(now, returned_at[task]))
+            report["returned_tasks"].append(row)
 
     # With -e, compare that ensemble with its neighbors in the same folder.
     if selected and openings:
@@ -276,6 +305,7 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                 "ensembles": [ens_id for _, ens_id in nearby],
                 "first_started": datetime.fromtimestamp(nearby[0][0]).isoformat(sep=" ", timespec="seconds"),
                 "last_started": datetime.fromtimestamp(nearby[-1][0]).isoformat(sep=" ", timespec="seconds"),
+                **({"age_seconds": _age(now, nearby[0][0])} if watching else {}),
             })
     try:
         if not roster and shutil.which(hc.binary) is None:

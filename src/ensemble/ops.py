@@ -23,12 +23,25 @@ def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def conductor_program(info: dict) -> str | None:
+    app = (info.get("status") or {}).get("app")
+    if app:
+        return app
+    argv = (info.get("foreground") or {}).get("argv") or []
+    program = os.path.basename(argv[0]) if argv else None
+    return program if program in agents.PRESETS else None
+
+
 # 开场和收场 -----------------------------------------------------------------
 
 
 def create(title: str, terminal: str, cwd: str, check: str | None = None, *, scope: dict, trust_workspace: bool = True) -> Ensemble:
     import secrets
 
+    try:
+        program = conductor_program(Hc().get(terminal) or {})
+    except HcError:
+        program = None
     root = state_root()
     root.mkdir(parents=True, exist_ok=True)
     while True:
@@ -45,8 +58,10 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
         scope = {**scope, "updated_at": created, "updated_seq": 0}
         e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": created, "cwd": cwd, "check": check,
                      "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False})
-        e.save_members({CONDUCTOR: _member_record(role="conductor", terminal=terminal, agent=None, model=None,
-                                                  workspace=cwd, task=None, seq=0, launched=False)})
+        conductor = _member_record(role="conductor", terminal=terminal, agent=None, model=None,
+                                   workspace=cwd, task=None, seq=0, launched=False)
+        conductor["conductor_program"] = program
+        e.save_members({CONDUCTOR: conductor})
         e.save_tasks({"next": 1, "tasks": []})
         e.board_path.touch()
     _write_shims(e)
@@ -150,7 +165,8 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
         if any(name != CONDUCTOR and member["terminal"] == terminal and not member["dismissed"]
                for name, member in members.items()):
             raise EnsembleError(msg("new_takeover_member", e.id, terminal))
-        conductor.update(terminal=terminal, last_nudged_seq=conductor["last_read_seq"])
+        conductor.update(terminal=terminal, conductor_program=conductor_program(caller),
+                         last_nudged_seq=conductor["last_read_seq"])
         for key in ("last_push", "waiter"):
             conductor.pop(key, None)
         e.save_members(members)

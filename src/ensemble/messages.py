@@ -47,6 +47,28 @@ def language_rule() -> str:
 
 MESSAGES = {
     "survey_help": {"zh": "查看合奏中反复失败、积压和启动受阻的迹象", "en": "Find repeated failures, backlogs and startup dialogs across ensembles"},
+    "status_read_only": {"zh": "查看状态，不写入命令日志或指挥活动记录",
+                         "en": "Show status without writing command or conductor activity logs"},
+    "watch_help": {"zh": "管理场记巡查和定期审阅（仅指挥）",
+                   "en": "Manage the Scribe's watch and periodic reviews (conductor only)"},
+    "watch_status": {"zh": "场记巡查 {}，上次运行 {}", "en": "Scribe watch {} (last run {})"},
+    "watch_on": {"zh": "已开启", "en": "on"},
+    "watch_off": {"zh": "已关闭", "en": "off"},
+    "watch_never": {"zh": "尚未运行", "en": "never"},
+    "watch_note_help": {"zh": "随 reviewed 记录一条审阅备注", "en": "Record a review note with reviewed"},
+    "watch_note_only": {"zh": "--note 只能与 watch reviewed 同用。", "en": "Use --note with watch reviewed."},
+    "watch_last_review": {"zh": "上次审阅 {}", "en": "Last review {}"},
+    "watch_not_reviewed": {"zh": "尚未审阅", "en": "none recorded"},
+    "watch_review_note": {"zh": "审阅备注 {}", "en": "Review note {}"},
+    "watch_review_since": {"zh": "从 {} 开始统计待审阅活动。", "en": "Counting unreviewed activity since {}."},
+    "watch_review_total": {"zh": "待审阅活动共 {} 条新帖，{} 场在统计期间开场并结束。",
+                           "en": "Unreviewed activity includes {} new posts and {} ensembles started and ended in the window."},
+    "watch_review_count": {"zh": "- {} 有 {} 条新帖", "en": "- {} has {} new posts"},
+    "watch_review_due": {"zh": "到了安排审阅的时候。请安排一位成员只读审阅以下合奏。",
+                         "en": "Review due. Ask a member to review these ensembles read-only."},
+    "watch_review_row": {"zh": "- {} | 目录 {} | 指挥程序 {} | {} 条新帖",
+                         "en": "- {} | directory {} | conductor program {} | {} new posts"},
+    "watch_program_unknown": {"zh": "未知", "en": "unknown"},
     "survey_duration": {"zh": "请输入带单位的时长，例如 30m 或 2h。单位可用 s、m、h、d。", "en": "Enter a positive duration such as 30m or 2h. Units are s, m, h and d."},
     "survey_duration_arg": {"zh": "时长", "en": "DURATION"},
     "survey_since_help": {"zh": "只统计这段时间内发生的事件", "en": "Only include events from this period"},
@@ -187,6 +209,18 @@ MESSAGES = {
     "label_error": {
         "zh": '注意：指挥终端 {0} 的标签 {1} 未能更新：{2}',
         "en": 'Warning: could not update label {1} on conductor terminal {0} ({2}).',
+    },
+    "label_conflict": {
+        "zh": "终端 {0} 的标签 {1} 指向合奏 {2}，已保留该值（本场合奏为 {3}）。",
+        "en": "Terminal {0} label {1} points to ensemble {2}. Keeping that value (this ensemble is {3}).",
+    },
+    "label_check_error": {
+        "zh": "未能检查或恢复终端 {0} 的标签 {1}：{2}",
+        "en": "Could not check or restore label {1} on terminal {0}: {2}",
+    },
+    "status_conductor_label_missing": {
+        "zh": "指挥终端 {0} 缺少标签 {1}。",
+        "en": "Conductor terminal {0} is missing label {1}.",
     },
     "mod_error": {"zh": '处理合奏看板失败：{0}', "en": 'Could not manage the Ensemble board ({0}).'},
     "new_terminal": {

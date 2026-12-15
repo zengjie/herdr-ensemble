@@ -8,6 +8,7 @@ import sys
 from .messages import msg
 
 SEND_TIMEOUT = 90
+CONDUCTOR_LABEL = "ensemble.conductor"
 _PRESET_APPS = {"claude-code": "claude", "claude": "claude", "codex": "codex",
                 "agy": "agy", "antigravity": "agy", "pi": "pi", "grok": "grok"}
 

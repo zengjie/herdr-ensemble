@@ -4,9 +4,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
-from . import agents, ops, roles, store, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
+from . import agents, ops, roles, store, suggest, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
 from .messages import agent_msg, environment_language, language, msg, using_language
 from .hc import CONDUCTOR_LABEL, Hc, HcError
 from .store import CONDUCTOR, EnsembleError
@@ -29,7 +30,7 @@ def _ensemble(args) -> store.Ensemble:
 
 def _text(value: str | None) -> str:
     """命令行上的文字；省略或写成 - 时从标准输入读。"""
-    return sys.stdin.read() if value in (None, "-") else value
+    return ops.read_piped() if value in (None, "-") else value
 
 
 # 各个命令 -------------------------------------------------------------------
@@ -99,8 +100,22 @@ def cmd_guide(args) -> int:
         print(agent_msg("guide_member_note"))
         print(agent_msg("member_rules"))
     else:
-        from importlib.resources import files
-        sys.stdout.write((files("ensemble") / "prompts" / "conductor.md").read_text(encoding="utf-8"))
+        from . import build
+
+        text = build.guide_text()
+        if args.changes:
+            changed, removed = build.guide_changes(build.seen_guide(_terminal()), text)
+            if changed is text:
+                print(msg("guide_changes_all"))
+            elif not changed and not removed:
+                print(msg("guide_changes_none"))
+            sys.stdout.write(changed)
+            for heading in removed:
+                print(msg("guide_changes_removed", heading))
+            build.remember_guide(_terminal(), text)
+            return 0
+        sys.stdout.write(text)
+        build.remember_guide(_terminal(), text)
         with using_language("en"):  # 说明是给 agent 看的，只有英文；接在后面的问题清单也用英文
             _preflight(_terminal(), stop=False)  # 放在最后：指挥读完说明，最后看到的就是这台机器上要先解决的事
     return 0
@@ -274,12 +289,18 @@ def cmd_new(args) -> int:
     return 0
 
 
-def spawn_delivery(e: store.Ensemble) -> int:
-    """起投递进程。它脱离当前会话，调用它的命令结束后继续运行。"""
+def spawn_delivery(e: store.Ensemble, *, handover_from: int | None = None) -> int:
+    """起投递进程。它脱离当前会话，调用它的命令结束后继续运行。
+
+    handover_from：旧版本的投递进程自己交班时传自己的进程号，新进程等它退出再接手。
+    """
     import subprocess
 
     env = dict(os.environ)
     env.pop("HC_TERMINAL_ID", None)
+    env.pop("ENSEMBLE_HANDOVER_FROM", None)
+    if handover_from:
+        env["ENSEMBLE_HANDOVER_FROM"] = str(handover_from)
     with open(e.path / "delivery.log", "a") as logf:
         p = subprocess.Popen([sys.executable, "-m", "ensemble", "deliver", "-e", e.id], stdin=subprocess.DEVNULL,
                              stdout=logf, stderr=subprocess.STDOUT, start_new_session=True, env=env, cwd=str(e.path))
@@ -497,6 +518,10 @@ def cmd_post(args) -> int:
         else:
             if not info or info.get("state") != "live":
                 print(msg("post_conductor_gone"))
+    if who == CONDUCTOR and args.task:
+        task = ops._find_task(e.tasks(), args.task)
+        if task["state"] == "accepted" and task.get("owner") in p["mentions"]:
+            print(agent_msg("post_to_accepted", args.task))
     if args.urgent:
         members = e.members()
         for name in p["mentions"]:
@@ -510,7 +535,7 @@ def cmd_post(args) -> int:
 def cmd_ask(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("ask_action"))
-    p = ops.ask(e, args.text, args.option, args.task)
+    p = ops.ask(e, _text(args.text) if args.text == "-" else args.text, args.option, args.task)
     print(msg("asked", p['q'], p['seq']))
     print(agent_msg("ask_once", p['q']))
     return 0
@@ -594,6 +619,40 @@ def cmd_read(args) -> int:
     return 0
 
 
+def cmd_show(args) -> int:
+    e = _ensemble(args)
+    tasks = e.tasks()
+    shown = []
+    for raw in args.targets:
+        ref = raw.removeprefix("#")
+        if re.fullmatch(r"[0-9]{1,9}", ref):
+            number = int(ref)
+            found = next((p for p in e.posts(number - 1) if p["seq"] == number), None)
+            if found is None:
+                last = e.posts(0)
+                raise EnsembleError(msg("no_post", number, last[-1]["seq"] if last else 0))
+            shown.append(("post", found))
+        elif re.fullmatch(r"E-[0-9]{1,9}", ref):
+            shown.append(("task", ops._find_task(tasks, ref)))
+        else:
+            raise EnsembleError(msg("show_bad_ref", raw))
+    for kind, item in shown:
+        if kind == "post":
+            _print_posts([item])
+            continue
+        print(msg("show_task_head", item["id"], item["state"], item["owner"] or "-", item["title"]))
+        brief = item.get("brief_seq") or 0
+        if brief:
+            _print_posts([p for p in e.posts(brief - 1) if p["seq"] == brief])
+        later = [p for p in e.posts(brief) if p.get("task") == item["id"]]
+        print(msg("show_task_later" if later else "show_task_no_later"))
+        for p in later:
+            print(f"  #{p['seq']} {p['agent']} {p['text'].partition(chr(10))[0][:100]}")
+        print()
+    _remind(e, ops.who_is(e, _terminal()))
+    return 0
+
+
 def cmd_status(args) -> int:
     return _print_status(_ensemble(args), args.all)
 
@@ -638,7 +697,7 @@ def cmd_survey(args) -> int:
 
 def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None = None) -> int:
     import time
-    from . import context, delivery, survey, watch
+    from . import build, context, delivery, stopped, survey, watch
 
     meta, members = e.meta(), e.members()
     hc = Hc()
@@ -651,6 +710,8 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     pid = spawned_pid or ops.delivery_pid(e)
     if not meta.get("ended"):
         print(msg("delivery", msg("running") + str(pid) if pid else msg("delivery_missing")))
+        if pid and not spawned_pid and (stale := build.stale_line(e, pid)):
+            print(stale)
     rows = [(msg("name"), msg("program"), msg("terminal"), msg("state"), msg("task"), msg("read_to"), msg("last_post"),
              msg("pending_replies"), msg("context"))]
     infos, states = {}, {}
@@ -666,6 +727,12 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
                     ((info.get("status") or {}).get("state") or msg("no_status"))
             except HcError:
                 states[name] = msg("unavailable")
+    now = time.time()
+    open_tasks = {t["id"] for t in e.tasks()["tasks"] if t["state"] in ("claimed", "returned")}
+    for name in list(states):
+        task = stopped.stopped_for(members[name], infos.get(name), now, stopped.settings()[0])
+        if task in open_tasks:
+            states[name] = msg("stopped_status", task)
     conductor_info = infos.get(CONDUCTOR) or {}
     if (not meta.get("ended") and conductor_info.get("state") == "live"
             and not (conductor_info.get("labels") or {}).get(CONDUCTOR_LABEL)):
@@ -749,15 +816,22 @@ def cmd_accept(args) -> int:
     ops.require_conductor(e, _terminal(), msg("accept_action"))
     t = ops.accept(e, args.task)
     print(msg("accepted", t['id']))
+    if (seconds := ops.fast_accept_seconds(e, args.task)) is not None:
+        print(agent_msg("fast_accept", seconds))
+        if (invocation := usage.current.get()) is not None:
+            invocation.fast_accept = True
     return 0
 
 
 def cmd_return(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("return_action"))
+    earlier = ops.recently_told(e, args.task)
     p = ops.return_task(e, args.task, _text(args.reason))
     told = msg("return_notified", p['seq'], p['mentions'][0]) if p["mentions"] else msg("return_absent", p['seq'])
     print(msg("returned", args.task, told))
+    if earlier and p["mentions"]:
+        print(agent_msg("return_after_post", earlier))
     return 0
 
 
@@ -851,6 +925,8 @@ class _Version(argparse._VersionAction):
 
 class _UsageParser(argparse.ArgumentParser):
     def parse_known_args(self, args=None, namespace=None):
+        if self.prog == "ens":
+            self._attempted_args = list(sys.argv[1:] if args is None else args)
         if (invocation := usage.current.get()) is not None and self.prog.startswith("ens "):
             invocation.command = self.prog.removeprefix("ens ")
         return super().parse_known_args(args, namespace)
@@ -871,10 +947,35 @@ class _UsageParser(argparse.ArgumentParser):
         return value
 
     def error(self, message):
+        hint = ""
         if (invocation := usage.current.get()) is not None:
             # argparse can quote the rejected argument, including free text.
             invocation.parse_error = msg("usage_argument_error")
-        super().error(message)
+        if self.prog == "ens":
+            hint = self._hint(invocation, message)
+        super().error(message + hint)
+
+    def _hint(self, invocation, message) -> str:
+        """Record what was tried (plain words and option names only) and name the right command."""
+        sub = next((a for a in self._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sub is None:
+            return ""
+        match = re.search(r"invalid choice: '([^']*)'", message)
+        if match:
+            word = usage.attempted_word(match[1])
+            if invocation is not None:
+                invocation.attempted = word
+            return "\n" + suggest.command_hint(word or "", sub.choices)
+        if message.startswith("unrecognized arguments"):
+            unknown = usage.unknown_option_names(getattr(self, "_attempted_args", ()), message)
+            if invocation is not None:
+                invocation.unknown_options = unknown
+            command = invocation.command if invocation is not None else None
+            parser = sub.choices.get(command)
+            options = [o for a in parser._actions for o in a.option_strings] if parser is not None else []
+            text = suggest.option_hint(command, unknown, options)
+            return "\n" + text if text else ""
+        return ""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -890,6 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("guide", help=msg("guide_help"))
     s.add_argument("role", nargs="?", choices=["conductor", "member"], default="conductor")
+    s.add_argument("--changes", action="store_true", help=msg("guide_changes_help"))
     s.set_defaults(func=cmd_guide)
 
     s = sub.add_parser("setup", help=msg("setup_help"), description=msg("setup_help"))
@@ -1021,6 +1123,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--since", type=int, metavar="N", help=msg("since_help"))
     s.add_argument("--task", metavar="E-n", help=msg("read_task_help"))
 
+    s = command("show", cmd_show, msg("show_help"))
+    s.add_argument("targets", nargs="+", metavar="N|E-n", help=msg("show_targets_help"))
+
     s = command("status", cmd_status, msg("status_help"))
     s.add_argument("--all", action="store_true", help=msg("all_members"))
     s.add_argument("--read-only", action="store_true", help=msg("status_read_only"))
@@ -1080,6 +1185,24 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+# 这些命令不加提示行：状态本身会打印；deliver 就是重启；guard 是钩子，它的输出另有含义。
+_NO_BUILD_NOTICE = ("cmd_status", "cmd_deliver", "cmd_guard", "cmd_guide", "cmd_setup", "cmd_mod")
+
+
+def _build_notice(invocation, args) -> None:
+    """指挥跑的命令结束时：投递进程比已装的 ens 旧，就在标准错误打印一行，每场合奏每小时最多一次。"""
+    if invocation.role != "conductor" or invocation.ensemble is None or args.func.__name__ in _NO_BUILD_NOTICE:
+        return
+    from . import build
+
+    try:
+        line = build.maybe_notice(invocation.ensemble)
+    except (OSError, ValueError, EnsembleError):
+        return
+    if line:
+        print(f"ens: {line}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     from . import conductor_activity
 
@@ -1103,6 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
                         code = args.func(args)
                 else:
                     code = args.func(args)
+                _build_notice(invocation, args)
             except PermissionError as err:
                 # 常见原因：agent 的沙箱不让写 ens 的状态目录。
                 raise EnsembleError(msg("state_not_writable", err.filename or err, store.state_root())) from err

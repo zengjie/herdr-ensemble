@@ -217,14 +217,22 @@ def test_concurrent_cli_writers_and_rotation(w, monkeypatch):
     assert sum(entry["command"] == "tasks" and entry["exit_code"] == 0 for entry in entries) == 24
     assert [entry["time"] for entry in entries] == sorted(entry["time"] for entry in entries)
 
-    # Make each subsequent record rotate the journal, leaving only two records.
+    # Make each subsequent record rotate the journal. Every rotated file is kept and read.
     monkeypatch.setattr(usage, "MAX_BYTES", 300)
     w.ok("tasks")
     w.ok("tasks")
     w.ok("tasks")
-    assert len(list(usage.entries(w.dir))) == 2
+    assert len(list(usage.entries(w.dir))) == 28
     assert (w.dir / usage.FILE).stat().st_size <= 300
     assert (w.dir / (usage.FILE + ".1")).stat().st_size <= 300
+    assert [p.name for p in usage.rotated(w.dir)] == [f"{usage.FILE}.{n}" for n in (1, 2, 3)]
+
+    # Once the kept files are old and large enough, the oldest go.
+    monkeypatch.setattr(usage, "KEEP_BYTES", 1)
+    monkeypatch.setattr(usage, "KEEP_SECONDS", 0)
+    w.ok("tasks")
+    assert [p.name for p in usage.rotated(w.dir)] == [f"{usage.FILE}.1"]
+    assert len(list(usage.entries(w.dir))) == 2
 
 
 def test_survey_counts_both_files_after_a_long_invocation_crosses_rotation(w, monkeypatch):

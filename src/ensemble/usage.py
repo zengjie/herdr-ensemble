@@ -15,7 +15,13 @@ from .hc import HcError
 from .messages import MESSAGES, environment_language
 
 FILE = "usage.jsonl"
-MAX_BYTES = 512 * 1024
+# 每个文件写到这么大就轮转成 usage.jsonl.1，旧的依次改成 .2、.3……
+MAX_BYTES = 4 * 1024 * 1024
+# 审阅要看整场合奏：最旧的文件只在剩下的文件已经够 50 MB、并且它本身早于 7 天时才删。
+KEEP_BYTES = 50 * 1024 * 1024
+KEEP_SECONDS = 7 * 24 * 60 * 60
+# 磁盘上限：再忙的合奏，轮转出来的文件合计也不超过这么多。
+CAP_BYTES = 200 * 1024 * 1024
 current = ContextVar("usage_invocation", default=None)
 
 
@@ -27,7 +33,7 @@ _ERROR_MESSAGE_KEYS = frozenset("""
     base_wrong brief_needs_task check_failed detached done_unread drop_accepted drop_again
     empty_answer empty_brief empty_post empty_question end_members end_user_member end_user_target
     ensemble_ended ensemble_missing git_failed git_unavailable guard_external guard_path
-    guard_settings home_missing install_path_conflict install_plan_changed install_receipt_conflict
+    guard_settings heredoc_residue home_missing install_path_conflict install_plan_changed install_receipt_conflict
     invalid_member invalid_name kill_error land_failed launch_failed left_mention many_tasks
     member_changed member_dirty member_limit mod_error mod_force mod_incomplete name_taken need_id
     new_active_conductor new_reopen_window_invalid new_takeover_member new_terminal no_commits
@@ -53,6 +59,22 @@ def _first_line_parts(template: str):
 
 def _safe_line(parts) -> str:
     return "".join(literal + ("…" if field is not None else "") for literal, field, _, _ in parts)
+
+
+_WORD = re.compile(r"[A-Za-z0-9-]{1,30}")
+_OPTION = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]{0,29}")
+
+
+def attempted_word(value) -> str | None:
+    """A guessed subcommand, only when it is a plain word. Anything else could be free text."""
+    return value if isinstance(value, str) and _WORD.fullmatch(value) else None
+
+
+def unknown_option_names(args, message: str) -> list[str]:
+    """Names (never values) of the options argparse reported as unrecognized."""
+    reported = set(message.partition(": ")[2].split())
+    names = {a.split("=", 1)[0] for a in args if a in reported or a.split("=", 1)[0] in reported}
+    return sorted(n for n in names if _OPTION.fullmatch(n))[:5]
 
 
 def error_details(error: BaseException | None, parse_error: str | None) -> tuple[str, str]:
@@ -98,8 +120,11 @@ class Invocation:
         self.caller = "outside"
         self.role = "outside"
         self.parse_error = None
+        self.attempted = None
+        self.unknown_options = []
         self.outcome = None
         self.refusal_rules = set()
+        self.fast_accept = False
 
     def identify(self, ensemble: store.Ensemble) -> None:
         self.ensemble = ensemble
@@ -149,6 +174,8 @@ class Invocation:
                 "exit_code": code,
                 "duration_ms": round(duration * 1000, 3),
             }
+            if self.fast_accept:
+                entry["fast_accept"] = True
             if self.outcome is not None:
                 entry["outcome"] = self.outcome
             elif code:
@@ -161,6 +188,10 @@ class Invocation:
                     entry["error_line"] = MESSAGES[key][lang].partition("\n")[0]
                 else:
                     entry["error"], entry["error_line"] = error_details(error, self.parse_error)
+                    if self.parse_error and self.attempted:
+                        entry["attempted"] = self.attempted
+                    if self.parse_error and self.unknown_options:
+                        entry["unknown_options"] = self.unknown_options
             _append(directory, entry)
         except Exception:
             # A missing, corrupt or unwritable state folder must not change the command's result.
@@ -190,7 +221,7 @@ def _append(directory, entry: dict) -> None:
         except FileNotFoundError:
             size = 0
         if size and size + len(line) + 1 > MAX_BYTES:
-            os.replace(path, directory / (FILE + ".1"))
+            _rotate(directory)
         log = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             # A killed or interrupted writer may have left a partial line.
@@ -201,6 +232,35 @@ def _append(directory, entry: dict) -> None:
             os.close(log)
     finally:
         os.close(fd)
+
+
+def rotated(directory) -> list:
+    """轮转出来的文件，从新到旧：usage.jsonl.1、.2……"""
+    numbered = []
+    for path in directory.glob(FILE + ".*"):
+        suffix = path.name[len(FILE) + 1:]
+        if suffix.isdigit() and suffix[0] != "0":
+            numbered.append((int(suffix), path))
+    return [path for _, path in sorted(numbered)]
+
+
+def _rotate(directory) -> None:
+    """调用者持有 usage.lock。把 .n 改成 .n+1，当前文件改成 .1，再按保留规则删最旧的。"""
+    for path in reversed(rotated(directory)):
+        n = int(path.name[len(FILE) + 1:])
+        os.replace(path, directory / f"{FILE}.{n + 1}")
+    os.replace(directory / FILE, directory / (FILE + ".1"))
+    files = [(path, path.stat()) for path in rotated(directory)]
+    total = sum(st.st_size for _, st in files)
+    now = time.time()
+    while len(files) > 1:
+        path, st = files[-1]
+        rest = total - st.st_size
+        if not (rest >= KEEP_BYTES and now - st.st_mtime >= KEEP_SECONDS) and total <= CAP_BYTES:
+            break
+        path.unlink(missing_ok=True)
+        files.pop()
+        total = rest
 
 
 def entries(directory):
@@ -215,9 +275,9 @@ def entries(directory):
                 pass  # No writer yet, or a journal copied without its lock.
             else:
                 fcntl.flock(lock, fcntl.LOCK_SH)
-            for name in (FILE + ".1", FILE):
+            for path in [*reversed(rotated(directory)), directory / FILE]:
                 try:
-                    logs.append(files.enter_context((directory / name).open("rb")))
+                    logs.append(files.enter_context(path.open("rb")))
                 except FileNotFoundError:
                     pass
         for log in logs:

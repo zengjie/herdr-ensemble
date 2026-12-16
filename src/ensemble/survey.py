@@ -67,6 +67,8 @@ def _failures(directories, cutoff: float, now: float, *, watching: str | None = 
             command = entry.get("command")
             error = entry.get("error")
             code = entry["exit_code"]
+            if command == "post" and error == "done_unread":
+                continue
             options = entry.get("options", ())
             # Older journals used NonzeroExit for a wait that reached its deadline.
             if command == "wait" and code == wait.EXIT_TIMEOUT:
@@ -82,7 +84,8 @@ def _failures(directories, cutoff: float, now: float, *, watching: str | None = 
                 continue
             line = entry.get("error_line")
             refusal = command == "quip" and code == 1 and error in ("quip_refused", "NonzeroExit")
-            key = (ens_id if watching else None, command, error, line if refusal else None)
+            guess = (entry.get("attempted"), tuple(entry.get("unknown_options") or ())) if error == "ArgumentError" else (None, ())
+            key = (ens_id if watching else None, command, error, line if refusal else None, *guess)
             group = groups.setdefault(key, (line, Counter()))
             if watching:
                 first[key] = min(stamp, first.get(key, stamp))
@@ -91,10 +94,11 @@ def _failures(directories, cutoff: float, now: float, *, watching: str | None = 
                 retries[ens_id, caller, role, command, tuple(options)][error] += 1
     failures = [
         {"command": command, "error": error, "error_line": line, "count": sum(callers.values()),
-         **({"age_seconds": _age(now, first[ens_id, command, error, refusal]), "refusal": refusal} if watching else {}),
+         "attempted": attempted, "unknown_options": list(unknown),
+         **({"age_seconds": _age(now, first[ens_id, command, error, refusal, attempted, unknown]), "refusal": refusal} if watching else {}),
          "callers": [{"ensemble": ens, "caller": caller, "role": role, "count": count}
                      for (ens, caller, role), count in callers.most_common()]}
-        for (ens_id, command, error, refusal), (line, callers) in groups.items()
+        for (ens_id, command, error, refusal, attempted, unknown), (line, callers) in groups.items()
     ]
     repeated = [
         {"ensemble": ens, "caller": caller, "role": role, "command": command,
@@ -211,7 +215,9 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     if watching:
         # Older ongoing problems still matter. Only the failure journal rolls over.
         cutoff = float("-inf")
-    report = {"without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
+    fast = sum(1 for d in directories for entry in usage.entries(d)
+               if entry.get("fast_accept") and cutoff <= entry.get("time", float("-inf")) <= now)
+    report = {"fast_accepts": fast, "without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
               "returned_tasks": [], "unread_mentions": [], "unacted_done": [],
               "nearby_openings": [], "missing_scope": [], "terminal_checks": "ok"}
     openings = defaultdict(list)
@@ -339,6 +345,11 @@ def dialog_line(name: str, kind: str, terminal: str, age: int | None) -> str:
 def print_report(report: dict) -> None:
     found = False
     for key, items in report.items():
+        if key == "fast_accepts":
+            if items:
+                found = True
+                print(msg("survey_fast_accepts", items))
+            continue
         if key == "terminal_checks" or not items:
             continue
         found = True
@@ -352,7 +363,9 @@ def print_report(report: dict) -> None:
                     print("    " + line)
             elif key == "failures":
                 callers = msg("separator").join(f"{_caller(c)} ×{c['count']}" for c in row["callers"])
-                print(f"  {row['command'] or 'ens'} [{row['error']}] ×{row['count']} | {row['error_line']} | {callers}")
+                guessed = ([f"tried {row['attempted']}"] if row.get("attempted") else []) + list(row.get("unknown_options") or [])
+                detail = f" | {' '.join(guessed)}" if guessed else ""
+                print(f"  {row['command'] or 'ens'} [{row['error']}] ×{row['count']} | {row['error_line']}{detail} | {callers}")
             elif key == "repeated_failures":
                 command = " ".join([row["command"] or "ens", *row["options"]])
                 errors = msg("separator").join(f"{error} ×{count}" for error, count in row["errors"].items())

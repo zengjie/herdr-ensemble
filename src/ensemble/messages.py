@@ -91,6 +91,8 @@ MESSAGES = {
     "survey_conductor_loss_ago": {"zh": "{0}前", "en": "{0} ago"},
     "survey_conductor_loss_unknown": {"zh": "未知", "en": "unknown"},
     "survey_startup_dialogs": {"zh": "仍在等待处理的启动对话框", "en": "Startup dialogs still waiting"},
+    "survey_fast_accepts": {"zh": "完成帖发出后不满两分钟就验收，且其间没有审阅成员或只读成员看过的任务：{0} 个",
+                            "en": "Tasks accepted under two minutes after the done post with no reviewer or look member in between: {0}"},
     "survey_returned_tasks": {"zh": "退回至少两次的任务", "en": "Tasks returned at least twice"},
     "survey_unread_mentions": {"zh": "至少 30 分钟未读的点名", "en": "Mentions unread for at least 30 minutes"},
     "survey_unacted_done": {"zh": "指挥至少 30 分钟未处理的交付", "en": "Deliveries awaiting conductor action for at least 30 minutes"},
@@ -595,8 +597,12 @@ MESSAGES = {
         "en": "{} uses {}, which does not support urgent mentions. Delivery will wait until the member is idle.",
     },
     "done_unread": {
-        "zh": "请先读完点名再发 [done]。可用 --force 跳过检查。",
+        "zh": "发 [done] 前先读完点名。可用 --force 跳过检查。",
         "en": "Read all mentions before posting [done]. Use --force to skip this check.",
+    },
+    "done_unread_retry": {
+        "zh": "以上是未读点名；如果它们会改变你的结果，请先修正；否则重新发 [done]。",
+        "en": "These were unread mentions. If they change your result, fix it first; otherwise post [done] again.",
     },
     "unread_hint": {
         "zh": "你有 {} 条未读点名：{}，运行 ens read",
@@ -713,6 +719,36 @@ MESSAGES = {
     },
     "delivery_started": {"zh": '投递进程启动：合奏 {0}，指挥在 {1}', "en": 'Delivery started for {0} with conductor at {1}.'},
     "delivery_ended": {"zh": '合奏已结束，投递进程退出', "en": 'Ensemble ended. Stopping delivery.'},
+    "build_running": {"zh": '投递进程运行的 ens 版本：{0}（上一个投递进程：{1}）',
+                      "en": 'Delivery runs ens build {0} (previous delivery process: {1}).'},
+    "build_unknown": {"zh": '未记录', "en": 'not recorded'},
+    "build_handover": {"zh": '已装的 ens 换了版本：{0} → {1}。交给新版本的投递进程（进程号 {2}），本进程退出',
+                       "en": 'Installed ens changed from build {0} to {1}. Handing over to the new delivery process (PID {2}) and exiting.'},
+    "build_probe_failed": {
+        "zh": '已装的 ens 换了版本（{0} → {1}），但新版本运行 --version 失败：{2}。继续用旧版本投递',
+        "en": 'Installed ens changed from build {0} to {1}, but the new build failed to run --version: {2}. Delivery continues on the old build.',
+    },
+    "build_stale": {
+        "zh": '投递进程（进程号 {0}）跑的是旧版 ens（{1}，已装的是 {2}），新的场记规则要重启后才生效：ens deliver --restart -e {3}',
+        "en": 'The delivery process (PID {0}) runs an older ens build ({1}; installed: {2}), so newer Scribe rules are not active. Restart it: ens deliver --restart -e {3}',
+    },
+    "build_stale_unknown": {
+        "zh": '投递进程（进程号 {0}）启动时 ens 还不记录版本，跑的是旧代码，新的场记规则要重启后才生效：ens deliver --restart -e {1}',
+        "en": 'The delivery process (PID {0}) started before ens recorded its build and runs old code, so newer Scribe rules are not active. Restart it: ens deliver --restart -e {1}',
+    },
+    "guide_changed": {
+        "zh": '@conductor ens 已更新（{0} → {1}），指挥说明也改了。下一次写任务说明或验收之前，先运行 ens guide --changes，读改过的部分。',
+        "en": '@conductor ens was updated (build {0} to {1}) and the conductor guidance changed. Before your next brief or acceptance, run ens guide --changes to read the sections that changed.',
+    },
+    "guide_notice_log": {"zh": '指挥说明和指挥上次读的不同，已提醒指挥（版本 {0}）',
+                         "en": 'Conductor guidance differs from what the conductor last read; notified the conductor (build {0}).'},
+    "guide_changes_help": {
+        "zh": '只打印和你上次读的不同的段落；没有上次的记录时打印全文',
+        "en": 'Print only the sections that differ from what you last read, or the whole guide if there is no earlier copy',
+    },
+    "guide_changes_all": {"zh": '没有你上次读的记录，下面是全文。', "en": 'No earlier copy of what you read. The whole guide follows.'},
+    "guide_changes_none": {"zh": '和你上次读的一样，没有改动。', "en": 'No changes since you last read the guide.'},
+    "guide_changes_removed": {"zh": '已删掉的段落：{0}', "en": 'Removed section: {0}'},
     "conductor_gone": {"zh": '指挥的终端 {0} 已经不在，投递进程退出', "en": 'Conductor terminal {0} is gone. Stopping delivery.'},
     "status_conductor_gone": {"zh": "这场合奏没有指挥，{0} 位成员仍在场。",
                               "en": "This ensemble has no conductor. Members still present: {0}."},
@@ -778,6 +814,9 @@ MESSAGES = {
         "en": 'Unknown member @{0}; active members: {1}. If this is not meant to notify anyone (such as code, a package name, a CSS rule, or a placeholder), remove the at-sign or wrap it in backticks; if it is, choose a name from the active list.',
     },
     "left_mention": {"zh": '帖子点了 @{0}，它已经离场。在场的有：{1}', "en": '@{0} has left. Active members: {1}.'},
+    "heredoc_residue": {
+        "zh": '文字的最后一行是 {0}，像是 heredoc 的结束词后面接了别的命令，没有发布。结束词必须单独占一行，下一条命令另起一行。',
+        "en": 'The last line is "{0}", a heredoc terminator followed by something else, or alone because the heredoc did not close. Nothing was published or saved. The terminator must stand alone on its own line; put the next command on a new line.'},
     "empty_post": {"zh": '帖子是空的', "en": 'A post cannot be empty.'},
     "not_owner": {"zh": '{0} 的负责人是 {1}，不是你', "en": 'You do not own {0}. Current owner: {1}.'},
     "nobody": {"zh": '（没人）', "en": '(unassigned)'},
@@ -796,8 +835,8 @@ MESSAGES = {
     },
     "empty_brief": {"zh": '任务说明是空的', "en": 'The task brief cannot be empty.'},
     "name_taken": {
-        "zh": '名字 {0} 在这场合奏里已经用过，换一个',
-        "en": 'This ensemble has already used the name {0}. Choose another name.',
+        "zh": '名字 {0} 在这场合奏里已经用过，换一个，比如 {1}',
+        "en": 'This ensemble has already used the name {0}. Choose another name, such as {1}.',
     },
     "member_limit": {
         "zh": '在场成员已经有 {0} 位，上限是 {1} 位。先让做完的成员离场{2}',
@@ -854,6 +893,10 @@ MESSAGES = {
         "zh": '终端 {0} 已结束，但删除它的记录失败：{1}',
         "en": 'Terminal {0} ended but its record could not be removed: {1}',
     },
+    "stopped_nudged": {"zh": "已提醒 {0}（{1}）：它结束回合却没有交付 {2}", "en": "Nudged {0} ({1}): it ended its turn without delivering {2}"},
+    "stopped_report": {"zh": "成员 {0} 停下了，没有交付 {1}；{2} 已提醒过它，它没有恢复。",
+                       "en": "Member {0} stopped without delivering {1}; it was nudged at {2} and did not resume."},
+    "stopped_status": {"zh": "停了没交付 {0}", "en": "stopped, {0} undelivered"},
     "scribe": {"zh": '场记', "en": 'Scribe'},
     "waiting_since": {"zh": '从 #{0}（{1}）起', "en": 'Since #{0} ({1})'},
     "wait_link": {"zh": '{0}，{1} 等 {2}', "en": '{0}, {1} has been waiting for {2}'},
@@ -1116,6 +1159,22 @@ MESSAGES = {
         "zh": '打印一份摘要，让新开的或被压缩过的指挥对话能接着干（只读状态目录，不调模型）',
         "en": 'Print a summary that lets a new or compacted conductor conversation carry on (reads the state directory only, no model call)',
     },
+    "show_help": {
+        "zh": '按编号打印看板上的帖子全文，或一个任务的状态、负责人、任务说明和之后的帖子；不改已读位置',
+        "en": 'Print board posts in full by number, or a task\u2019s state, owner, brief and later posts, without moving the read position',
+    },
+    "show_targets_help": {
+        "zh": '帖子编号（可带 #）或任务编号 E-n，可写多个',
+        "en": 'Post number (a leading # is fine) or task E-n; several allowed',
+    },
+    "show_bad_ref": {
+        "zh": '{0} 不是帖子编号或任务编号。写 12、#12 或 E-3。',
+        "en": '{0} is not a post number or task ID. Use 12, #12 or E-3.',
+    },
+    "no_post": {"zh": '看板上没有 #{0}（最新是 #{1}）', "en": 'There is no post #{0} (the board is at #{1}).'},
+    "show_task_head": {"zh": '{0} | 状态 {1} | 负责人 {2} | {3}', "en": '{0} | state {1} | owner {2} | {3}'},
+    "show_task_later": {"zh": '之后的帖子：', "en": 'Later posts:'},
+    "show_task_no_later": {"zh": '之后没有帖子。', "en": 'No later posts.'},
     "read_task_help": {
         "zh": '只打印属于这个任务的帖子，不改已读位置',
         "en": 'Print only the posts of this task, without moving the read position',
@@ -1251,7 +1310,7 @@ Rules
 - Start each post with @ followed by the one person who needs to act, for example `@conductor`. Each extra mention triggers another turn.
 - To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
 - For work ready to merge, put `[checkpoint]` after the mention. Use `[done]` when finished. Include the checks you ran and their results in both.
-- Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours.
+- Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours. To read post 12 in full, run `ens show 12`; `ens show E-n` gives a task's state, owner, brief and later post numbers.
 - Write long output (test logs, diffs, search results) to a file and post only the path and the conclusion.
 - Do not re-read a large file that has not changed; read only the parts that did. The longer a conversation gets, the more old content can interfere with later judgment.
 - Post when finished or blocked, then end your turn. To wait for another mention, use `ens wait`, then `ens read` when notified. Do not poll the board.
@@ -1266,6 +1325,8 @@ Task brief
     # 投递进程直接发进终端的通知前面加这一句：发进去的字和用户打的字在屏幕上看起来一样，要让 agent 和读对话的人分得清。
     # ens wait 打印的通知不加：那是命令的输出，不会被当成用户说的话。
     "notice_pushed": "[Ensemble notice from the delivery process, not typed by the user] ",
+    "notice_stopped": ("You ended your turn without delivering task {0}. Continue the work, or post blocked with the reason "
+                       "(ens post --task {0} \"@conductor [blocked] <reason>\"). Finish with a done post."),
     "notice_one": "{who} mentioned you in post #{seq}. Run ens read to see it.",
     "notice_many": "Mentions in posts {seqs} from {who}. Run ens read to see them.",
     "marker": "Ensemble {0}, member {1}.\n",
@@ -1281,6 +1342,12 @@ Task brief
                          "Until the user agrees, do not narrow the work by it. Follow the user's request as written: {1}"),
     "assignment": "You own task {0}. Your brief appears below and in board post #{1}.",
     "accepted_assignment": "Task {0} has already been accepted.",
+    "return_after_post": ("The member was already told at post #{0}. A return right after a post costs the member an extra turn; "
+                          "next time put the correction in the return reason alone."),
+    "fast_accept": ("This acceptance came {0} seconds after the done post.\n"
+                    "If the user will see, hear or use this result, open it yourself the way they will before reporting it as done; "
+                    "a member's report is evidence, not the result."),
+    "post_to_accepted": ("{0} is accepted, so this post does not reopen it. New work needs a new task: `ens add --task` or `ens task`."),
     "accepted_wait": "Do not redo the accepted task. Wait for the next mention from the conductor.",
     "handoff_intro": (
         "\n\nYou are the replacement, and the previous member's conversation did not come with you. "

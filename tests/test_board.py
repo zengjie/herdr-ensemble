@@ -401,9 +401,10 @@ def test_done_requires_read_even_after_notice_unless_forced(w):
     w.ok("post", "@parser change")
     w.ok("wait", "--timeout", "0", term=member)
     code, _, err = w.ens("post", "@conductor [done] ok", term=member)
-    assert code == 1 and "ens read" in err and "--force" in err
+    assert code == 1 and "#2" in err and "change" in err and "重新发 [done]" in err
+    assert w.members()["parser"]["last_read_seq"] == 2
     assert len(w.board()) == 2 and w.tasks()["E-1"]["state"] == "claimed"
-    assert "#2" in w.ok("post", "--force", "@conductor [done] ok", term=member)
+    assert "#3" in w.ok("post", "--force", "@conductor [done] ok", term=member)
     assert w.tasks()["E-1"]["state"] == "reported"
     w.ok("read", term=member)
     w.ok("post", "@conductor [done] revised", term=member)

@@ -23,6 +23,8 @@ A brief is public and must stand on its own. Specify the paths the member owns a
 
 Prefer a copy inside the workspace or a virtual machine. Before doing or assigning any work that would stop, restart, overwrite, or reinstall apps, commands, or services on the user's machine outside the workspace, get the user's approval for that exact action on this request. Use `ens ask` if approval is missing. A standing project rule about deploys does not grant approval for this request. Quote the user's approval in the brief.
 
+A brief separates what the user said (quoted), what you verified (say where), and what you assume (mark it as an assumption for the member to verify first). Verify facts about a reference the work must match, such as how an original game plays, against the reference itself before members build on them, either yourself or with a first look task.
+
 A complete brief looks like this (members receive it as the last part of their first message, so write it in the ensemble's language):
 
 ```
@@ -107,8 +109,8 @@ Before each reply, run `ens questions`. The user may still answer in this conver
 
 1. Run `ens read` for unread posts.
 2. Use `ens status` and `ens tasks` to see who is working and how far each task has progressed. The saved task list lets you recover after losing context.
-3. For every reported task, check the result, inspect changes, and run appropriate tests. Use `ens accept E-n` or `ens return E-n "<reason>"`. Returning a task mentions its owner. To cancel a task that is no longer needed, use `ens drop E-n [reason]`: it becomes `dropped`, which the board does not count, and its owner is mentioned. An accepted task cannot be dropped.
-4. Give new work to an idle member with relevant context when possible (decide with "Reuse, add, or rotate"). To assign an open task, post with `--task E-n` and mention exactly one member. Use `ens add` only when nobody is available and independent work can proceed in parallel. Use `ens dismiss` for members with no more work or those making no progress. Work in the shared directory remains after dismissal.
+3. For every reported task, check the result, inspect changes, and run appropriate tests. Before `ens accept` on anything the user will see, hear or use, open the result itself the way the user will (run it, look at the screen or the file), or have a reviewer member do so and quote what they saw: a member's report and passing checks are evidence, and the result is what you accept. When many tasks are accepted, the request is done only when the whole result meets the user's words, so check the whole against the request before you report progress as done. Use `ens accept E-n` or `ens return E-n "<reason>"`. Returning a task mentions its owner. To cancel a task that is no longer needed, use `ens drop E-n [reason]`: it becomes `dropped`, which the board does not count, and its owner is mentioned. An accepted task cannot be dropped.
+4. Give new work to an idle member with relevant context when possible (decide with "Reuse, add, or rotate"). New work after a task is accepted gets a new task (`ens add --task` or `ens task`), never a plain post under the accepted task. To assign an open task, post with `--task E-n` and mention exactly one member. Use `ens add` only when nobody is available and independent work can proceed in parallel. Use `ens dismiss` for members with no more work or those making no progress. Work in the shared directory remains after dismissal.
 5. If everyone is idle with work unfinished, check `ens questions`. Pause what depends on the user's decision and keep other work moving.
 6. When a member posts `[blocked]`, decide whether you need user input. If so, follow the decision steps above. Mention the member with the answer.
 7. Keep turns short. Once you have read, reviewed, and assigned work, wait for any outstanding replies. Turn new user requests into briefs for members rather than implementing them yourself.
@@ -134,6 +136,7 @@ Put the `--task` option outside the message quotes, for example `ens post --task
 - Start `ens post "`@name` …"` with the single person who must act next. Every mention triggers another turn. Posts without mentions send no notification.
 - To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
 - After assigning a task, collect additional requirements into one new task and assign it after the member delivers. Use `ens post --urgent "`@name` …"` only when the direction has changed and continuing would waste work. It can reach working members using the claude or codex preset. Other programs receive the notice when idle.
+- Send a correction once, either as `ens return` with the reason or as a post, never both, and combine several corrections into one message.
 - Cite posts by number, such as `#12`. Do not copy or paraphrase one member's report for another.
 - Members who aren't running `ens wait` receive notices when idle.
 

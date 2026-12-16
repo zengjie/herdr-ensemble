@@ -73,7 +73,8 @@ def save(e, key, text):
         return 0
     batch = key == "-" and text is None
     if batch:
-        pairs = [line.partition("\t")[::2] for line in sys.stdin.read().splitlines()]
+        from . import ops
+        pairs = [line.partition("\t")[::2] for line in ops.read_piped().splitlines()]
     elif key != "-" and text is not None:
         pairs = [(key, text)]
     else:

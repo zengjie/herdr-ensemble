@@ -131,6 +131,21 @@ def test_failure_crosses_threshold_and_stays_reported_after_restart(w, setup_wat
     assert reports(home) == [notice]
 
 
+def test_done_unread_is_surveyed_but_not_a_watch_failure(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    member = add_member(w, other)
+    w.ok("post", "@dev update", "-e", other.id, term="t2")
+    for _ in range(3):
+        w.ok("read", "-e", other.id, term=member)
+        w.ok("post", "@dev update", "-e", other.id, term="t2")
+        assert w.ens("post", "-e", other.id, "@conductor [done] ready", term=member)[0] != 0
+    report = __import__("ensemble.survey", fromlist=["collect"]).collect(
+        other, 70 * 60, hc=Hc(), now=NOW)
+    assert report["failures"] == []
+    watch.check(home, Hc(), NOW)
+    assert not reports(home)
+
+
 @pytest.mark.parametrize("third_caller", [True, False])
 def test_failure_from_different_callers(w, setup_watch, monkeypatch, third_caller):
     home, other = setup_watch

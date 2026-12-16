@@ -161,6 +161,8 @@ def _signals(report):
         return f"{address} ({terminal})" if terminal else address
 
     for row in report["failures"]:
+        if row["command"] == "post" and row["error"] == "done_unread":
+            continue
         callers = row["callers"]
         if len(callers) < FAILURE_THRESHOLD and all(c["count"] < FAILURE_THRESHOLD for c in callers):
             continue
@@ -171,8 +173,10 @@ def _signals(report):
         error = row["error"] or "failure"
         if row["refusal"]:
             error += f": {row['refusal']}"
-        key = ("failures", ens_id, row["command"], row["error"], row["refusal"])
-        yield key, row["count"], ens_id, row["age_seconds"], f"{where} — {row['command'] or 'ens'} [{error}] ×{row['count']}"
+        guessed = " ".join(([row["attempted"]] if row.get("attempted") else []) + list(row.get("unknown_options") or []))
+        key = ("failures", ens_id, row["command"], row["error"], row["refusal"], guessed)
+        label = f" ({guessed})" if guessed else ""
+        yield key, row["count"], ens_id, row["age_seconds"], f"{where} — {row['command'] or 'ens'} [{error}]{label} ×{row['count']}"
     for row in report["startup_dialogs"]:
         age = row["age_seconds"]
         if age < STARTUP_AGE:

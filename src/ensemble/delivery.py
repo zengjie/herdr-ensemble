@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import conductor_activity, context, limits, ops, rules, stall, survey, wait, watch
+from . import build, conductor_activity, context, limits, ops, rules, stall, stopped, survey, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
@@ -29,6 +29,10 @@ SCOPE_CONFIRM_COOLDOWN = 24 * 60 * 60
 USER_QUESTION_AFTER = 2 * 60 * 60
 USER_QUESTION_TASKS = 10
 USER_QUESTION_POSTS = 100
+# 多久看一次磁盘上装的 ens 换没换版本；换了就把投递交给新版本的进程。
+BUILD_CHECK = 180
+# 没有 delivery.json 的合奏（这个功能之前起的）：建了多久以上，才把这次启动当成换了版本。
+UNKNOWN_BUILD_AGE = 10 * 60
 
 
 def _floor(member: dict) -> int:
@@ -80,6 +84,7 @@ class Delivery:
         self._history = stall.History()
         self._sleep_size = 0
         self._next_guard = 0
+        self._next_stopped = 0.0
         self._next_context = None
         self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
         self._conductor_work_after = float(os.environ.get("ENSEMBLE_CONDUCTOR_WORK_AFTER", "600"))
@@ -95,6 +100,61 @@ class Delivery:
         self._user_question_recheck_at: float | None = None
         self._label_conflicts: set[tuple[str, str, str]] = set()
         self._unconfirmed: dict[str, tuple[str, int]] = {}  # 成员 -> 送出但它没开始干活的（终端, seq）
+        self._failed_build: str | None = None  # 试过起不来的新版本，只记一次日志
+
+    def check_guide(self, previous: dict | None, running: str) -> None:
+        """换了版本后第一次启动时调用：指挥说明和指挥上次读的不一样，就给指挥发一条提醒，每个版本一条。"""
+        if previous is None:
+            try:
+                created = time.mktime(time.strptime(self.ens.meta()["created"], "%Y-%m-%d %H:%M:%S"))
+            except (KeyError, TypeError, ValueError):
+                return
+            if time.time() - created < UNKNOWN_BUILD_AGE:
+                return  # 刚建的合奏：不是换了版本
+        elif previous.get("build") == running:
+            return
+        with self.ens.lock(), using_language(self.lang):
+            meta, members = self.ens.meta(), self.ens.members()
+            if meta.get("ended") or CONDUCTOR not in members:
+                return
+            seen = build.seen_guide(members[CONDUCTOR]["terminal"])
+            if seen is not None and build.text_hash(seen) == build.text_hash(build.guide_text()):
+                return
+            if any(p.get("kind") == "guide_changed" and p.get("build") == running for p in self.ens.posts()):
+                return
+            old = (previous or {}).get("build") or msg("build_unknown")
+            ops._append(self.ens, members, msg("scribe"), msg("guide_changed", old, running),
+                        kind="guide_changed", build=running)
+            log(msg("guide_notice_log", running))
+
+    def check_build(self, running: str) -> bool:
+        """已装的 ens 换了版本就起新版本的投递进程，返回 True，调用者随即退出。
+
+        只在主循环两轮之间调用，这时没有正在送的通知；待送的通知记在 members.json 里，新进程接着送。
+        新版本连 --version 都跑不起来时，留着旧进程继续送，每个版本只记一次日志。
+        """
+        if os.environ.get("ENSEMBLE_NO_AUTO_RESTART"):
+            return False
+        installed = build.current()
+        if installed == running:
+            return False
+        if self.ens.meta().get("ended", True):
+            return False
+        try:
+            probe = subprocess.run([sys.executable, "-m", "ensemble", "--version"], capture_output=True,
+                                   text=True, timeout=60, stdin=subprocess.DEVNULL)
+            failure = None if probe.returncode == 0 else (probe.stderr or probe.stdout).strip().splitlines()[-1:]
+        except (OSError, subprocess.TimeoutExpired) as err:
+            failure = [type(err).__name__]
+        if failure is not None:
+            if self._failed_build != installed:
+                self._failed_build = installed
+                log(msg("build_probe_failed", running, installed, " ".join(failure) or "-"))
+            return False
+        from .cli import spawn_delivery
+        pid = spawn_delivery(self.ens, handover_from=os.getpid())
+        log(msg("build_handover", running, installed, pid))
+        return True
 
     def check_labels(self, conductor: str, conductor_info: dict | None) -> None:
         if self.ens.meta().get("ended"):
@@ -316,6 +376,68 @@ class Delivery:
             self._history = history
             if history.dormant:
                 self._sleep_size = self.ens.board_path.stat().st_size
+
+    def check_stopped(self, now: float, conductor_info: dict | None) -> None:
+        """成员结束回合却没交付：先在它的终端里提醒一次，仍不恢复再告诉指挥。条件见 stopped.py。"""
+        _, _, interval = stopped.settings()
+        if now < self._next_stopped:
+            return
+        self._next_stopped = now + interval
+        if not stopped.conductor_alive(conductor_info) or self.ens.meta().get("ended"):
+            return
+        members, tasks = self.ens.members(), self.ens.tasks()["tasks"]
+        for name, m in members.items():
+            if name == CONDUCTOR or m["dismissed"] or not m["terminal"]:
+                continue
+            try:
+                info = self.hc.get(m["terminal"])
+            except HcError:
+                continue
+            task = None
+            if (info and matches_member(info, self.ens.id, name, m) and stopped.idle_state(info)
+                    and not wait.waiter_alive(m)):
+                task = stopped.undelivered_task(self.ens, name, m, tasks)
+            rec, action = stopped.observe(self.ens, name, m, info, task, now)
+            if rec != m.get("stopped"):
+                self._save_stopped(name, m, rec)
+            if action:
+                self._stopped_action(name, m, rec, action, now)
+
+    def _save_stopped(self, name: str, seen: dict, rec: dict | None) -> bool:
+        with self.ens.lock():
+            members = self.ens.members()
+            current = members.get(name)
+            if not current or current["dismissed"] or current["terminal"] != seen["terminal"]:
+                return False
+            if rec:
+                current["stopped"] = rec
+            else:
+                current.pop("stopped", None)
+            self.ens.save_members(members)
+            return True
+
+    def _stopped_action(self, name: str, m: dict, rec: dict, action: str, now: float) -> None:
+        task = rec["task"]
+        if action == "nudge":
+            try:
+                self.hc.send(m["terminal"], agent_msg("notice_pushed") + agent_msg("notice_stopped", task))
+            except HcError as err:
+                log(msg("delivery_failed", name, m["terminal"], err.kind))
+                return
+            log(msg("stopped_nudged", name, m["terminal"], task))
+            self._save_stopped(name, m, {**rec, "nudged_at": now})
+            return
+        with self.ens.lock(), using_language(self.lang):
+            members = self.ens.members()
+            current = members.get(name)
+            if (self.ens.meta().get("ended") or not current or current["dismissed"]
+                    or current.get("stopped") != rec or current["terminal"] != m["terminal"]):
+                return
+            hhmm = time.strftime("%H:%M", time.localtime(rec["nudged_at"]))
+            ops._append(self.ens, members, msg("scribe"),
+                        f"@{CONDUCTOR} [stall] " + msg("stopped_report", name, task, hhmm), kind="stopped", task=task)
+            current["stopped"] = {**rec, "reported": True}
+            self.ens.save_members(members)
 
     def check_context(self, now: float) -> None:
         """每个场记周期量一次每位成员的对话有多长，结果写进 context.json。
@@ -639,6 +761,15 @@ def _process(pid: int) -> tuple[str, str] | None:
     return stat, command.strip()
 
 
+def _wait_exit(pid: int, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        info = _process(pid)
+        if info is None or info[0].startswith("Z"):
+            return
+        time.sleep(0.05)
+
+
 def _is_delivery(command: str, ensemble_id: str) -> bool:
     """这条命令行是不是 ens deliver：前几个词里有 ens 或 ensemble（直接运行，或 python -m ensemble），并且带 deliver。"""
     words = command.split()
@@ -697,9 +828,13 @@ def run(ens: Ensemble) -> int:
     hc = Hc()
     tick = float(os.environ.get("ENSEMBLE_TICK", "1.0"))
     conductor_check = float(os.environ.get("ENSEMBLE_CONDUCTOR_CHECK", "10"))
+    build_check = float(os.environ.get("ENSEMBLE_BUILD_CHECK", BUILD_CHECK))
     pid_file = ens.path / "delivery.pid"
+    handover = os.environ.pop("ENSEMBLE_HANDOVER_FROM", None)
     try:
         other = int(pid_file.read_text())
+        if other != os.getpid() and handover == str(other):
+            _wait_exit(other, 30)  # 旧版本的进程起了我们，正在退出
         if other != os.getpid():
             os.kill(other, 0)
             log(msg("already_running", ens.id, other))
@@ -727,6 +862,14 @@ def run(ens: Ensemble) -> int:
             watcher.start()
         d = Delivery(ens, hc)
         log(msg("delivery_started", ens.id, conductor))
+        running = build.current()
+        previous = build.record(ens, os.getpid(), running)
+        log(msg("build_running", running, (previous or {}).get("build") or msg("build_unknown")))
+        try:
+            d.check_guide(previous, running)
+        except Exception as err:
+            log(msg("delivery_error", type(err).__name__, err))
+        next_build_check = time.monotonic() + build_check
         next_conductor_check = 0
         while True:
             try:
@@ -758,12 +901,17 @@ def run(ens: Ensemble) -> int:
                         d.check_labels(conductor, info)
                     d.check_conductor_work(time.monotonic(), info)
                     d.check_user_questions(conductor, info)
+                    d.check_stopped(time.time(), info)
                 d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())
                 d.check_guard(time.monotonic())
                 watch.check(ens, hc, time.time())
+                if time.monotonic() >= next_build_check:
+                    next_build_check = time.monotonic() + build_check
+                    if d.check_build(running):
+                        return 0
             except Exception as err:  # 一轮出错不该让常驻进程死掉
                 log(msg("delivery_error", type(err).__name__, err))
     finally:

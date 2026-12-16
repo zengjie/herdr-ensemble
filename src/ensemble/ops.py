@@ -325,6 +325,60 @@ def accept(e: Ensemble, task_id: str) -> dict:
         return task
 
 
+FAST_ACCEPT_SECONDS = 120
+HEREDOC_WORDS = r"(?P<q>['\"]?)(?:EOF|EOT|END)(?P=q)"
+_RESIDUE = re.compile(rf"^{HEREDOC_WORDS}(?:\s*$|\s*[;&|)<>])")
+
+
+def check_heredoc_residue(text: str) -> str:
+    """stdin 读来的文字若以没有独立成行的 heredoc 结束词收尾，就拒绝发布。"""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if lines and _RESIDUE.match(lines[-1].strip()):
+        raise EnsembleError(msg("heredoc_residue", lines[-1].strip()))
+    return text
+
+
+def read_piped() -> str:
+    return check_heredoc_residue(sys.stdin.read())
+
+
+def fast_accept_seconds(e: Ensemble, task_id: str) -> int | None:
+    """交付帖不满 120 秒、之后没有审阅成员或只读成员在该任务下发过帖时，返回交付到现在的秒数。"""
+    limit = float(os.environ.get("ENSEMBLE_FAST_ACCEPT_SECONDS", FAST_ACCEPT_SECONDS))
+    task = _find_task(e.tasks(), task_id)
+    seq = task.get("result_seq")
+    if not seq:
+        return None
+    done = next((p for p in e.posts(seq - 1) if p["seq"] == seq), None)
+    if done is None:
+        return None
+    age = time.time() - time.mktime(time.strptime(done["time"], "%Y-%m-%d %H:%M:%S"))
+    if age >= limit:
+        return None
+    members = e.members()
+    for p in e.posts(seq):
+        if p.get("task") == task_id and members.get(p["agent"], {}).get("member_role") in ("review", "look"):
+            return None
+    return max(0, round(age))
+
+
+def recently_told(e: Ensemble, task_id: str, seconds: int = 60) -> int | None:
+    """指挥在最近 seconds 秒内是否已就同一任务点过它的负责人；返回那条帖子的编号。"""
+    task = _find_task(e.tasks(), task_id)
+    owner = task.get("owner")
+    if not owner:
+        return None
+    cutoff = time.time() - seconds
+    for p in reversed(e.posts(max(0, e.last_seq() - 30))):
+        if p["seq"] <= (task.get("result_seq") or 0):
+            return None  # 成员交付之前的帖子（包括派活的简报）不算纠正
+        if p["agent"] == CONDUCTOR and p.get("task") == task_id and owner in p.get("mentions", []):
+            if time.mktime(time.strptime(p["time"], "%Y-%m-%d %H:%M:%S")) >= cutoff:
+                return p["seq"]
+            return None
+    return None
+
+
 def return_task(e: Ensemble, task_id: str, reason: str) -> dict:
     """打回一个已报告完成的任务，并在看板上点负责人的名，让它知道原因。"""
     from . import stats
@@ -522,7 +576,10 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
             _find_task(tasks, task_id)
         if who != CONDUCTOR and leading_tag(text) == "done":
             if not force and (hint := unread_hint(e, who, members[who])):
-                raise EnsembleError(msg("done_unread") + "\n" + hint)
+                shown, _ = _read_locked(e, who, None, 2**31 - 1, members)
+                details = "\n".join(f"#{p['seq']} {p['agent']}: {p['text']}" for p in shown
+                                     if who in p.get("mentions", []))
+                raise EnsembleError(msg("done_unread") + "\n" + details + "\n" + msg("done_unread_retry"))
             mine = [t for t in tasks["tasks"] if t["owner"] == who]
             if task_id:
                 reporting = _find_task(tasks, task_id)
@@ -661,25 +718,29 @@ def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[
     """
     with e.lock():
         members = e.members()
-        start = since if since is not None else (members[who]["last_read_seq"] if who else 0)
-        posts = e.posts(start)
-        shown, used, handled, i = [], 0, 0, 0
-        while i < len(posts):
-            p = posts[i]
-            if who and p["agent"] == who:
-                handled = p["seq"]
-                i += 1
-                continue
-            if shown and used + len(p["text"]) > budget:
-                break
-            shown.append(p)
-            used += len(p["text"])
+        return _read_locked(e, who, since, budget, members)
+
+
+def _read_locked(e: Ensemble, who: str | None, since: int | None, budget: int, members: dict):
+    start = since if since is not None else (members[who]["last_read_seq"] if who else 0)
+    posts = e.posts(start)
+    shown, used, handled, i = [], 0, 0, 0
+    while i < len(posts):
+        p = posts[i]
+        if who and p["agent"] == who:
             handled = p["seq"]
             i += 1
-        if who and handled > members[who]["last_read_seq"]:
-            members[who]["last_read_seq"] = handled
-            e.save_members(members)
-        return shown, sum(1 for p in posts[i:] if not (who and p["agent"] == who))
+            continue
+        if shown and used + len(p["text"]) > budget:
+            break
+        shown.append(p)
+        used += len(p["text"])
+        handled = p["seq"]
+        i += 1
+    if who and handled > members[who]["last_read_seq"]:
+        members[who]["last_read_seq"] = handled
+        e.save_members(members)
+    return shown, sum(1 for p in posts[i:] if not (who and p["agent"] == who))
 
 
 # 入场和离场 -----------------------------------------------------------------
@@ -692,6 +753,17 @@ def shares_workspace_for_editing(member: dict, cwd: str) -> bool:
 
 def shared_editors(members: dict, cwd: str) -> int:
     return sum(shares_workspace_for_editing(m, cwd) for m in members.values())
+
+
+def free_name(name: str, members: dict) -> str:
+    """用过的名字的第一个空闲变体：name2、name3……（名字本来以数字结尾时，先去掉那串数字）。"""
+    base = name.rstrip("0123456789") or name
+    n = 2
+    while True:
+        candidate = f"{base[:24 - len(str(n))]}{n}"
+        if candidate not in members and candidate not in RESERVED_NAMES and NAME_RE.match(candidate):
+            return candidate
+        n += 1
 
 
 def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
@@ -719,7 +791,7 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             raise EnsembleError(msg("scope_missing"))
         members, tasks = e.members(), e.tasks()
         if name in members:
-            raise EnsembleError(msg("name_taken", name))
+            raise EnsembleError(msg("name_taken", name, free_name(name, members)))
         present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
         if len(present) >= MAX_MEMBERS:
             done = [f"{name} ({member.get('task') or '-'})" for name, member in members.items()

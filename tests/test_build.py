@@ -234,11 +234,49 @@ def test_usage_keeps_recent_files_and_caps_the_total(tmp_path, monkeypatch):
 # ens add 用过的名字 -----------------------------------------------------------
 
 
-def test_add_suggests_the_first_free_name(w):
+def test_add_uses_the_first_free_name_and_keeps_a_stdin_brief(w):
+    w.start()
+    w.add("tune")
+    brief = "A long brief\nsecond line\nthird line"
+    code, out, err = w.ens("add", "tune", "--agent", "claude", "-", stdin=brief)
+    assert code == 0, err
+    first = out.splitlines()[0]
+    assert first == "名字 tune 在这场合奏里用过了，这位成员以 tune2 入场"
+    assert "tune2 已入场" in out
+    members = w.members()
+    assert "tune2" in members and not members["tune2"]["dismissed"]
+    task = w.tasks()[members["tune2"]["task"]]
+    assert task["owner"] == "tune2"
+    post = next(p for p in w.board() if p.get("kind") == "brief" and p["seq"] == task["brief_seq"])
+    assert post["text"].startswith("@tune2 A long brief") and "third line" in post["text"]
+    run = w.calls("run")[-1]
+    assert any("tune2" in a for a in run["argv"])
+    # 第二次撞名得到 tune3；要 tune2 也一样
+    code, out, _ = w.ens("add", "tune2", "--agent", "claude", "实现 z")
+    assert code == 0 and out.splitlines()[0] == "名字 tune2 在这场合奏里用过了，这位成员以 tune3 入场"
+    assert "tune3" in w.members()
+
+
+def test_add_renames_after_a_dismissed_member(w):
+    w.start()
+    w.add("dev")
+    w.ok("dismiss", "dev", "--force")
+    code, out, err = w.ens("add", "dev", "--agent", "claude", "实现 y")
+    assert code == 0, err
+    assert out.splitlines()[0].endswith("以 dev2 入场")
+    assert w.members()["dev"]["dismissed"] and "dev2" in w.members()
+
+
+def test_add_exact_name_refuses_a_used_name(w):
     w.start()
     w.add("dev")
     w.add("dev2")
-    code, _, err = w.ens("add", "dev", "--agent", "claude", "实现 y")
+    code, _, err = w.ens("add", "dev", "--agent", "claude", "--exact-name", "实现 y")
     assert code == 1 and "比如 dev3" in err
-    code, _, err = w.ens("add", "dev2", "--agent", "claude", "实现 y")
-    assert "比如 dev3" in err
+    assert set(w.members()) == {"conductor", "dev", "dev2"}
+
+
+def test_add_still_refuses_invalid_names(w):
+    w.start()
+    code, _, err = w.ens("add", "Bad Name", "--agent", "claude", "实现 y")
+    assert code == 1 and "不合规" in err

@@ -101,7 +101,34 @@ def test_codex_matching_and_ambiguity(w, monkeypatch):
     w.ok("model", "x", "--effort", "low")
     script = w.calls("run")[-1]["argv"][-2]
     assert f"resume {sid}" in script and "--model new" in script and "model_reasoning_effort=low" in script
-    assert "--no-daemon" in script and "--sandbox workspace-write" in script and f"--add-dir {w.dir}" in script
+    assert "--no-daemon" in script and "--sandbox workspace-write" in script
+    # codex 0.178.0 恢复会话时带 --add-dir 会报错退出；旧会话记着可写目录，不用再给
+    assert "--add-dir" not in script
+    first = next(c["argv"] for c in w.calls("run") if c["argv"][c["argv"].index("--name") + 1].endswith("-x"))
+    launch = next(a for a in first if "exec codex" in a)
+    assert f"--add-dir {w.dir}" in launch and " resume " not in launch
+
+
+def test_model_reports_a_restart_that_exits_at_once(w):
+    """恢复会话的程序启动后马上退出：ens model 要照实报告，不能说成功。"""
+    w.start()
+    x = w.add("x", agent="codex", model="gpt")
+    w.set_status(x, "done", 1)
+    e = store.Ensemble(w.dir)
+    members = e.members()
+    members["x"]["session_id"] = str(uuid.uuid4())
+    e.save_members(members)
+    error = "Error: Cannot confirm --add-dir in the current workspace before resuming."
+    w.hc_edit(lambda st: st.update(run_exits={"exit_code": 1, "screen": "\n" + error + "\n\n"}))
+    code, _, err = w.ens("model", "x", "--effort", "high", env={"ENSEMBLE_MODEL_WAIT": "2"})
+    m = w.members()["x"]
+    assert code == 1 and m["terminal"] != x
+    assert all(s in err for s in (m["terminal"], "退出码 1", error, "ens rotate x --no-note", "ens dismiss x"))
+    p = w.board()[-1]
+    assert p["kind"] == "model" and error in p["text"] and not p["mentions"]
+    # 一直在跑的终端：等满时间后照常报成功
+    w.ok("model", "x", "--effort", "low", env={"ENSEMBLE_MODEL_WAIT": "0.2"})
+    assert "退出" not in w.board()[-1]["text"]
 
 
 def test_retry_failed_restart(w):

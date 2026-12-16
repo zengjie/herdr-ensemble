@@ -7,9 +7,10 @@ import os
 import re
 import sys
 
-from . import agents, ops, roles, store, suggest, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
+from . import agents, ops, roles, settings, store, suggest, usage, waits  # context、limits、setup、stats 只有少数命令用，在那几条命令里才导入（连带的 sqlite3、uuid、dataclasses 不便宜）
 from .messages import agent_msg, environment_language, language, msg, using_language
 from .hc import CONDUCTOR_LABEL, Hc, HcError
+from .reference import reference
 from .store import CONDUCTOR, EnsembleError
 
 
@@ -155,7 +156,16 @@ def _scope(args) -> dict:
     request = _text(args.request)
     if not request.strip():
         raise EnsembleError(msg("scope_required"))
-    return {"request": request, "done_when": args.done_when, "left_out": args.left_out}
+    scope = {"request": request, "done_when": args.done_when, "left_out": args.left_out}
+    if getattr(args, "goal", None) is not None:
+        goal = _text(args.goal)
+        if not goal.strip():
+            raise EnsembleError(msg("scope_required"))
+        scope["goal"] = goal
+    else:
+        # ens new 的第一句话就是目标；ens scope 不带 --goal 时由 ops 沿用原来的目标
+        scope["goal"] = request if args.command == "new" else None
+    return scope
 
 
 def cmd_scope(args) -> int:
@@ -163,12 +173,99 @@ def cmd_scope(args) -> int:
     has_fields = any(value is not None for value in (args.request, args.done_when, args.left_out))
     if args.left_out_user_said and not has_fields:
         raise EnsembleError(msg("scope_required"))
-    if args.confirm and has_fields:
+    if args.goal is not None and not has_fields:
+        raise EnsembleError(msg("scope_required"))
+    if args.confirm and (has_fields or args.title is not None):
         raise EnsembleError(msg("scope_confirm_conflict"))
-    if args.confirm or has_fields:
+    if args.confirm or has_fields or args.title is not None:
         ops.require_conductor(e, _terminal(), msg("scope_action"))
+    if args.title is not None:
+        if not args.title.strip():
+            raise EnsembleError(msg("scope_required"))
+        ops.set_title(e, args.title.strip())
+        print(msg("title_set", args.title.strip()))
+    if args.confirm or has_fields:
         ops.update_scope(e, None if args.confirm else _scope(args), left_out_user_said=args.left_out_user_said)
     print(ops.scope_text(e.meta().get("scope")))
+    if args.request is not None:
+        print(agent_msg("scope_said_hint"))
+    return 0
+
+
+def cmd_said(args) -> int:
+    from . import memory
+
+    e = _ensemble(args)
+    if args.retire is not None:
+        if args.user:
+            raise EnsembleError(msg("said_user_retire"))
+        ops.require_conductor(e, _terminal(), msg("said_action"))
+        memory.retire(e, args.retire, _text(args.quote[0]) if args.quote else "", CONDUCTOR)
+        print(msg("said_retired", args.retire))
+        return 0
+    if args.quote:
+        if args.user:
+            by = "user"
+        else:
+            ops.require_conductor(e, _terminal(), msg("said_action"))
+            by = CONDUCTOR
+        # Several quotes in one call; `-` reads one entry per line, each optionally starting with "<kind>:".
+        items = []
+        for quote in args.quote:
+            if quote == "-":
+                for line in _text("-").splitlines():
+                    if line.strip():
+                        kind, sep, rest = line.partition(":")
+                        items.append((rest, kind.strip()) if sep and kind.strip() in memory.KINDS else (line, args.kind))
+            else:
+                items.append((quote, args.kind))
+        later = []
+        for quote, kind in items:
+            entry, post, notified = memory.add_said(e, quote, kind, by, quiet=args.quiet)
+            later = notified or later
+            print(msg("said_recorded", entry["n"], msg(f"said_kind_{entry['kind']}")) + " "
+                  + msg("said_recorded_post", post["seq"], msg("no_mentions")))
+        if args.quiet:
+            print(msg("said_quiet"))
+        elif later:
+            print(msg("said_batched", msg("separator").join(later)))
+        return 0
+    entries = memory.in_force(e)
+    retired = [x for x in memory.said_entries(e) if x.get("retired")]
+    if not entries and not retired:
+        print(msg("said_none"))
+    else:
+        print(msg("said_in_force", len(entries)))
+        for x in entries:
+            print(memory.human_line(x))
+        if retired:
+            print(msg("said_history", len(retired)))
+            for x in retired:
+                print(memory.human_line(x))
+                print(msg("said_row_retired", x["retired"]["at"][5:16], x["retired"]["by"], x["retired"]["why"]))
+    print(memory.deliverable_text(memory.deliverable(e)))
+    return 0
+
+
+def cmd_deliverable(args) -> int:
+    from . import memory
+
+    e = _ensemble(args)
+    if args.where is None:
+        if args.open is not None or args.state is not None:
+            raise EnsembleError(msg("deliverable_required"))
+        print(memory.deliverable_text(memory.deliverable(e)))
+        history = memory.deliverable_history(e)
+        if args.history and history:
+            print(msg("deliverable_history", len(history)))
+            for d in reversed(history):
+                print("  " + memory.deliverable_text(d))
+        return 0
+    ops.require_conductor(e, _terminal(), msg("deliverable_action"))
+    if args.open is None or args.state is None:
+        raise EnsembleError(msg("deliverable_required"))
+    memory.set_deliverable(e, _text(args.where), args.open, args.state, CONDUCTOR)
+    print(memory.deliverable_text(memory.deliverable(e)))
     return 0
 
 
@@ -187,6 +284,17 @@ def _resume_conductor(e: store.Ensemble, terminal: str, old: str | None) -> int 
     if note:
         print(note, file=sys.stderr)
     return pid
+
+
+def _print_carry_over(e: store.Ensemble, *, full: bool) -> None:
+    """接任和重开时把这场的接续摘要打印给新的指挥对话；同一终端复用时只给一行指引。"""
+    from . import carryover
+
+    if full:
+        print(carryover.summary(e))
+        print()
+    elif e.meta().get("predecessor"):
+        print(msg("carry_predecessor", e.meta()["predecessor"]))
 
 
 def _reuse_ensemble(terminal: str, cwd: str, target: store.Ensemble | None = None) -> int | None:
@@ -212,7 +320,9 @@ def _reuse_ensemble(terminal: str, cwd: str, target: store.Ensemble | None = Non
             else:
                 _conductor_label(e, repair=True, terminal=terminal)
             print(msg(f"new_{action}", e.id, terminal))
+            _handoff_note_line(e)
             print(msg("new_arguments_ignored", e.id))
+            _print_carry_over(e, full=action == "takeover")
             if others:
                 print(msg("new_other_ensembles", others))
             return _print_status(e, False, spawned_pid=pid)
@@ -228,10 +338,12 @@ def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict, 
         action, old = result
         pid = _resume_conductor(e, terminal, old)
         print(msg(f"new_{action}", e.id, terminal))
+        _handoff_note_line(e)
         if title != meta["title"]:
             print(msg("new_reopen_title_kept", meta["title"]))
         states = msg("separator").join(f"{t['id']} {t['state']}" for t in e.tasks()["tasks"])
         print(msg("new_reopen_tasks", states or msg("none"), e.id))
+        _print_carry_over(e, full=True)
         return _print_status(e, False, spawned_pid=pid)
 
 
@@ -242,15 +354,141 @@ def _continue_target(args, term: str, cwd: str) -> store.Ensemble | None:
     return ops.own_in_directory(cwd, term)
 
 
+_SHELLS = {"zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"}
+
+
+def shell_without_agent(info: dict | None) -> str | None:
+    """终端启动的是交互 shell、命令行里没有 agent、也从没上报过 agent 状态时，返回它的命令行。"""
+    from .hc import _PRESET_APPS
+
+    if not info or (info.get("status") or {}).get("app"):
+        return None
+    argv = [str(a) for a in info.get("argv") or []]
+    if not argv or os.path.basename(argv[0]).lstrip("-") not in _SHELLS:
+        return None
+    words = {os.path.basename(w) for a in argv for w in a.split()}
+    if words & set(_PRESET_APPS):
+        return None
+    return " ".join(argv)
+
+
+def _warn_shell_conductor(term: str) -> None:
+    try:
+        shell = shell_without_agent(Hc().get(term))
+    except HcError:
+        return
+    if shell:
+        print(msg("new_shell_conductor", term, shell), file=sys.stderr)
+
+
+def _close_for_fresh(term: str, cwd: str, keep: bool) -> list[str]:
+    """ens new --fresh：本终端在本目录指挥的未结束合奏，结束并让成员离场，或留着但不再有指挥。返回要打印的说明。"""
+    lines = []
+    hc = Hc()
+    for old in ops.active_in_directory(cwd):
+        if not ops.conducted_by(old, term):
+            continue
+        with using_language(old.meta().get("lang", "zh")):
+            present = [n for n, m in old.members().items() if n != CONDUCTOR and not m["dismissed"]]
+            names = msg("separator").join(present) or msg("none")
+            if keep:
+                ops.leave_conductorless(old)
+                lines.append(msg("new_fresh_kept", old.id, names))
+                continue
+            for name in present:  # 任何一位离场失败就停下，不建新合奏
+                ops.dismiss(old, hc, name)
+            ops.end(old)
+            pid = ops.delivery_pid(old)
+            if pid:
+                import signal
+
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            lines.append(msg("new_fresh_ended", old.id, names))
+    return lines or [msg("new_fresh_none")]
+
+
+def _schedule_refresh(e: store.Ensemble, terminal: str, *, keep: bool, shift: bool = True) -> None:
+    """排上一次换指挥对话，打印结果。--fresh 和 ens refresh 共用。
+
+    shift: 换成功时算这场合奏的下一班。--fresh 时新对话是新合奏的第 1 班，不加。"""
+    from . import refresh
+
+    if keep:
+        print(msg("refresh_kept"))
+        return
+    try:
+        unsupported = refresh.request(e, terminal, Hc(), shift=shift)
+    except HcError as err:
+        unsupported = err.kind
+    if unsupported:
+        print(msg("refresh_unsupported", terminal, unsupported))
+    else:
+        app = e.meta()["conductor_reset"]["app"]
+        print(msg("refresh_scheduled", terminal, refresh.reset_command(app), e.id))
+
+
+def cmd_refresh(args) -> int:
+    from . import carryover, refresh
+
+    if args.user and not args.ensemble:
+        raise EnsembleError(msg("refresh_user_target"))
+    if args.note is not None and args.no_note:
+        raise EnsembleError(msg("note_conflict"))
+    e = _ensemble(args)
+    term = _terminal()
+    if args.user:
+        if ops.who_is(e, term) is not None:
+            raise EnsembleError(msg("refresh_user_member"))
+    else:
+        ops.require_conductor(e, term, msg("refresh_action"))
+        if args.note is None and not args.no_note:
+            raise EnsembleError(msg("refresh_note_needed") + "\n" + refresh.NOTE_TEMPLATE)
+    conductor = e.members()[CONDUCTOR]["terminal"]
+    if e.meta().get("ended") or not conductor:
+        raise EnsembleError(msg("refresh_no_conductor", e.id))
+    note = sys.stdin.read() if args.note == "-" else args.note
+    if note and note.strip():
+        carryover.record_note(e, note)
+    _schedule_refresh(e, conductor, keep=False)
+    return 0
+
+
 def cmd_new(args) -> int:
     term = _terminal()
     if not term:
         raise EnsembleError(msg("new_terminal"))
     if args.separate and args.ensemble:
         raise EnsembleError(msg("new_separate_with_id"))
+    if args.fresh and (args.separate or args.ensemble):
+        raise EnsembleError(msg("new_fresh_conflict"))
+    if args.keep_old and not args.fresh:
+        raise EnsembleError(msg("new_keep_old_without_fresh"))
+    if args.note is not None and not args.fresh:
+        raise EnsembleError(msg("new_note_without_fresh"))
+    for flag, used in (("--keep-conversation", args.keep_conversation), ("--no-note", args.no_note)):
+        if used and not args.fresh:
+            raise EnsembleError(msg("new_fresh_only", flag))
+    if args.note is not None and args.no_note:
+        raise EnsembleError(msg("note_conflict"))
+    reset_app = None
+    if args.fresh and not args.keep_conversation:
+        from . import refresh
+
+        try:
+            app = ((Hc().get(term) or {}).get("status") or {}).get("app")
+        except HcError:
+            app = None
+        reset_app = app if refresh.reset_command(app) else None
+        if reset_app and args.note is None and not args.no_note:
+            raise EnsembleError(msg("refresh_note_needed") + "\n" + refresh.NOTE_TEMPLATE)
+    note = sys.stdin.read() if args.note == "-" else args.note
+    _warn_shell_conductor(term)
     cwd = os.path.realpath(os.getcwd())
     target = store.find(args.ensemble, term) if args.ensemble else None
-    if not args.separate and store.state_root().is_dir():
+    if not (args.separate or args.fresh) and store.state_root().is_dir():
         with store.creation_lock():
             own = _continue_target(args, term, cwd)
             if own is None or not own.meta().get("ended"):
@@ -259,8 +497,18 @@ def cmd_new(args) -> int:
     _preflight(term, stop=True)  # 先查完再建目录、起投递进程，查不过就什么都不留下
     scope = _scope(args)
     earlier = None
+    closed: list[str] = []
+    source = None
     with store.creation_lock():
-        if not args.separate:
+        if args.fresh:
+            if store.state_root().is_dir():
+                source = ops.own_in_directory(cwd, term)
+                if source is not None and note and note.strip():
+                    from . import carryover
+
+                    carryover.record_note(source, note)
+                closed = _close_for_fresh(term, cwd, args.keep_old)
+        elif not args.separate:
             own = _continue_target(args, term, cwd)
             if own is not None and own.meta().get("ended"):
                 if (result := _reopen_ensemble(own, term, args.title, scope, args.left_out_user_said)) is not None:
@@ -274,18 +522,103 @@ def cmd_new(args) -> int:
                     return result
         elif store.state_root().is_dir():
             earlier = ops.own_in_directory(cwd, term)
-        e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace,
+        # 没给 --trust-workspace / --ask-trust、--check 时，用新合奏的默认设置（ens settings --default）
+        trust = args.trust_workspace if args.trust_workspace is not None else settings.option(None, "trust_workspace")
+        check = args.check if args.check is not None else settings.option(None, "check")
+        e = ops.create(args.title, term, cwd, check, scope=scope, trust_workspace=trust,
                        left_out_user_said=args.left_out_user_said)
         _conductor_label(e)
+        carried = None
+        if source is not None:
+            from . import carryover
+
+            with using_language(e.meta().get("lang", "zh")):
+                carried = carryover.post(e, source)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
     print(msg("created", args.title, e.id))
     print(ops.scope_text(e.meta()["scope"]))
     print(msg("conductor_terminal", term, e.meta()['cwd']))
     print(msg("state_dir", e.path))
     print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
+    for line in closed:
+        print(line)
+    if carried is not None:
+        print(msg("new_carried", source.id, carried["seq"]))
+    if args.fresh:
+        _schedule_refresh(e, term, keep=args.keep_conversation, shift=False)
     if earlier is not None:
         state = msg("new_earlier_ended") if earlier.meta().get("ended") else msg("new_earlier_open")
         print(msg("new_separate_earlier", term, earlier.id, state, e.id))
+    return 0
+
+
+def _start_title(goal: str) -> str:
+    """The title of an ensemble started from the board: the goal's first line, cut at 40 characters."""
+    first = next((line.strip() for line in goal.splitlines() if line.strip()), goal.strip())
+    return first if len(first) <= 40 else first[:39].rstrip() + "…"
+
+
+def _conduct_language(args, goal: str) -> str:
+    """The language of an ensemble started from the board: --lang, else ENSEMBLE_LANG or the language set for
+    new ensembles, else the goal's language (Chinese when it contains Chinese characters), else the system's."""
+    if args.lang:
+        return args.lang
+    if os.environ.get("ENSEMBLE_LANG", "").strip() or settings.option(None, "lang"):
+        return _default_language()
+    return "zh" if re.search(r"[\u3400-\u9fff]", goal) else environment_language()
+
+
+def cmd_conduct(args) -> int:
+    """The start screen's command: run in the terminal the board opened beside itself. It starts the
+    ensemble with this terminal as its conductor, then replaces itself with the conductor's agent,
+    whose first message says which ensemble it conducts and what the user wants done."""
+    term = _terminal()
+    if not term:
+        raise EnsembleError(msg("conduct_terminal"))
+    goal = _text(args.goal).strip()
+    if not goal:
+        raise EnsembleError(msg("conduct_goal"))
+    if args.cwd:
+        os.chdir(args.cwd)
+    cwd = os.path.realpath(os.getcwd())
+    choice = settings.last_start()
+    if args.agent:
+        choice = {"agent": args.agent, "model": args.model, "effort": args.effort, "team": choice["team"]}
+    else:
+        choice.update({k: v for k, v in (("model", args.model), ("effort", args.effort)) if v})
+    if args.team:
+        choice["team"] = args.team
+    agent, model, effort = choice["agent"], choice.get("model"), choice.get("effort")
+    agents.command_line(agent, model=model, effort=effort, state_dir=str(store.state_root()))  # 程序和选项不对时先报错，什么都不建
+    _preflight(term, stop=True)
+    lang = _conduct_language(args, goal)
+    language.set(lang)
+    # 完成标准先写占位，由指挥和用户商定；不做的部分先写 nothing：写占位会开一个问用户同不同意「不做占位」的问题
+    scope = {"request": goal, "goal": goal, "done_when": msg("conduct_pending"), "left_out": "nothing"}
+    with store.creation_lock():
+        trust = settings.option(None, "trust_workspace")
+        check = settings.option(None, "check")
+        e = ops.create(args.title or _start_title(goal), term, cwd, check, scope=scope, trust_workspace=trust)
+        with e.lock():
+            members = e.members()
+            members[CONDUCTOR]["conductor_program"] = agent  # 这个终端马上换成这个程序
+            e.save_members(members)
+        _conductor_label(e)
+    if choice["team"] == "conductor":
+        settings.use_conductor_program(e, agent, model, effort)
+    settings.remember_start(choice)
+    pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
+    print(msg("created", e.meta()["title"], e.id))
+    print(msg("conductor_terminal", term, cwd))
+    print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
+    command = agents.command_line(agent, model=model, effort=effort, state_dir=str(e.path))
+    first = agent_msg("conduct_first_message", e.id, goal)
+    sys.stdout.flush()
+    argv = ["sh", "-c", command, "sh", first]
+    if os.environ.get("ENSEMBLE_CONDUCT_DRY_RUN"):  # 测试用：打印要换成的命令（一行 JSON），不真的启动 agent
+        print(json.dumps(argv, ensure_ascii=False))
+        return 0
+    os.execvp(argv[0], argv)
     return 0
 
 
@@ -327,6 +660,37 @@ def cmd_task(args) -> int:
     return 0
 
 
+def cmd_assign(args) -> int:
+    e = _ensemble(args)
+    who = ops.require_member(e, _terminal())
+    t = ops.assign(e, who, args.name, _text(args.brief), args.task)
+    print(msg("assigned", t["id"], args.name, t["seq"]))
+    return 0
+
+
+def cmd_handoff_note(args) -> int:
+    from . import pace
+
+    e = _ensemble(args)
+    ops.require_conductor(e, _terminal(), msg("handoff_note_action"))
+    path = os.path.realpath(args.path)
+    if not os.path.isfile(path):
+        raise EnsembleError(msg("handoff_note_missing", path))
+    pace.record_note(e, path)
+    ops.post(e, CONDUCTOR, msg("handoff_note_post", path))
+    print(msg("handoff_note_recorded", path))
+    return 0
+
+
+def _handoff_note_line(e: store.Ensemble) -> None:
+    import time
+
+    note = e.meta().get("handoff_note")
+    if isinstance(note, dict) and note.get("path"):
+        written = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.get("time") or 0))
+        print(msg("handoff_note_takeover", note["path"], written))
+
+
 def _trust_command(e: store.Ensemble, name: str | None) -> str:
     return f"ens trust {name + ' ' if name else ''}--user -e {e.id}"
 
@@ -346,13 +710,20 @@ def _print_trust_hint(e: store.Ensemble, members: dict, get_info, key: str) -> N
 def cmd_add(args) -> int:
     e = _ensemble(args)
     who = ops.require_member(e, _terminal())
+    from . import pace
+
+    before = pace.numbers(e)
     hc = Hc()
-    m = ops.add_member(e, who, hc, name=args.name, agent=args.agent, brief=_text(args.brief), model=args.model,
-                       effort=args.effort, workspace=args.workspace, task_id=args.task, role=args.role)
+    choice = settings.member_choice(e, args.role, args.agent, args.model, args.effort)
+    m = ops.add_member(e, who, hc, name=args.name, agent=choice["agent"], brief=_text(args.brief),
+                       model=choice["model"], effort=choice["effort"], workspace=args.workspace, task_id=args.task,
+                       role=args.role, exact_name=args.exact_name, differs=choice["differs"])
+    if m.get("renamed_from"):
+        print(msg("name_renamed", m["renamed_from"], m["name"]))
     if m.get("role_notice"):
         print(m["role_notice"], file=sys.stderr)
     notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
-    print(msg("joined", args.name, m['agent'], m['terminal'], m['task'], m['last_read_seq']))
+    print(msg("joined", m["name"], m['agent'], m['terminal'], m['task'], m['last_read_seq']))
     if m.get("branch"):
         print(msg("workspace", m['workspace'], m['branch'], m['base_branch']))
     if m.get("workspace_notice"):
@@ -360,6 +731,10 @@ def cmd_add(args) -> int:
     if notice:
         print(notice)
     _print_trust_hint(e, e.members(), hc.get, "trust_prompt")
+    if pace.too_fine(before):
+        print(agent_msg("add_too_fine", before["recent"], pace.minutes_text(before["median_minutes"]),
+                        before["single_task"]))
+        print(agent_msg("add_too_fine_advice"))
     return 0
 
 
@@ -460,6 +835,131 @@ def cmd_roles(args) -> int:
     return 0
 
 
+def _settings_target(args) -> tuple[store.Ensemble | None, str]:
+    """Which ensemble and which layer a settings command acts on."""
+    if args.default and not args.ensemble:
+        try:
+            e = _ensemble(args)
+        except EnsembleError:
+            e = None
+        return e, settings.DEFAULT
+    return _ensemble(args), settings.DEFAULT if args.default else settings.ENSEMBLE
+
+
+def _settings_writer(e: store.Ensemble | None, args) -> str:
+    """Who changes a setting: the conductor, or a person through --user."""
+    if args.user:
+        return "user"
+    if e is None:
+        raise EnsembleError(msg("settings_who"))
+    ops.require_conductor(e, _terminal(), msg("settings_action"))
+    return CONDUCTOR
+
+
+def _settings_note(e: store.Ensemble | None, layer: str, writer: str, text: str) -> None:
+    """A person changed what the conductor should use: the scribe tells the conductor in one line."""
+    if e is None or layer != settings.ENSEMBLE or writer != "user" or e.meta().get("ended"):
+        return
+    with e.lock():
+        ops._append(e, e.members(), msg("scribe"), msg("settings_scribe_note", text), kind="settings",
+                    notify=[CONDUCTOR])
+
+
+def _settings_json(e: store.Ensemble | None, layer: str) -> dict:
+    """What the board's settings panel shows: every value, where it comes from, and the environment
+    variable that overrides it, for the layer asked."""
+    target = None if layer == settings.DEFAULT else e
+    team = {role: {field: {"value": value, "from": source} for field, (value, source) in row.items()}
+            for role, row in settings.team(target).items()}
+    defaults = settings.team(None)
+    options = {}
+    for name in [*settings.OPTIONS, *settings.META]:
+        value, source = settings.option_source(target, name)
+        env = settings.OPTIONS.get(name, (None,))[0]
+        options[name] = {"value": value, "from": source, "env": env if source == "env" else None,
+                         "builtin": settings.OPTIONS[name][1] if name in settings.OPTIONS else None,
+                         "default": settings.option_source(None, name)[0]}
+    return {"layer": layer, "ensemble": e.id if e is not None else None, "file": str(settings.layer_path(e, layer)),
+            "team": team, "default_team": {r: {f: v for f, (v, _s) in row.items()} for r, row in defaults.items()},
+            "options": options, "conductor_facing": sorted(settings.CONDUCTOR_FACING),
+            "choices": _settings_choices(), "start": settings.last_start()}
+
+
+def _settings_choices() -> dict:
+    """What the settings panel's pickers offer: the built-in programs, and for each the models and
+    efforts named in the role table (ens roles, including roles.json)."""
+    models: dict[str, list[str]] = {}
+    efforts: dict[str, list[str]] = {}
+    for agent, entries in roles.table().items():
+        for row in entries.values():
+            if "model" in row and row["model"][0] not in models.setdefault(agent, []):
+                models[agent].append(row["model"][0])
+            if "effort" in row and row["effort"][0] not in efforts.setdefault(agent, []):
+                efforts[agent].append(row["effort"][0])
+    return {"agents": sorted(agents.PRESETS), "models": models,
+            "efforts": {a: sorted(set(v) | {"low", "medium", "high"}, key=["low", "medium", "high", "xhigh", "max"].index)
+                        if all(x in ("low", "medium", "high", "xhigh", "max") for x in v) else v
+                        for a, v in efforts.items()}}
+
+
+def cmd_settings(args) -> int:
+    e, layer = _settings_target(args)
+    option = args.key[len("option."):] if args.key and args.key.startswith("option.") else None
+    if args.action == "show":
+        if args.key or args.value:
+            raise EnsembleError(msg("settings_usage"))
+        if args.json:
+            print(json.dumps(_settings_json(e, layer), ensure_ascii=False))
+            return 0
+        rows = [(msg("role_column"), msg("program"), msg("role_model_column"), msg("role_effort_column"),
+                 msg("settings_source_column"))]
+        current = settings.team(None if layer == settings.DEFAULT else e)
+        for role in settings.TEAM_ROLES:
+            row = current.get(role, {})
+            cells = [row[field][0] if field in row else "-" for field in settings.TEAM_FIELDS]
+            sources = {source for _value, source in row.values()}
+            rows.append((role, *cells, msg(f"settings_source_{sources.pop()}") if sources else msg("settings_unset")))
+        print(msg("settings_layer_" + layer, e.id if e is not None else "", settings.layer_path(e, layer)))
+        _table(rows)
+        print(msg("settings_rule"))
+        rows = [(msg("settings_option_column"), msg("settings_value_column"), msg("settings_source_column"))]
+        target = None if layer == settings.DEFAULT else e
+        for name in [*settings.OPTIONS, *settings.META]:
+            value, source = settings.option_source(target, name)
+            where = (msg("settings_source_env", settings.OPTIONS[name][0]) if source == "env"
+                     else msg(f"settings_source_{source}"))
+            rows.append((f"option.{name}", "-" if value is None else str(value).lower() if isinstance(value, bool) else str(value), where))
+        _table(rows)
+        return 0
+    writer = _settings_writer(e, args)
+    if args.action == "set":
+        if not args.key or args.value is None:
+            raise EnsembleError(msg("settings_usage"))
+        if option:
+            old, new = settings.set_option(e, layer, option, args.value)
+        else:
+            old, new = settings.set_value(e, layer, args.key, args.value)
+        where = e.path / "ensemble.json" if option in settings.META and layer == settings.ENSEMBLE else settings.layer_path(e, layer)
+        print(msg("settings_changed", args.key, "-" if old is None else old, new, where))
+        if option and settings.option_source(None if layer == settings.DEFAULT else e, option)[1] == "env":
+            print(msg("settings_env_wins", settings.OPTIONS[option][0]))
+        if not option or option in settings.CONDUCTOR_FACING:
+            _settings_note(e, layer, writer, f"{args.key} = {new}")
+    elif args.action == "reset":
+        if not args.key or args.value is not None:
+            raise EnsembleError(msg("settings_usage"))
+        changed = settings.reset_option(e, layer, option) if option else settings.reset(e, layer, args.key)
+        print(msg("settings_reset_done" if changed else "settings_reset_same", args.key, settings.layer_path(e, layer)))
+        if changed and (not option or option in settings.CONDUCTOR_FACING):
+            _settings_note(e, layer, writer, msg("settings_reset_note", args.key))
+    else:  # save-default
+        if args.key or args.value or e is None:
+            raise EnsembleError(msg("settings_usage"))
+        settings.save_as_default(e)
+        print(msg("settings_saved", e.id, settings.defaults_path()))
+    return 0
+
+
 def cmd_quip(args) -> int:
     from . import quips
     e = _ensemble(args)
@@ -485,7 +985,13 @@ def cmd_share(args) -> int:
 
 
 def cmd_play(args) -> int:
-    from . import play
+    from . import play, tune
+    if args.write_score:
+        e = _ensemble(args)
+        with e.lock():
+            tune.write(e)
+        print(e.path / tune.FILE)
+        return 0
     return play.run(_ensemble(args), instrument=args.instrument, as_midi=args.midi, save=args.save)
 
 
@@ -506,9 +1012,11 @@ def cmd_post(args) -> int:
     who = ops.require_member(e, _terminal())
     if e.meta().get("ended"):
         raise EnsembleError(msg("ensemble_ended", e.id))
-    p = ops.post(e, who, _text(args.text), args.task, force=args.force, urgent=args.urgent)
+    text = _text(args.text).strip()
+    p = ops.post(e, who, text, args.task, force=args.force, urgent=args.urgent, attach=args.attach)
     told = msg("mentioned", msg("separator").join(p['mentions'])) if p["mentions"] else msg("no_mentions")
     print(msg("posted", p['seq'], told) + (msg("reported", p['task']) if ops.leading_tag_is_done(p, who) else ""))
+    _after_post(p, text)
     if CONDUCTOR in p["mentions"]:
         terminal = e.members()[CONDUCTOR]["terminal"]
         try:
@@ -530,6 +1038,20 @@ def cmd_post(args) -> int:
                 print(msg("urgent_wait", name, agent))
     _remind(e, who)
     return 0
+
+
+def _after_post(p: dict, text: str) -> None:
+    """Print where the attachments went and the length nudge; record the post in the usage journal."""
+    from . import notes
+
+    for item in p.get("attachments") or []:
+        print(msg("attached_line", item["path"], notes.size_text(item["size"])))
+    nudge = notes.nudge(text)
+    for line in nudge:
+        print(line)
+    if (invocation := usage.current.get()) is not None:
+        invocation.post = {"seq": p["seq"], "kind": p.get("kind") or notes.kind_of(text), "length": len(text),
+                           "attachments": len(p.get("attachments") or []), "nudged": bool(nudge)}
 
 
 def cmd_ask(args) -> int:
@@ -607,6 +1129,14 @@ def cmd_read(args) -> int:
     if not shown:
         print(msg("no_unread"))
     _print_posts(shown)
+    if who and who != CONDUCTOR and args.since is None:
+        from . import pace
+
+        empties = pace.note_read(e, who, not shown)
+        if not shown and (invocation := usage.current.get()) is not None:
+            invocation.empty_read = True
+        if empties >= pace.empty_read_limit():
+            print(agent_msg("read_polling", empties, int(pace.empty_read_window() // 60)))
     if who == CONDUCTOR:  # 读到成员交付的 [done]：提示接下来要做的验收命令
         tasks = {t["id"]: t["state"] for t in e.tasks()["tasks"]}
         for task in dict.fromkeys(p["task"] for p in shown if CONDUCTOR in p["mentions"]
@@ -636,25 +1166,57 @@ def cmd_show(args) -> int:
             shown.append(("task", ops._find_task(tasks, ref)))
         else:
             raise EnsembleError(msg("show_bad_ref", raw))
+    attached = []
     for kind, item in shown:
         if kind == "post":
             _print_posts([item])
+            attached.append(item)
             continue
         print(msg("show_task_head", item["id"], item["state"], item["owner"] or "-", item["title"]))
         brief = item.get("brief_seq") or 0
         if brief:
             _print_posts([p for p in e.posts(brief - 1) if p["seq"] == brief])
         later = [p for p in e.posts(brief) if p.get("task") == item["id"]]
+        attached += [p for p in e.posts(brief - 1 if brief else 0) if p["seq"] == brief] + later
         print(msg("show_task_later" if later else "show_task_no_later"))
         for p in later:
             print(f"  #{p['seq']} {p['agent']} {p['text'].partition(chr(10))[0][:100]}")
+            if p.get("opened"):
+                print(f"      Opened: {p['opened']}")
+            for a in p.get("attachments") or []:
+                print(f"      {msg('attached_line', a['path'], _size_text(a['size']))}")
         print()
+    who = ops.who_is(e, _terminal())
+    if who:  # a post shown in full that mentions the caller counts as read (#1031)
+        ops.mark_shown(e, who, [p["seq"] for kind, p in shown if kind == "post" and who in p.get("mentions", [])])
+    if args.attach:
+        from . import notes
+
+        read = notes.show([p for p in attached if p.get("attachments")])
+        if (invocation := usage.current.get()) is not None:
+            invocation.attach_read = read
     _remind(e, ops.who_is(e, _terminal()))
     return 0
 
 
+def _size_text(size: int) -> str:
+    from . import notes
+
+    return notes.size_text(size)
+
+
 def cmd_status(args) -> int:
-    return _print_status(_ensemble(args), args.all)
+    e = _ensemble(args)
+    if args.carry_over:
+        from . import carryover
+
+        with using_language(e.meta().get("lang", "zh")):
+            if post := carryover.latest_post(e):
+                print(post["text"])
+                print()
+            print(carryover.summary(e))
+        return 0
+    return _print_status(e, args.all)
 
 
 def cmd_watch(args) -> int:
@@ -703,6 +1265,13 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     hc = Hc()
     last_post, pending, warning, questions = waits.summary(e, members, show_all)
     print(msg("status_header", meta['title'], e.id, msg("ended_suffix") if meta.get('ended') else '', e.last_seq()))
+    if meta.get("predecessor"):
+        print(msg("carry_predecessor", meta["predecessor"]))
+    print(msg("status_space", meta["space"]) if meta.get("space") else msg("status_space_unknown"))
+    from . import refresh
+
+    if line := refresh.status_line(e):
+        print(line)
     print(msg("questions_pending", questions))
     print(msg("trust_enabled" if meta.get("trust_workspace") else "trust_disabled"))
     if not meta.get("ended") and ops.shared_editors(members, meta["cwd"]) > 1:
@@ -725,14 +1294,22 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
                 info = infos[name] = hc.get(m["terminal"]) if m["terminal"] else None
                 states[name] = msg("terminal_gone") if info is None or info.get("state") != "live" else \
                     ((info.get("status") or {}).get("state") or msg("no_status"))
+                if (since := stopped.error_since(info)) is not None:
+                    states[name] = msg("error_for", max(0, int((time.time() - since) // 60)))
             except HcError:
                 states[name] = msg("unavailable")
     now = time.time()
     open_tasks = {t["id"] for t in e.tasks()["tasks"] if t["state"] in ("claimed", "returned")}
     for name in list(states):
-        task = stopped.stopped_for(members[name], infos.get(name), now, stopped.settings()[0])
+        task = stopped.stopped_for(members[name], infos.get(name), now, stopped.settings(e)[0])
         if task in open_tasks:
-            states[name] = msg("stopped_status", task)
+            # 停在 error 的保留「error N 分钟」，后面接上没交付的任务。
+            states[name] = (states[name] + msg("separator") if stopped.error_since(infos.get(name)) is not None
+                            else "") + msg("stopped_status", task)
+        # 场记告诉过指挥这位成员收不到通知（终端没了、程序退出或送出多次都没开始干活），恢复前一直这样显示。
+        flag = members[name].get("unreachable")
+        if flag and not members[name]["dismissed"] and flag.get("terminal") == members[name]["terminal"]:
+            states[name] = msg("unreachable_status", time.strftime("%H:%M", time.localtime(flag["since"])))
     conductor_info = infos.get(CONDUCTOR) or {}
     if (not meta.get("ended") and conductor_info.get("state") == "live"
             and not (conductor_info.get("labels") or {}).get(CONDUCTOR_LABEL)):
@@ -752,12 +1329,20 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
         print(msg("status_conductor_gone", count))
         print(msg("conductor_recover", meta["cwd"], e.id))
     print(ops.scope_text(meta.get("scope")))
+    _print_pace(e, meta)
+    from . import memory
+
+    for line in memory.status_lines(e):
+        print(line)
     print(watch.status(e))
     if warning:
         print(warning)
     for name, m in members.items():
         if not m["dismissed"] and (error := ops.role_model_error(hc, dict(m, name=name), infos.get(name) or {})):
             print(error)
+    for name, m in members.items():
+        if line := ops.landed_line(name, m):
+            print(line)
     if not meta.get("ended"):
         for name, m in members.items():
             if dialog := ops.startup_dialog(e.id, name, m, infos.get(name) or {}):
@@ -767,6 +1352,21 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
         by_terminal = {members[name]["terminal"]: info for name, info in infos.items()}
         _print_trust_hint(e, members, by_terminal.get, "status_trust")
     return 0
+
+
+def _print_pace(e: store.Ensemble, meta: dict) -> None:
+    import time
+    from . import pace
+
+    n = pace.numbers(e)
+    print(msg("status_pace", n["accepted"], n["members"], n["recent"], pace.minutes_text(n["median_minutes"]),
+              pace.minutes_text(n["p75_minutes"]), n["single_task"], pace.roles_text(n["roles"])))
+    started = pace._stamp(meta.get("created"))
+    if started is not None:
+        span_start, accepted = pace.conductor_span(e, e.posts())
+        now = time.time()
+        print(msg("status_run", pace.hours_text(now - started), pace.hours_text(now - (span_start or started)),
+                  accepted))
 
 
 def cmd_tasks(args) -> int:
@@ -814,12 +1414,20 @@ def cmd_board(args) -> int:
 def cmd_accept(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("accept_action"))
-    t = ops.accept(e, args.task)
+    opened = ops.check_opened(args.task, args.opened) if args.opened is not None else None
+    seconds = ops.fast_accept_seconds(e, args.task)
+    if seconds is not None and opened is None:
+        raise EnsembleError(agent_msg("fast_accept_refused", seconds))
+    t = ops.accept(e, args.task, opened)
     print(msg("accepted", t['id']))
-    if (seconds := ops.fast_accept_seconds(e, args.task)) is not None:
-        print(agent_msg("fast_accept", seconds))
-        if (invocation := usage.current.get()) is not None:
-            invocation.fast_accept = True
+    if seconds is not None and (invocation := usage.current.get()) is not None:
+        invocation.fast_accept = True
+        invocation.opened = True
+    from . import memory
+
+    if memory.deliverable_stale(e):
+        why = "deliverable_accept_old" if memory.deliverable(e) else "deliverable_accept_missing"
+        print(agent_msg("deliverable_accept_hint", agent_msg(why, memory.STALE_ACCEPTS)))
     return 0
 
 
@@ -827,9 +1435,16 @@ def cmd_return(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("return_action"))
     earlier = ops.recently_told(e, args.task)
-    p = ops.return_task(e, args.task, _text(args.reason))
+    p = ops.return_task(e, args.task, _text(args.reason), attach=args.attach)
     told = msg("return_notified", p['seq'], p['mentions'][0]) if p["mentions"] else msg("return_absent", p['seq'])
     print(msg("returned", args.task, told))
+    if (invocation := usage.current.get()) is not None:
+        invocation.post = {"seq": p["seq"], "kind": "return", "length": len(p["text"]),
+                           "attachments": len(p.get("attachments") or []), "nudged": False}
+    from . import notes
+
+    for item in p.get("attachments") or []:
+        print(msg("attached_line", item["path"], notes.size_text(item["size"])))
     if earlier and p["mentions"]:
         print(agent_msg("return_after_post", earlier))
     return 0
@@ -861,8 +1476,14 @@ def cmd_limits(args) -> int:
 def cmd_land(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("land_action"))
-    print(ops.land(e, args.name, args.check))
-    return 0
+    if len(args.name) == 1:
+        print(ops.land(e, args.name[0], args.check, args.at, twice=args.check_twice))
+        return 0
+    if args.at:
+        raise EnsembleError(msg("land_queue_at"))
+    summary, ok = ops.land_queue(e, args.name, args.check, twice=args.check_twice)
+    print(summary)
+    return 0 if ok else 1
 
 
 def cmd_dismiss(args) -> int:
@@ -981,6 +1602,11 @@ class _UsageParser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     p = _UsageParser(prog="ens", description=msg("description"))
     p.add_argument("--version", action=_Version)
+    reference(p, 'everyday', 310,
+              en=('`ens --version`',
+                  'Print the version.'),
+              zh=('`ens --version`',
+                  '打印版本号。'))
     sub = p.add_subparsers(dest="command", required=True, metavar=msg("command"))
 
     def command(name, func, help_):
@@ -990,11 +1616,26 @@ def build_parser() -> argparse.ArgumentParser:
         return s
 
     s = sub.add_parser("guide", help=msg("guide_help"))
+    reference(s, 'everyday', 250,
+              en=('`ens guide [conductor\\|member] [--changes]`',
+                  "Print the conductor's instructions (default), or the members' rules. `ens` remembers, per terminal, which conductor guide it last showed there. With `--changes`: print only the sections whose text differs from that copy and the headings of removed sections, or the whole guide when there is no earlier copy."),
+              zh=('`ens guide [conductor\\|member] [--changes]`',
+                  '打印指挥的行事说明（默认），或成员的规矩。`ens` 按终端记下上一次给它看的指挥说明。加 `--changes`：只打印和那一份不同的段落，以及删掉的段落标题；没有上一份时打印全文。'))
     s.add_argument("role", nargs="?", choices=["conductor", "member"], default="conductor")
     s.add_argument("--changes", action="store_true", help=msg("guide_changes_help"))
     s.set_defaults(func=cmd_guide)
 
     s = sub.add_parser("setup", help=msg("setup_help"), description=msg("setup_help"))
+    reference(s, 'everyday', 260,
+              en=('`ens setup [--dry-run] [--force] [--claude-guard] [--codex-guard]`',
+                  'Install the board and add the `ensemble` command to the supported agents on this machine. Use `--dry-run` to preview changes to the board, commands and selected edit checks.'),
+              zh=('`ens setup [--dry-run] [--force] [--claude-guard] [--codex-guard]`',
+                  '安装看板，把 `ensemble` 命令装进本机已有的受支持 agent。加 `--dry-run` 可预览看板、命令和所选编辑检查的改动。'))
+    reference(s, 'advanced', 530,
+              en=('`ens setup --remove [--dry-run]`',
+                  'Remove installed commands that still match their recorded or packaged content, and remove optional Claude Code and Codex edit checks. Keep other settings and the board.'),
+              zh=('`ens setup --remove [--dry-run]`',
+                  '删除仍与安装记录或安装包一致的命令，以及可选的 Claude Code 和 Codex 编辑检查。保留其他设置和看板。'))
     s.add_argument("--remove", action="store_true", help=msg("setup_remove_help"))
     s.add_argument("--force", action="store_true", help=msg("setup_force_help"))
     s.add_argument("--dry-run", action="store_true", help=msg("install_dry_run_help"))
@@ -1002,56 +1643,178 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--codex-guard", action="store_true", help=msg("guard_setup", "Codex"))
     s.set_defaults(func=cmd_setup)
 
-    sub.add_parser("guard", help=msg("guard_help")).set_defaults(func=cmd_guard)
-    command("allow-edit", cmd_allow_edit, msg("allow_help")).add_argument("file")
+    s = sub.add_parser("guard", help=msg("guard_help"))
+    reference(s, 'everyday', 270,
+              en=('`ens guard`',
+                  'Read pre-edit JSON from Claude Code or Codex from stdin. Exit with code 2 to block an edit.'),
+              zh=('`ens guard`',
+                  '供 Claude Code 和 Codex 编辑前调用，从标准输入读 JSON，拒绝时退出码为 2。'))
+    s.set_defaults(func=cmd_guard)
+    s = command("allow-edit", cmd_allow_edit, msg("allow_help"))
+    reference(s, 'everyday', 280,
+              en=('`ens allow-edit -e ID FILE`',
+                  'Allow one conductor edit to one file within ten minutes.'),
+              zh=('`ens allow-edit -e ID FILE`',
+                  '用户允许指挥在十分钟内改一个文件一次。'))
+    s.add_argument("file")
 
     s = sub.add_parser("mod", help=msg("mod_help"))
     s.set_defaults(func=cmd_mod, force=False, dry_run=False)
     actions = s.add_subparsers(dest="action", required=True)
-    actions.add_parser("status", help=msg("mod_status_help"))
+    status = actions.add_parser("status", help=msg("mod_status_help"))
+    reference(status, 'everyday', 300,
+              en=('`ens mod status`',
+                  'Whether the mod is installed and matches the packaged one.'),
+              zh=('`ens mod status`',
+                  'mod 装没装、和安装包里带的是否一致。'))
     install = actions.add_parser("install", help=msg("mod_install_help"))
+    reference(install, 'everyday', 290,
+              en=('`ens mod install [--dry-run]`',
+                  "Copy the board mod into Herdr's mods folder and run `herdr-app check`. Use `--dry-run` to preview changes."),
+              zh=('`ens mod install [--dry-run]`',
+                  '把看板 mod 复制到 Herdr 的 mods 目录，并运行 `herdr-app check`。加 `--dry-run` 可预览改动。'))
+    reference(install, 'advanced', 540,
+              en=('`ens mod install --force`',
+                  'Replace an installed copy that differs; the old folder is first moved aside as a backup.'),
+              zh=('`ens mod install --force`',
+                  '替换已安装的、内容不同的旧版；旧目录会先改名留作备份。'))
     install.add_argument("--force", action="store_true", help=msg("mod_force_help"))
     install.add_argument("--dry-run", action="store_true", help=msg("install_dry_run_help"))
 
     s = command("new", cmd_new, msg("new_help"))
+    reference(s, 'everyday', 10,
+              en=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "cmd"] title`',
+                  "Create, reuse, or reopen an ensemble in this directory. The ensemble the current terminal conducts here comes first. Supply all three scope fields when creating or reopening an ensemble. A new Left out line waits for your agreement unless `--left-out-user-said` records it as your own words. `-e <ID>` continues the named ensemble. Use `--separate` to start an independent one for a different piece of work. `--fresh` switches the current terminal to a new ensemble and ends its old one with the members dismissed, or with `--keep-old` leaves the old one open without a conductor; when the conductor's turn ends, the scribe also replaces the conductor's conversation unless `--keep-conversation` is given, and asks for `--note` or `--no-note` first. `--lang` sets the ensemble's language. `--ask-trust` asks you to confirm every startup trust prompt in this ensemble. The default is automatic for the ensemble directory and its worktrees. Existing `--trust-workspace` invocations still work. `--check` is the default command that `ens land` runs before and after merging."),
+              zh=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "命令"] title`',
+                  '在当前目录新建、复用或重开合奏。当前终端在这里指挥的合奏优先。新建和重开时须填写三项范围。新写的「不做的部分」要等你同意，除非用 `--left-out-user-said` 记成你的原话。`-e <编号>` 接着指定的合奏。另一项工作要分开时，用 `--separate` 另开一场独立合奏。`--fresh` 让当前终端换成一场新合奏，旧的一场结束、成员离场；加 `--keep-old` 则旧的一场留着，但没有指挥；指挥这一回合结束后，场记还会给指挥换一段新对话（加 `--keep-conversation` 则不换），换之前要求先给 `--note` 或 `--no-note`。`--lang` 指定这场合奏的语言。默认自动确认本场目录及本场创建的独立工作区。`--ask-trust` 让本场的启动信任提示都由你确认。原有的 `--trust-workspace` 写法仍可使用。`--check` 是 `ens land` 合入前后默认要运行的命令。'))
     s.add_argument("title")
     s.add_argument("--separate", action="store_true", help=msg("new_separate_help"))
+    s.add_argument("--fresh", action="store_true", help=msg("new_fresh_help"))
+    s.add_argument("--keep-old", action="store_true", help=msg("new_keep_old_help"))
+    s.add_argument("--note", help=msg("new_note_help"))
+    s.add_argument("--no-note", action="store_true", help=msg("no_note_help"))
+    s.add_argument("--keep-conversation", action="store_true", help=msg("keep_conversation_help"))
     trust = s.add_mutually_exclusive_group()
     trust.add_argument("--trust-workspace", action="store_true", help=msg("trust_workspace_help"))
     trust.add_argument("--ask-trust", dest="trust_workspace", action="store_false", help=msg("ask_trust_help"))
-    s.set_defaults(trust_workspace=True)
+    s.set_defaults(trust_workspace=None)
     s.add_argument("--lang", choices=("zh", "en"), help=msg("lang_help"))
     s.add_argument("--check", help=msg("check_help"))
 
+    c = command("conduct", cmd_conduct, msg("conduct_help"))
+    reference(c, 'advanced', 535,
+              en=('`ens conduct [--agent A [--model M] [--effort E]] [--team default\\|conductor] [--cwd DIR] [--title "…"] [--lang en\\|zh] "<goal>"`',
+                  "What the board's start screen runs in the terminal it opens beside itself; you do not normally type it. It starts an ensemble in this terminal's Herdr space with this terminal as the conductor and the goal as the first request, then starts the conductor's program in its place. The done-when line starts as a placeholder and the left-out line as nothing; the first message tells the new conversation which ensemble it conducts and to agree both with you. The language is `--lang`, else `ENSEMBLE_LANG` or the language set for new ensembles, else Chinese when the goal contains Chinese characters, else the system language. Without `--agent` it uses the choice from the last start, else the conductor row of the default settings. The choice is kept as the next start's default. `--team conductor` puts every member role of this ensemble on the conductor's program."),
+              zh=('`ens conduct [--agent A [--model M] [--effort E]] [--team default\\|conductor] [--cwd 目录] [--title "…"] [--lang en\\|zh] "<目标>"`',
+                  '看板开始页在自己旁边开的终端里运行的命令，平时不用手打。它在这个终端所在的 Herdr Space 开一场合奏，这个终端当指挥，目标就是第一句要求；然后在同一个终端里换成指挥的程序。完成标准先写占位，不做的部分先写 nothing；第一条消息告诉新对话它指挥哪一场，并让它先和你商定这两项。语言按 `--lang`，再看 `ENSEMBLE_LANG` 或新合奏默认设置里的语言，都没有时目标里有汉字就用中文，否则用系统语言。不给 `--agent` 时用上次开场的选择，没有就用默认设置里指挥那一行。这次的选择记下来，作为下次开场的默认。`--team conductor` 让这一场的所有成员角色都用指挥的程序。'))
+    c.add_argument("goal", nargs="?", help=msg("conduct_goal_help"))
+    c.add_argument("--agent", choices=sorted(agents.PRESETS), help=msg("conduct_agent_help"))
+    c.add_argument("--model", help=msg("conduct_model_help"))
+    c.add_argument("--effort", help=msg("conduct_effort_help"))
+    c.add_argument("--team", choices=settings.START_TEAMS, help=msg("conduct_team_help"))
+    c.add_argument("--cwd", help=msg("conduct_cwd_help"))
+    c.add_argument("--title", help=msg("conduct_title_help"))
+    c.add_argument("--lang", choices=("zh", "en"), help=msg("lang_help"))
+
     scope = command("scope", cmd_scope, msg("scope_help"))
+    reference(scope, 'everyday', 20,
+              en=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said]] [--title "…"]`',
+                  'Show the scope and when it was last set. `--request` records what the user said most recently and leaves the goal alone; `--goal` (together with the three fields) replaces the goal, for when the user changes the overall aim. `--title` renames the ensemble in the board title and `ens status`, and can be used on its own. A new or changed Left out line opens a question for you and is not in force until you agree. The conductor can update all three fields together or run `ens scope --confirm` to keep them and refresh the timestamp. Either action creates a board post. Older ensembles need a scope before `ens add`. With `--request`, the text is also added to `ens said`, and the output reminds the conductor to record standing instructions and corrections there.'),
+              zh=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said]] [--title "…"]`',
+                  '查看当前范围和上次设置时间。`--request` 记下用户最近说的话，不动目标；`--goal`（和三项一起填）替换目标，用在用户改变整件事的方向时。`--title` 给合奏改名（看板标题和 `ens status`），可以单独使用。新写或改过的「不做的部分」会开一个问你的问题，你同意之前不生效。指挥可以同时更新三项，也可以运行 `ens scope --confirm` 保留原内容并刷新更新时间。两种操作都会发帖。旧合奏须先补录才能运行 `ens add`。带 `--request` 时这句话也记进 `ens said`，输出还会提醒指挥把一直有效的指示和纠正记在那里。'))
     scope.add_argument("--confirm", action="store_true", help=msg("scope_confirm_help"))
+    scope.add_argument("--goal", help=msg("goal_help"))
+    scope.add_argument("--title", help=msg("title_help"))
     for parser in (s, scope):
         parser.add_argument("--request", help=msg("request_help"))
         parser.add_argument("--done-when", help=msg("done_when_help"))
         parser.add_argument("--left-out", help=msg("left_out_help"))
         parser.add_argument("--left-out-user-said", action="store_true", help=msg("left_out_user_said_help"))
 
+    s = command("said", cmd_said, msg("said_help"))
+    reference(s, 'everyday', 30,
+              en=('`ens said ["<quote>" ...\\|- [--kind instruction\\|correction\\|preference\\|decision] [--quiet] [--user]] [--retire N "<why>"]`',
+                  'The list of what the user said, kept in the ensemble so that a new conductor or member does not depend on the conductor\'s memory. With a quote (conductor only), append it verbatim with the time and who recorded it; the kind defaults to `instruction`. Several quotes can be given at once; `-` reads one entry per line from standard input, each optionally starting with a kind such as `correction:`. The Scribe posts one line on the board for each new entry, mentioning nobody. Instructions and corrections recorded within 60 seconds of each other then reach the present members in one post that lists them, sent once 60 seconds pass without another entry (`ENSEMBLE_SAID_BATCH_SECONDS`). `--quiet`, for backfilling what the user said earlier, records the entries and notifies nobody. `--user` records the entry as said by the user and is what the board uses. `--retire N "<why>"` (conductor only) marks entry N as no longer in force; it stays in the history. Without arguments, list the entries in force, then the retired ones, then the deliverable. The list also shows each request recorded by `ens new` or `ens scope --request` (only the latest counts as in force) and, as decisions, your answers to board questions, read from the questions themselves. Ensembles started before this have an empty list.'),
+              zh=('`ens said ["<原话>" ...\\|- [--kind instruction\\|correction\\|preference\\|decision] [--quiet] [--user]] [--retire N "<原因>"]`',
+                  '用户说过的话的清单，存在合奏里，新来的指挥和成员不靠指挥的记性也能看到。带原话时（只有指挥能用）照抄追加一条，记下时间和由谁记录；类别默认 `instruction`（一直有效的指示），另有 correction（纠正）、preference（偏好）、decision（决定）。可以一次写多条；写 `-` 时从标准输入每行读一条，行首可写 `correction:` 这样的类别。场记在看板上为每条发一行说明，不点名；60 秒内连着记下的指示和纠正，等 60 秒没有新条目后合成一条帖子通知在场成员（`ENSEMBLE_SAID_BATCH_SECONDS` 可改）。`--quiet` 用于补记以前说过的话：只记下，不通知任何人。`--user` 以用户身份记录，供看板使用。`--retire N "<原因>"`（只有指挥能用）把第 N 条标为不再适用，条目留在历史里。不带参数时先列在效的条目，再列撤下的，最后是成果条目。清单里还有 `ens new` 和 `ens scope --request` 记下的每句要求（只有最新一句算在效），以及你在看板上答过的问题，作为决定列出，直接从问答里读。之前开的合奏清单是空的。'))
+    s.add_argument("quote", nargs="*", help=msg("said_quote"))
+    s.add_argument("--quiet", action="store_true", help=msg("said_quiet_help"))
+    s.add_argument("--kind", choices=("instruction", "correction", "preference", "decision"), default="instruction",
+                   help=msg("said_kind_help"))
+    s.add_argument("--retire", type=int, metavar="N", help=msg("said_retire_help"))
+    s.add_argument("--user", action="store_true", help=msg("said_user_help"))
+
+    s = command("deliverable", cmd_deliverable, msg("deliverable_help"))
+    reference(s, 'everyday', 40,
+              en=('`ens deliverable ["<where>" --open "<how>" --state "<one sentence>"] [--history]`',
+                  'Where the result is now (path, URL, branch or build id), how to open it the way you would, and its state in one sentence. Recording (conductor only) replaces the current entry and keeps the earlier ones, which `--history` lists. Without arguments, print the current entry.'),
+              zh=('`ens deliverable ["<在哪>" --open "<怎么打开>" --state "<一句话>"] [--history]`',
+                  '成果现在在哪（路径、网址、分支或构建编号）、按你的方式怎么打开、现在什么状态（一句话）。记录（只有指挥能用）会替换当前条目，旧的留着，用 `--history` 列出。不带参数时显示当前条目。'))
+    s.add_argument("where", nargs="?", help=msg("deliverable_where"))
+    s.add_argument("--open", help=msg("deliverable_open_help"))
+    s.add_argument("--state", help=msg("deliverable_state_help"))
+    s.add_argument("--history", action="store_true", help=msg("deliverable_history_help"))
+
     s = command("task", cmd_task, msg("task_help"))
+    reference(s, 'everyday', 60,
+              en=('`ens task [--blocked-by E-n] title`',
+                  'Add a task nobody has taken yet. `--blocked-by` can be repeated.'),
+              zh=('`ens task [--blocked-by E-n] title`',
+                  '往任务清单加一条还没人接的任务。`--blocked-by` 可以重复写。'))
     s.add_argument("title")
     s.add_argument("--blocked-by", action="append", metavar="E-n")
 
     s = command("add", cmd_add, msg("add_help"))
+    reference(s, 'everyday', 50,
+              en=('`ens add [--agent PROGRAM] [--role ROLE] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] name [brief]`',
+                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`."),
+              zh=('`ens add [--agent 程序] [--role 角色] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] name [brief]`',
+                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。'))
     s.add_argument("name")
-    s.add_argument("--agent", required=True, metavar=msg("agent"), help=msg("agent_help"))
+    s.add_argument("--agent", metavar=msg("agent"), help=msg("agent_help"))
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("model_help"))
     s.add_argument("--effort", help=msg("effort_help"))
     s.add_argument("--workspace", help=msg("workspace_help"))
     s.add_argument("--task", metavar="E-n", help=msg("existing_task"))
+    s.add_argument("--exact-name", action="store_true", help=msg("exact_name_help"))
     s.add_argument("brief", nargs="?", help=msg("brief_help"))
 
+    s = command("assign", cmd_assign, msg("assign_help"))
+    reference(s, 'everyday', 70,
+              en=('`ens assign name [--task E-n] [brief]`',
+                  "Conductor only: give a new task to a member who is already present. It creates the task (or takes the open task `--task E-n`), posts the brief mentioning the member (followed by the entries of `ens said` in force and the deliverable), and keeps the member's terminal and conversation. Refused while the member's current task is still claimed or returned."),
+              zh=('`ens assign name [--task E-n] [brief]`',
+                  '只有指挥能用：把新任务交给已经在场的成员。它新建任务（或用 `--task E-n` 交出一个 open 任务），发任务说明并点这位成员的名（说明后面附上 `ens said` 里在效的条目和成果条目），成员的终端和对话都保留。成员手上的任务还是 claimed 或 returned 时拒绝。'))
+    s.add_argument("name")
+    s.add_argument("--task", metavar="E-n", help=msg("assign_task_help"))
+    s.add_argument("brief", nargs="?", help=msg("brief_help"))
+
+    s = command("handoff-note", cmd_handoff_note, msg("handoff_note_help"))
+    reference(s, 'advanced', 380,
+              en=('`ens handoff-note path`',
+                  'Conductor only: record a handoff note file the conductor wrote. A conductor that later takes over or reopens the ensemble with `ens new` sees its path in the output. The scribe asks for such a note when one conductor has run the ensemble for more than 12 hours or accepted more than 300 tasks, at most once every 12 hours.'),
+              zh=('`ens handoff-note path`',
+                  '只有指挥能用：记下指挥写好的交接说明文件。之后用 `ens new` 接手或重开这场合奏的指挥，会在输出里看到它的路径。同一位指挥连续指挥超过 12 小时或验收超过 300 个任务时，场记会请指挥写这样一份说明，每 12 小时最多一次。'))
+    s.add_argument("path", help=msg("handoff_note_path_help"))
+
     s = command("trust", cmd_trust, msg("trust_help"))
+    reference(s, 'everyday', 180,
+              en=('`ens trust [name] --user -e <ID>`',
+                  'Confirm a startup “trust this folder?” dialog. Omit the name to confirm all members currently waiting for startup trust. To decline for one named member, add `--no` (Claude, agy, or grok). Run the command yourself or use the Herdr board.'),
+              zh=('`ens trust [name] --user -e <ID>`',
+                  '确认成员启动时的「是否信任这个目录」对话框。省略名字会确认所有正在等待的成员。要拒绝一位成员的信任请求，指定名字并加 `--no`（适用于 Claude、agy、grok）。请本人运行命令，或在 Herdr 合奏看板上点按钮。'))
     s.add_argument("name", nargs="?", help=msg("trust_name_help"))
     s.add_argument("--user", action="store_true", help=msg("trust_user_help"))
     s.add_argument("--no", action="store_true", help=msg("trust_no_help"))
     s.add_argument("--card", default=None, help=argparse.SUPPRESS)
 
     s = command("model", cmd_model, msg("switch_help"))
+    reference(s, 'advanced', 340,
+              en=('`ens model name [--role ROLE] [--model M] [--effort E] [--force]`',
+                  "Switch a member's model or effort and resume its conversation. It then watches the new terminal for a few seconds (`ENSEMBLE_MODEL_WAIT`, default 8). If the program exits in that time, the command fails with the exit code and the last line of the terminal, records this on the board, and names the next steps: retry `ens model`, `ens rotate name --no-note` to hand the work to a new member, or `ens dismiss name`."),
+              zh=('`ens model name [--role 角色] [--model M] [--effort E] [--force]`',
+                  '给成员换模型或思考强度，并接上原来的对话。之后再看新终端几秒（`ENSEMBLE_MODEL_WAIT`，默认 8 秒）；程序在这段时间里退出时，命令报错，给出退出码和终端最后一行，在看板上记一笔，并写出接下来能做什么：再试 `ens model`、用 `ens rotate name --no-note` 换一位新成员接手，或 `ens dismiss name`。'))
     s.add_argument("name")
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("new_model"))
@@ -1059,6 +1822,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help=msg("force_switch"))
 
     s = command("rotate", cmd_rotate, msg("rotate_help"))
+    reference(s, 'advanced', 350,
+              en=('`ens rotate name [--task E-n [brief]] [--role ROLE] [--model M] [--effort E] [--agent A] [--no-note]`',
+                  'Conductor only: replace a member whose conversation has grown too long with a fresh member of the same name, which takes over from a handoff note the old member writes (see "Long conversations").'),
+              zh=('`ens rotate name [--task E-n [说明]] [--role 角色] [--model M] [--effort E] [--agent A] [--no-note]`',
+                  '只有指挥能用：成员的对话太长时，换成一位同名的新成员，新成员靠旧成员写的交接说明接手（见「对话太长怎么办」）。'))
     s.add_argument("name")
     s.add_argument("--task", metavar="E-n", help=msg("rotate_task"))
     s.add_argument("brief", nargs="?", help=msg("rotate_brief"))
@@ -1068,17 +1836,66 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--agent", metavar=msg("agent"), help=msg("rotate_agent"))
     s.add_argument("--no-note", action="store_true", help=msg("rotate_no_note"))
 
+    s = command("settings", cmd_settings, msg("settings_help"))
+    reference(s, 'advanced', 320,
+              en=('`ens settings [show\\|set KEY VALUE\\|reset KEY\\|save-default] [--default] [--user] [--json]`',
+                  "Show or change the settings: which program, model and effort each role (`conductor`, `hard`, `build`, `chore`, `review`, `look`) uses by default, and the scribe's thresholds and a few switches. Team keys are `team.<role>.agent`, `team.<role>.model` and `team.<role>.effort`; `reset` also takes `team.<role>`. Option keys are `option.<name>`: `stall_after`, `stopped_after`, `stopped_report_after`, `conductor_work_after`, `user_question_after` (seconds), `user_question_posts`, `user_question_tasks`, `member_limit` (counts), `fast_accept_seconds` (seconds; 0 turns the fast-acceptance check off), `fast_accept_statement` (true or false), `trust_workspace` (true or false), `lang` (`zh` or `en`), `check` (the check command), and `shift_line`, `shift_hard_line` (percent, kept for automatic shift changes, which are not available yet). Two layers: this ensemble (`<state folder>/<id>/settings.json`, copied from the defaults when the ensemble starts; `trust_workspace`, `lang` and `check` live in its `ensemble.json`) and, with `--default`, the defaults for new ensembles (`<state folder>/settings.json`, which `ens new` also uses for `trust_workspace`, `lang` and `check` when its own options do not say). An option's value comes from its environment variable first (for example `ENSEMBLE_STALL_AFTER`; `show` says when one is set), then this ensemble, then the defaults, then the built-in value; the scribe reads the values each time, so a change needs no restart. `save-default` copies this ensemble's settings into the defaults. Changing the program of a role drops that row's model and effort. Only the conductor, or a person with `--user`, can change settings; when a person changes the team, the switches or the member limit of this ensemble, the scribe tells the conductor in one post. `--json` prints every value with its source, for the board's settings panel. A team change affects members added later."),
+              zh=('`ens settings [show\\|set 键 值\\|reset 键\\|save-default] [--default] [--user] [--json]`',
+                  '查看或修改设置：每个角色（`conductor`、`hard`、`build`、`chore`、`review`、`look`）默认用哪个程序、模型和思考强度，以及场记的各项阈值和几个开关。团队的键写成 `team.<角色>.agent`、`team.<角色>.model`、`team.<角色>.effort`，`reset` 也可以写 `team.<角色>`。选项的键写成 `option.<名字>`：`stall_after`、`stopped_after`、`stopped_report_after`、`conductor_work_after`、`user_question_after`（秒数），`user_question_posts`、`user_question_tasks`、`member_limit`（个数），`fast_accept_seconds`（秒数，设成 0 就不再检查快速验收），`fast_accept_statement`（true 或 false），`trust_workspace`（true 或 false），`lang`（`zh` 或 `en`），`check`（检查命令），以及 `shift_line`、`shift_hard_line`（百分数，留给自动换班，自动换班还没开放）。分两层：这一场（`<状态目录>/<编号>/settings.json`，开场时从默认复制一份；`trust_workspace`、`lang`、`check` 存在它的 `ensemble.json` 里）和加 `--default` 时的新合奏默认（`<状态目录>/settings.json`；`ens new` 自己没给 `trust_workspace`、`lang`、`check` 时也用这里的）。选项的值先看对应的环境变量（例如 `ENSEMBLE_STALL_AFTER`，设了时 `show` 会写明），再看这一场、默认，最后是内置值；场记每次用到时重新读，改了不用重启。`save-default` 把这一场的设置存为默认。改了某个角色的程序，这一行原来的模型和思考强度会清掉。只有指挥，或加 `--user` 的人能改；人改了这一场的团队、开关或成员上限时，场记发一条帖子告诉指挥。`--json` 输出每一项的值和来源，看板的设置面板用它。团队的改动只影响之后加入的成员。'))
+    s.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset", "save-default"],
+                   help=msg("settings_action_help"))
+    s.add_argument("key", nargs="?", help=msg("settings_key_help"))
+    s.add_argument("value", nargs="?", help=msg("settings_value_help"))
+    s.add_argument("--default", action="store_true", help=msg("settings_default_help"))
+    s.add_argument("--user", action="store_true", help=msg("settings_user_help"))
+    s.add_argument("--json", action="store_true", help=msg("settings_json_help"))
+
     s = sub.add_parser("roles", help=msg("roles_help"), description=msg("roles_help"))
+    reference(s, 'advanced', 330,
+              en=('`ens roles`',
+                  'Show each program’s model and reasoning effort by role, with the source of each setting.'),
+              zh=('`ens roles`',
+                  '显示当前各程序按角色使用的模型和思考强度，以及每项设置的来源。'))
     s.set_defaults(func=cmd_roles)
 
-    command("recap", cmd_recap, msg("recap_help"))
+    s = command("recap", cmd_recap, msg("recap_help"))
+    reference(s, 'advanced', 390,
+              en=('`ens recap`',
+                  'Recover the current scope, open questions, reports awaiting review, unanswered mentions, and work saved by members. The summary also includes landing records by commit, earlier answers, and the task list. After the scope it lists what the user said that is in force (the 12 most recent) and the deliverable. It uses saved state, calls no model, and leaves read positions alone.'),
+              zh=('`ens recap`',
+                  '恢复当前范围、还没答的问题、待验收的报告、待回的点名和成员留下的工作记录。摘要还列出合入记录及其提交号、以往问答和任务清单；范围之后列出在效的用户原话（最近 12 条）和成果条目。它使用已有状态，不调用模型，也不推进已读位置。'))
 
     s = command("quip", cmd_quip, msg("quip_help"))
+    reference(s, 'advanced', 440,
+              en=('`ens quip cover "An open door and a brass bell"`',
+                  'The conductor can turn today’s accepted tasks from `ens tasks` into two or three visual metaphors such as objects, places or light. Write up to 200 Latin or 80 Chinese characters in English or the ensemble language. No people, lettering, names, companies, products, repositories, files, IDs or user data. Check before sending. The same automatic checks as captions cannot catch every private detail. A scored export uses only today’s checked motif. If missing, `--ask` requests it alongside captions. Without a valid response the command reports that it used the style alone.'),
+              zh=('`ens quip cover "半开的门和一只铜铃"`',
+                  '指挥根据 `ens tasks` 中今天通过的任务写两三个意象，如物件、地点或光影。可用英文或合奏语言，限 80 个汉字或 200 个拉丁字符。画面无人无字，不得包含人名、公司、产品、仓库、文件、编号或用户数据。沿用弹幕检查，可能漏掉隐私细节，发送前请核对。配图只用当天通过检查的意象，缺少时 `--ask` 会连同其他文案一起请指挥补写。未收到有效意象时会提示只按风格配图。'))
+    reference(s, 'advanced', 450,
+              en=('`ens quip [title or task ID] [text]` or `ens quip --done REQUEST`',
+                  'The conductor can set a separate share title with `ens quip title "A midnight encore"` and a caption with `ens quip E-1 "One less bug in the orchestra"`. Run `ens quip` to list missing title and accepted task keys. Pipe one key, a tab and one line of text per row to `ens quip -` to save a batch. Valid rows are saved even if others fail. The command reports each rejection and totals, and exits with code 1 if any row failed. Retry only those rows. For a share request, the conductor runs the supplied `ens quip --done REQUEST` command to tell the caller to start rendering. Standalone cheers such as 233333, 666666 and 888888 are allowed. Keep each line within 24 Chinese or 60 Latin characters. The exporter never copies the real title, task descriptions or posts. Missing or rejected text gets a neutral title or a joke based on task state and number. Both saving and exporting check for paths, URLs, emails, long IDs, terminal IDs, directory names, the ensemble title and member names. A rejection names the matching term. Member names made entirely of lowercase English letters, such as `stage` and `note`, are allowed unless they are `conductor` or match another protected value. These checks may flag harmless words and miss people, companies, products, private facts or disguised identifiers. Review the video before sending it.'),
+              zh=('`ens quip [title 或任务编号] [文案]` 或 `ens quip --done 请求编号`',
+                  '指挥用 `ens quip title "深夜返场"` 单独写分享标题，用 `ens quip E-1 "乐队里又少了一只虫"` 写弹幕。`ens quip` 列出缺文案的标题和已通过任务编号。批量写入用 `ens quip -`，从标准输入逐行读入 title 或任务编号、一个制表符和文案。合格行会保存，拒绝的行逐条说明原因，最后汇总数量。有拒绝时退出码为 1，只需重交被拒的行。收到分享请求后，指挥运行请求里给出的 `ens quip --done 请求编号`，通知发起方开始生成文件。独立的 233333、666666、888888 等弹幕用语可以通过。每条限 24 个汉字或 60 个拉丁字符。导出时不复制真实标题、任务说明或帖子。缺少文案或检查未通过时，改用中性标题，按任务状态和编号挑一句玩笑。保存和导出时都会检查路径、网址、邮箱、长编号、终端编号、目录名、合奏标题和成员名。拒绝时会指出匹配的词。仅由小写英文字母组成的成员名（如 `stage` 和 `note`）可以使用，但 `conductor` 和同时触发其他检查的词除外。检查可能误判普通词，也可能漏掉人名、公司名、产品名、隐私细节或变形的标识符，发送前请先看一遍。'))
     s.add_argument("--done", metavar="REQUEST", help=msg("quip_done_help"))
     s.add_argument("key", nargs="?", help=msg("quip_usage"))
     s.add_argument("text", nargs="?")
 
     s = command("share", cmd_share, msg("share_help"))
+    reference(s, 'advanced', 410,
+              en=('`ens share [-o path] [--instrument name] [--no-title] [--no-danmaku] [--ask] [--reveal]`',
+                  'Save the dark staff and music to `./<id>.mp4`. Each note lights up as it plays. Short captions scroll above and below the music at 60 fps. Fast passages show fewer captions to leave time to read. Chinese captions use Bilibili-style reactions with occasional highlights at the bottom. English captions use light, plain language. Click Share beside Play to save to Downloads. If a scoring provider is configured, the click approves a chamber score. Otherwise it exports the danmaku video with `--ask`. If the title or any accepted task captions are missing, `--ask` requests them from the current conductor on the board. Once the conductor marks them ready, the process that started the request renders and saves the export. The result reports how many captions appeared in the video and how many used built-in text. If the ensemble ends, the conductor goes offline or two minutes pass, it uses the available captions and built-in text. Hold or right-click to choose Chamber score, Lo-fi score or Danmaku (no score). That last option exports immediately with the available captions. The terminal command exports immediately by default and uses the instrument saved for `ens play`. The conductor never waits on itself. `--reveal` selects the result in Finder. Try `ens share -o tune.mp4 --instrument piano --no-title --no-danmaku` for music without a title or captions. The ID, instrument and note count remain visible. Without scoring, the export stays local. With `-o`, each existing output stays available until its replacement is complete. The default filename must be free. Video needs macOS and Swift. If rendering is unavailable, or you specify `-o tune.svg`, you get a static SVG and MIDI file. If the Codex sandbox blocks video rendering, use Share on the board or run the command from your own terminal.'),
+              zh=('`ens share [-o 路径] [--instrument 名字] [--no-title] [--no-danmaku] [--ask] [--reveal]`',
+                  '把深色五线谱和演奏存为当前目录的 `合奏编号.mp4`。奏到哪个音，哪个音就亮起来，弹幕在谱线上下以每秒 60 帧滚动。音符密集时会少显示几条，留出阅读时间。中文弹幕像 B 站观众一样接梗，「前方高能」等提示会在底部短暂停留。英文弹幕用轻松的日常表达。点击看板演奏按钮旁的分享图标，文件会保存到「下载」文件夹。配置了配乐程序时，点击即确认导出室内乐配乐版。否则用 `--ask` 导出弹幕版。缺分享标题或已通过任务的弹幕时，`--ask` 在看板上请当前指挥补写。指挥标记文案已就绪后，由发起请求的进程生成并保存文件。导出后显示视频实际出现的弹幕总数和内置文案条数。合奏结束、指挥离线或超过两分钟，就用已有文案和内置弹幕。右键或长按可选「室内乐配乐」「Lo-fi 配乐」或「弹幕（无配乐）」。选择弹幕版会立即用已有文案导出。终端命令默认立即导出，沿用 `ens play` 的音色，指挥自己运行时不会等待。`--reveal` 在 Finder 中选中文件。例如 `ens share -o tune.mp4 --instrument piano --no-title --no-danmaku` 用钢琴演奏，隐藏标题和弹幕，保留合奏编号、乐器名和音符数。无配乐导出只存本地，不上传。指定 `-o` 时，同名文件会保留到替换文件写完。使用默认文件名时，请确保该文件名未被占用。视频需要 macOS 和 Swift。无法生成视频时，或指定 `-o tune.svg` 时，会得到静态 SVG 谱图和 MIDI 文件。如果 Codex 沙箱阻止视频生成，请点击看板的分享按钮，或在自己的终端运行这条命令。'))
+    reference(s, 'advanced', 420,
+              en=('`ens share --score [chamber or lofi] [--take 1 or 2] [--score-refresh] [--yes]`',
+                  '**Scoring is opt-in on the command line and may cost money.** Try `ens share --score -o tune.mp4` for chamber music or `ens share --score lofi`. Your provider sends the melody audio (metadata removed, named `melody.wav`) and style to the music service. The image service gets the style and any checked cover motif for today. Titles, task text, captions and IDs stay local. To supply a style, replace `--score` with `--score-prompt "warm jazz"`. Keep private details out of it. The command adds instrumental instructions and shows the provider’s price and wait estimate before submission. `--yes` approves upload and charges and is required outside a terminal. The Share tooltip displays the provider’s estimate when available. Clicking Share with a provider configured, or choosing Chamber score or Lo-fi score from the menu, approves the upload and any charges. A scored share asks the current conductor for a missing title or today’s cover motif and waits up to two minutes. Missing task captions alone require no request. The board saves both takes and reveals the first in Finder. If scoring fails, the board saves the danmaku version and shows the reason in the Share tooltip.'),
+              zh=('`ens share --score [chamber 或 lofi] [--take 1 或 2] [--score-refresh] [--yes]`',
+                  '**命令行配乐需主动选择，可能收费。** `ens share --score -o tune.mp4` 默认选室内乐，也可用 `ens share --score lofi`。配乐程序把去掉元数据的旋律音频 `melody.wav` 和风格发送给音乐服务，只把风格和今天通过检查的封面意象发送给配图服务。标题、任务原文、弹幕和编号留在本机。可把 `--score` 换成 `--score-prompt "轻柔爵士乐"` 自定风格，别写隐私信息。命令会补上纯音乐要求，在提交前显示服务报价和预计等待时间。`--yes` 表示同意上传和付费，非交互调用时必填。分享图标的悬停提示会显示配乐程序提供的报价（如有）。配置了配乐程序时，点击分享图标或从菜单选择「室内乐配乐」或「Lo-fi 配乐」，即同意上传及可能产生的费用。缺分享标题或当天的封面意象时，配乐导出会请当前指挥补写，最多等待两分钟。如果只缺任务弹幕，就直接导出。看板会保存两首配乐视频，并在 Finder 中选中第一首。配乐失败时，看板会改为保存弹幕版，并在分享图标的悬停提示中显示原因。'))
+    reference(s, 'advanced', 430,
+              en=('`ens share --score --take 2`',
+                  'Save only the second video. By default the example above produces `tune-1.mp4` and `tune-2.mp4`. Each track plays in full. At 30 fps, the staff dissolves after one pass into a visualizer driven by the audio. The picture moves locally. No scrolling captions. `--no-title` hides both title lines. The same ensemble, melody, instrument and style reuse the tracks for free; when the tune changes (new tasks, a return, a scope change) the next scored share makes new tracks, including after moving the provider executable. For a cache created by an older version, export once with the provider at its original path to migrate that score. A different motif needs only new artwork. To resume a pending task repeat the command without `--score-refresh`, which would pay again. If the provider is missing, fails, times out, runs out of budget or returns a short take, you get the ordinary export and a message.'),
+              zh=('`ens share --score --take 2`',
+                  '只导出第 2 首。上例默认生成 `tune-1.mp4` 和 `tune-2.mp4`，每首完整播放到自然结束。画面在本机以每秒 30 帧生成，单行谱依次点亮一遍，淡出后音柱跟随音乐起伏，没有弹幕。`--no-title` 隐藏标题和副标题。同一场合奏的旋律、音色和风格不变时，改文案或移动配乐程序都可免费复用缓存；曲调变了（多了任务、有退回、范围变了），下一次配乐导出会重新生成。旧版本生成的配乐缓存可在程序仍位于原路径时通过一次导出迁移。换意象只需重新配图。中断后用原命令继续，记得去掉 `--score-refresh`，加上它会重新付费生成。未配置服务、登录或生成失败、预算不足、超时或曲子太短时会提示原因，改为普通导出。'))
     s.add_argument("--score-available", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("-o", "--output", help=msg("share_output"))
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
@@ -1094,93 +1911,235 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-title", action="store_true", help=msg("share_no_title"))
 
     s = command("play", cmd_play, msg("play_help"))
+    reference(s, 'advanced', 400,
+              en=('`ens play [--instrument name] [--save] [--midi] [--write-score]`',
+                  "Play the staff shown on the board. Every task is one note at the pitch drawn on the staff: a passed task is an eighth, quarter or half note by how long it took from brief to acceptance (under 15 minutes, under an hour, longer), with a rest before it when work had paused for half an hour or more, and the last note of a phrase held longer, a task in progress is a half note, one waiting for review a quarter note, one returned for changes is raised by a semitone (the sharp on the staff), and up to four unassigned tasks are whole notes. Sound needs macOS: `ens` hands the notes to the built-in `osascript` and the system's instrument bank, and writes no file. `--instrument` is one of harp (default), piano, celesta, musicbox, vibes, marimba, guitar, flute. To change the default, which the board's button also uses, write one of these names into `~/.local/state/herdr-ensemble/instrument`, for example `echo piano > ~/.local/state/herdr-ensemble/instrument`; `ens play --instrument piano --save` writes that file for you and then plays. These eight are also the instruments the board gives to members: each member card shows one of them. `--midi` makes no sound and writes a standard MIDI file to standard output. `--write-score` makes no sound and only rewrites `score.json`, the pitches the board draws. The triangle button beside the board's Tasks title runs this command."),
+              zh=('`ens play [--instrument 名字] [--save] [--midi] [--write-score]`',
+                  '把看板上那行五线谱演奏出来。每个任务一个音，高低和谱上画的一样：已通过的任务按从派活到验收用了多久，是八分、四分或二分音符（不到 15 分钟、不到一小时、更久），工作停过半小时以上的地方先休止一下，一句的最后一个音拖长，正在做的是二分音符，做完等检查的是四分音符，退回修改的升高半音（就是谱上的升号），还没人接的演奏成全音符（最多四个）。发声需要 macOS：`ens` 把音符交给系统自带的 `osascript` 和乐器音色库，不写任何文件。`--instrument` 可选 harp（默认）、piano、celesta、musicbox、vibes、marimba、guitar、flute。想换默认音色（看板上的按钮也用它），把其中一个名字写进 `~/.local/state/herdr-ensemble/instrument`，例如 `echo piano > ~/.local/state/herdr-ensemble/instrument`；`ens play --instrument piano --save` 会替你写好这个文件再演奏。这八种也是看板分给成员的乐器：每张成员卡上的图标是其中一种。`--midi` 不发声，把标准 MIDI 文件写到标准输出。`--write-score` 不发声，只重写看板画音高用的 `score.json`。看板上任务标题旁边的三角形按钮运行的就是这条命令。'))
     # 音色名在这里写一遍，建参数表时不必导入 play.py；测试保证它和 play.INSTRUMENTS 一致
     s.add_argument("--instrument", choices=PLAY_INSTRUMENTS, help=msg("play_instrument"))
     s.add_argument("--midi", action="store_true", help=msg("play_midi"))
     s.add_argument("--save", action="store_true", help=msg("play_save"))
+    s.add_argument("--write-score", action="store_true", help=msg("play_write_score"))
 
     s = command("post", cmd_post, msg("post_help"))
+    reference(s, 'everyday', 80,
+              en=('`ens post [--task E-n] [--urgent] [--force] [--attach FILE] [text]`',
+                  "Post to the board. Use `ens post - <<'EOF'` for long text. Text read from standard input by `ens post`, `ens add`, `ens ask`, `ens return` and `ens quip -` is refused, and nothing is published, when its last line is a heredoc terminator (`EOF`, `EOT` or `END`) followed by a shell operator, such as `EOF; ens read`, or the terminator alone; the terminator must stand alone on its own line. A mention to a conductor whose terminal has ended is saved for the next conductor, and the command tells you the terminal is gone. When the conductor posts to the owner of an already accepted task, the post is published and the command adds a line saying new work needs a new task. `--attach FILE` (repeatable) copies a file of up to 1 MB from your workspace, the state directory or a system temporary directory into `notes/` in the ensemble's state directory, named from the task, the author and the post number, and adds one line per file naming the stored path and size; other files are refused and nothing is posted. A `[done]` or `[checkpoint]` post longer than 1200 characters, or any other post longer than 800, is published and the output adds a reminder: the order a delivery post should follow (can it be merged; commit IDs; checks and results; what was not done or needs attention; what changed) and to move long evidence into an attachment."),
+              zh=('`ens post [--task E-n] [--urgent] [--force] [--attach 文件] [text]`',
+                  "往看板发帖。文字较长时用 `ens post - <<'EOF'`。`ens post`、`ens add`、`ens ask`、`ens return` 和 `ens quip -` 从标准输入读到的文字，如果最后一行是 heredoc 结束词（`EOF`、`EOT` 或 `END`）后面接了 shell 操作符（如 `EOF; ens read`），或只有结束词本身，命令会拒绝且不发布；结束词必须单独占一行。如果点了指挥的名而指挥终端已离场，命令会给一行提示，帖子留给接任的指挥。指挥给已接受任务的负责人发帖时，帖子照常发出，命令多给一行，说明新活要建新任务。 `--attach 文件`（可写多次）把你工作区、状态目录或系统临时目录里不超过 1 MB 的文件复制进这场合奏状态目录的 `notes/`，按任务、发帖人和帖子编号命名，帖子末尾每个文件加一行写明存放位置和大小；其他文件会被拒绝，帖子也不发。`[done]`、`[checkpoint]` 帖超过 1200 字，或其他帖子超过 800 字时，帖子照发，输出多一段提醒：交付帖的顺序（能否合入；提交号；检查和结果；没做到或要注意的；改了什么），以及把长证据放进附件。"))
     s.add_argument("text", nargs="?", help=msg("text_help"))
     s.add_argument("--force", action="store_true", help=msg("post_force"))
     s.add_argument("--urgent", action="store_true", help=msg("post_urgent"))
     s.add_argument("--task", metavar="E-n", help=msg("post_task"))
+    s.add_argument("--attach", action="append", metavar=msg("file_arg"), help=msg("attach_help"))
 
     s = command("ask", cmd_ask, msg("ask_help"))
+    reference(s, 'advanced', 470,
+              en=('`ens ask "question" [--option "choice"]... [--task E-n]`',
+                  'Conductor only: record a question for the user.'),
+              zh=('`ens ask "问题" [--option "选项"]... [--task E-n]`',
+                  '只有指挥能用：把需要用户决定的问题记到看板上。'))
     s.add_argument("text", metavar=msg("question"))
     s.add_argument("--option", action="append", default=[], metavar=msg("option"))
     s.add_argument("--task", metavar="E-n")
 
     s = command("answer", cmd_answer, msg("answer_help"))
+    reference(s, 'advanced', 490,
+              en=('`ens answer Q-n "answer" [--user]`',
+                  'Record a new or corrected answer. Repeating the latest answer has no effect. `--user` is what the board mod uses.'),
+              zh=('`ens answer Q-n "回答" [--user]`',
+                  '记录或修改回答。重复提交最新的回答不会再发帖。`--user` 是看板 mod 用的。'))
     s.add_argument("q", metavar="Q-n")
     s.add_argument("text", metavar=msg("answer"))
     s.add_argument("--previous", type=int, help=argparse.SUPPRESS)
     s.add_argument("--user", action="store_true", help=msg("user_help"))
 
     s = command("questions", cmd_questions, msg("questions_help"))
+    reference(s, 'advanced', 480,
+              en=('`ens questions [--all]`',
+                  'List questions that still wait for the user (`--all` also shows answered ones).'),
+              zh=('`ens questions [--all]`',
+                  '列出还在等用户的问题（加 `--all` 连已回答的也列出）。'))
     s.add_argument("--all", action="store_true", help=msg("all_questions"))
 
     s = command("read", cmd_read, msg("read_help"))
+    reference(s, 'everyday', 90,
+              en=('`ens read [--since N] [--task E-n]`',
+                  "Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. When a member's third read within 5 minutes finds nothing new, the output adds one line telling it to run `ens wait` instead of polling."),
+              zh=('`ens read [--since N] [--task E-n]`',
+                  '打印自己还没读的帖子，并记下读到哪里。加 `--task E-n` 则只打印这个任务的帖子，并且不改读到哪里；接手一个任务的成员用它查更早发生了什么。成员 5 分钟内第三次读帖仍然没有新东西时，输出多一行，让它改用 `ens wait`，不要轮询。'))
     s.add_argument("--since", type=int, metavar="N", help=msg("since_help"))
     s.add_argument("--task", metavar="E-n", help=msg("read_task_help"))
 
     s = command("show", cmd_show, msg("show_help"))
+    reference(s, 'everyday', 100,
+              en=('`ens show [--attach] N\\|E-n ...`',
+                  "Print board post `N` (or `#N`) in full; with `E-n`, print that task's state, owner and brief, then the numbers and first lines of its later posts. Several allowed. It does not move your read position, and an unknown post or task is an error. Attachments are listed with their stored paths. `--attach` also prints their text, up to 12000 characters in all, then says how to read the rest; binary files are named, not printed. Showing a post that mentions you counts that mention as read, so it is no longer listed as unread or resent; your read position for other posts does not move."),
+              zh=('`ens show [--attach] N\\|E-n ...`',
+                  '按编号打印帖子全文（`N` 或 `#N`）；写 `E-n` 则打印这个任务的状态、负责人、任务说明，再列出之后帖子的编号和首行。可一次写多个，不改已读位置；编号或任务不存在会报错。 附件会列出存放位置。`--attach` 同时打印附件内容，合计最多 12000 字，超过时说明怎么读剩下的；二进制文件只给路径，不打印。 看的帖子点了你的名时，这条点名就算读过，不再列为未读、也不再重发；你看其他帖子的已读位置不动。'))
     s.add_argument("targets", nargs="+", metavar="N|E-n", help=msg("show_targets_help"))
+    s.add_argument("--attach", action="store_true", help=msg("show_attach_help"))
 
     s = command("status", cmd_status, msg("status_help"))
+    reference(s, 'everyday', 190,
+              en=('`ens status [--all] [--read-only] [--carry-over]`',
+                  'The first lines name the Herdr space the ensemble belongs to (recorded from the conductor terminal when the ensemble starts; an ensemble from before this was recorded takes the space of the conductor that next runs `ens new` in it, and a takeover never moves an ensemble to another space). `--carry-over` prints the carry-over summary that came from the previous ensemble, if any, and the summary of this ensemble now. Otherwise: the scope and when it was last set, then members with program, model, state, task, read position, last post, the mentions each member has not answered yet ("Awaiting reply": how many, and how long the oldest has waited, excluding briefs and system records), and the length of each member\'s conversation ("Context", see "Long conversations"). A Pace line shows accepted tasks, members so far, the median and 75th percentile minutes from brief to acceptance over the last 20 accepted tasks, how many of those were done by a member on its first and only task, and members by role. A Run line shows how long the ensemble and the current conductor have run and how many tasks were accepted since the conductor last changed. The last line lists the waiting members and folders with one command to confirm their startup trust prompts. After the scope it shows how many entries of `ens said` are in force, the three most recent, and the deliverable. Use `--read-only` to skip writing the command journal and conductor activity records.'),
+              zh=('`ens status [--all] [--read-only] [--carry-over]`',
+                  '开头几行写出这场合奏属于哪个 Herdr Space（开场时从指挥终端记下；记这一项之前开的合奏，在下一次有指挥在里面运行 `ens new` 时补上那个指挥的 Space；接任不会把合奏挪到别的 Space）。`--carry-over` 打印从前一场带过来的接续摘要（如果有）和这场现在的接续摘要。不加时：先显示范围和上次设置时间，再列出成员的程序、模型、状态、任务、读到第几条、最后发帖是第几条、还没回复的点名（「待回」：有几条、最早的等了多久，任务说明和系统记录不计入），以及对话有多长（「上下文」，见「对话太长怎么办」）。「节奏」一行列出已验收的任务数、先后来过的成员数、最近 20 个验收的任务从说明到验收的中位数和 75 分位分钟数、其中多少个由只做过这一个任务的成员完成，以及各角色的成员数。「运行」一行列出合奏和现任指挥各运行了多久，以及换指挥以来验收了多少个任务。最后一行列出正在询问信任的成员和目录，并给出一条确认命令。范围之后显示 `ens said` 里在效的条数、最近三条和成果条目。使用 `--read-only` 时不写命令日志和指挥活动记录。'))
     s.add_argument("--all", action="store_true", help=msg("all_members"))
     s.add_argument("--read-only", action="store_true", help=msg("status_read_only"))
+    s.add_argument("--carry-over", action="store_true", help=msg("status_carry_over_help"))
 
     s = command("watch", cmd_watch, msg("watch_help"))
+    reference(s, 'everyday', 220,
+              en=('`ens watch [-e ID] on\\|off\\|status\\|brief\\|reviewed [--note "<text>"]`',
+                  "Conductor only. The Scribe's local watch is off by default. `status` shows its setting, last run, last accepted review and the activity awaiting review. `brief` prints an English brief for a read-only reviewer. `reviewed` records an accepted review, resets the activity counts and can save a note. `ens status` also shows the watch setting and last run."),
+              zh=('`ens watch [-e ID] on\\|off\\|status\\|brief\\|reviewed [--note "<text>"]`',
+                  '仅指挥可用。场记巡查默认关闭。`status` 显示开关、上次运行和接受审阅的时间，以及待审阅的活动。`brief` 输出可交给成员的英文只读审阅说明。`reviewed` 记录审阅已被接受，重新开始统计，也可附备注。`ens status` 也显示开关和上次运行时间。'))
     s.add_argument("action", choices=("on", "off", "status", "reviewed", "brief"))
     s.add_argument("--note", help=msg("watch_note_help"))
 
     from .survey import duration
 
     s = command("survey", cmd_survey, msg("survey_help"))
+    reference(s, 'everyday', 200,
+              en=('`ens survey [-e ID] [--since 2h] [--json]`',
+                  'Review friction across all ensembles or for one ID. Open ensembles without a conductor appear first, with the number of members still present and the time since the conductor left, when known. The report omits their unread conductor mentions. It also shows command failures and repeated failures by caller, current startup dialogs, tasks returned at least twice, mentions and deliveries pending at least 30 minutes, and open ensembles missing scope. It also prints the number of tasks accepted under two minutes after the done post with no reviewer or look member in between. A Pace and reads section repeats the Pace line of `ens status` for each open ensemble (or the one given with `-e`) and lists how many times each member ran `ens read` and how many of those reads found nothing new. The report follows `ENSEMBLE_LANG`, then `LC_ALL` or `LANG`. With `-e`, it follows that ensemble’s language. JSON keys are the same in both languages. Routine wait timeouts and signal-stopped `wait --follow` runs are omitted. Caption refusals appear under failed commands with the rule names. Each directory gets one row for distinct ensembles that started within an hour of another start, with the count, first and last start times, and IDs. Reusing or reopening an ensemble keeps its original start time and ID. `--since` limits events to the specified period. Current issues can still appear for older open ensembles. Without hc, the report skips startup dialogs and says so. A Post length and attachments section shows, for each ensemble, the number of delivery posts, their median and 90th percentile length, the share over the 1200-character limit, how often the reminder fired, the attachments written, and how many of them someone other than the author read with `ens show --attach`.'),
+              zh=('`ens survey [-e ID] [--since 2h] [--json]`',
+                  '查看全部合奏或指定一场的卡点。没有指挥的开放合奏列在最前面，显示还有几位成员在场，以及指挥已离场多久（如果能查到）。这些合奏的未读指挥点名会略过。报告还列出命令失败、同一调用者的反复失败、当前启动对话框、退回至少两次的任务、至少 30 分钟未读的点名和未处理的交付，以及仍在进行但缺少范围记录的合奏。报告还会列出完成帖发出后不满两分钟就验收、其间没有审阅成员或只读成员看过的任务个数。「节奏和读帖」一节对每场进行中的合奏（或 `-e` 指定的那场）给出和 `ens status` 相同的节奏一行，并列出每位成员运行 `ens read` 的次数和其中没读到新东西的次数。报告语言依次参考 `ENSEMBLE_LANG`、`LC_ALL` 和 `LANG`。指定 `-e` 时使用该场合奏的语言。两种语言的 JSON 键相同。正常等待超时和因信号结束的 `wait --follow` 会略过。文案被拒会在命令失败中列出检查规则名称。同一目录下，与另一场开场相隔一小时以内的合奏合并为一行，列出场数、最早和最晚的开场时间及合奏 ID。复用或重开沿用原来的开场时间和 ID。`--since` 只统计指定时段内发生的事件。更早开始且仍在进行的合奏也可能列出当前的卡点。hc 不可用时会跳过启动对话框并说明。 「帖子长度和附件」一节按合奏列出：交付帖条数、长度中位数和 90% 分位、超过 1200 字的比例、提醒了几次、写了几个附件，以及其中几个被发帖人以外的人用 `ens show --attach` 读过。'))
+    reference(s, 'everyday', 210,
+              en=('`ens survey --pending`',
+                  'List the same pending items as All ensembles in JSON, across all open local ensembles. Use without `-e` or `--since`.'),
+              zh=('`ens survey --pending`',
+                  '以 JSON 列出本机所有进行中合奏的待处理项，和「全部合奏」一致。不可与 `-e` 或 `--since` 同用。'))
     s.add_argument("--pending", action="store_true", help=msg("survey_pending_help"))
     s.add_argument("--since", type=duration, metavar=msg("survey_duration_arg"), help=msg("survey_since_help"))
     s.add_argument("--json", action="store_true", help=msg("survey_json_help"))
 
-    command("tasks", cmd_tasks, msg("tasks"))
+    s = command("tasks", cmd_tasks, msg("tasks"))
+    reference(s, 'everyday', 230,
+              en=('`ens tasks`',
+                  'The task list.'),
+              zh=('`ens tasks`',
+                  '任务清单。'))
 
     s = command("wait", cmd_wait, msg("wait_help"))
+    reference(s, 'everyday', 110,
+              en=('`ens wait [--timeout SEC]`',
+                  'Block until someone mentions you, print a notice, exit. Costs no tokens.'),
+              zh=('`ens wait [--timeout 秒]`',
+                  '阻塞到有人点了自己的名，打印通知后退出。不耗 token。'))
+    reference(s, 'advanced', 500,
+              en=('`ens wait --follow`',
+                  'Keep running and print one line per batch of mentions (for agents that can run a background task).'),
+              zh=('`ens wait --follow`',
+                  '持续运行，每来一批点名打印一行（给能运行后台任务的 agent 用）。'))
+    reference(s, 'advanced', 510,
+              en=('`ens wait --done -e <id>`',
+                  'For an onlooker: wait until the conductor posts the closing `[done]`.'),
+              zh=('`ens wait --done -e <编号>`',
+                  '给旁观者：等到指挥发出收尾的 `[done]`。'))
     s.add_argument("--timeout", type=float, metavar=msg("seconds_arg"), help=msg("timeout_help"))
     s.add_argument("--follow", action="store_true", help=msg("follow_help"))
     s.add_argument("--done", action="store_true", help=msg("done_help"))
 
     s = command("board", cmd_board, msg("board_help"))
+    reference(s, 'everyday', 240,
+              en=('`ens board [--once]`',
+                  'Live read-only board in this terminal; `q` or Ctrl-C quits.'),
+              zh=('`ens board [--once]`',
+                  '在当前终端显示实时的只读看板；按 `q` 或 Ctrl-C 退出。'))
     s.add_argument("--once", action="store_true", help=msg("once_help"))
 
     s = command("accept", cmd_accept, msg("accept_help"))
+    reference(s, 'everyday', 120,
+              en=('`ens accept E-n`',
+                  'Conductor only: accept a reported task. `--opened "<what you ran or looked at, and what you saw>"` is recorded in the acceptance post, so the user can read it on the board and in `ens show E-n`; it is accepted for any acceptance and must be at least 12 characters and more than a repeat of the task id or `done`. If the task\'s done post is under 120 seconds old (`ENSEMBLE_FAST_ACCEPT_SECONDS` changes this) and no reviewer or look member has posted on the task since, `--opened` is required: without it the command refuses, accepts nothing and says so. For a task with nothing to see, hear or use, write `--opened "nothing to open: <why>"`. The usage journal records `fast_accept` and `opened`, and `ens survey` prints how many such acceptances it found, with and without `--opened`. When no deliverable is recorded, or 10 or more tasks were accepted since it was, the output adds a line asking the conductor to record where the result is now with `ens deliverable`.'),
+              zh=('`ens accept E-n`',
+                  '只有指挥能用：验收一个已报告完成的任务。`--opened "<你运行或打开了什么，看到了什么>"` 会写进验收帖，用户在看板和 `ens show E-n` 里都能读到；任何验收都可以带，至少 12 个字符，且不能只是任务编号或 `done`。如果完成帖发出不到 120 秒（可用 `ENSEMBLE_FAST_ACCEPT_SECONDS` 调整），且之后没有审阅成员或只读成员在该任务下发过帖，就必须带 `--opened`：不带则命令拒绝、不验收，并说明原因。任务没有什么要给用户看、听或使用的，就写 `--opened "nothing to open: <原因>"`。使用记录里会写 `fast_accept` 和 `opened`，`ens survey` 会列出这类验收的个数，并分开写了和没写 `--opened` 的。还没有成果条目，或记下之后又验收了 10 个以上的任务时，输出多一行，请指挥用 `ens deliverable` 说明成果现在在哪。'))
     s.add_argument("task")
+    s.add_argument("--opened", help=msg("opened_help"))
 
     s = command("return", cmd_return, msg("return_help"))
+    reference(s, 'everyday', 130,
+              en=('`ens return E-n [--attach FILE] [reason]`',
+                  'Conductor only: send a reported task back, mentioning its owner. If the conductor already posted to that owner on the task in the last 60 seconds, the command still works and adds a line saying a return right after a post costs the member an extra turn. `--attach` works as in `ens post`.'),
+              zh=('`ens return E-n [--attach 文件] [reason]`',
+                  '只有指挥能用：打回一个已报告完成的任务，并点负责人的名。如果指挥 60 秒内刚在该任务上给负责人发过帖，命令照常执行，并多给一行，说明发帖后马上打回会让成员白多跑一轮。 `--attach` 用法同 `ens post`。'))
     s.add_argument("task")
     s.add_argument("reason", nargs="?", help=msg("reason_help"))
+    s.add_argument("--attach", action="append", metavar=msg("file_arg"), help=msg("attach_help"))
 
     s = command("drop", cmd_drop, msg("drop_help"))
+    reference(s, 'everyday', 140,
+              en=('`ens drop E-n [reason]`',
+                  'Conductor only: cancel a task that is no longer needed. Its state becomes `dropped`; the board does not count it in the progress total and it does not show as "not started". Its owner, if still present, is mentioned and told to stop. A task that is already accepted cannot be dropped.'),
+              zh=('`ens drop E-n [reason]`',
+                  '只有指挥能用：作废一个不再需要的任务。它的状态变成 `dropped`，看板的进度总数不算它，也不算在「还没人接」里；负责人还在场时会被点名，让它停手。已经接受的任务不能作废。'))
     s.add_argument("task", metavar="E-n")
     s.add_argument("reason", nargs="?", help=msg("drop_reason_help"))
 
     s = sub.add_parser("stats", help=msg("stats_help"), description=msg("stats_help"))
+    reference(s, 'advanced', 370,
+              en=('`ens stats [--bin TOKENS]`',
+                  'Show, from the delivery records in the state folder, how many deliveries and how many returns each program and model had at each conversation length (bucket width `--bin`, default 100000), and suggest a first line when returns clearly pile up. A reference only; `ens` never changes a line by itself. Works without an ensemble (see "Long conversations").'),
+              zh=('`ens stats [--bin TOKEN数]`',
+                  '按状态目录里的交付记录，列出每种程序和模型在每个对话长度档上的交付次数和打回次数（档宽 `--bin`，默认 100000），打回明显集中在某一档时给出第一道线的建议值。只是参考，`ens` 永远不自己改线。不需要有合奏（见「对话太长怎么办」）。'))
     s.add_argument("--bin", type=int, metavar=msg("tokens_arg"), help=msg("stats_bin_help"))
     s.set_defaults(func=cmd_stats)
 
     s = sub.add_parser("limits", help=msg("limits_help"), description=msg("limits_help"))
+    reference(s, 'advanced', 360,
+              en=('`ens limits`',
+                  'Show the two conversation-length reminder lines for each program and model, where each comes from (built-in base value, your `context-limits.json`, or `ENSEMBLE_CONTEXT_LIMIT`) and when it last changed. Works without an ensemble (see "Long conversations").'),
+              zh=('`ens limits`',
+                  '列出每种程序和模型现在的两道对话长度提醒线、每条线从哪来（内置基础值、你的 `context-limits.json`、`ENSEMBLE_CONTEXT_LIMIT`）和最后一次变化的时间。不需要有合奏（见「对话太长怎么办」）。'))
     s.set_defaults(func=cmd_limits)
 
     s = command("land", cmd_land, msg("land_help"))
-    s.add_argument("name")
+    reference(s, 'advanced', 460,
+              en=('`ens land name... [--at commit] [--check "cmd"] [--check-twice]`',
+                  "Conductor only: rebase a worktree member's branch if needed, check, fast-forward it in, and check again when the base moved during the check. Several names land in order, each on top of the previous one; a member that conflicts or fails the check is skipped and told to rebase. With `--at`, or when the member has uncommitted changes or committed past its latest checkpoint, it lands up to that commit from a temporary worktree while the member keeps working."),
+              zh=('`ens land name... [--at 提交] [--check "命令"] [--check-twice]`',
+                  '只有指挥能用：必要时先变基，在成员工作区检查，快进合入；检查期间基准分支前进过时合入后再检查一次。写几个名字时按顺序合入，每位都在前一位之上；冲突或检查失败的那位跳过，并点名让它变基。给了 `--at`，或成员有未提交的改动、在最近一次 checkpoint 之后又提交过时，在临时工作区里合入到那个提交为止，成员可以接着干活。'))
+    s.add_argument("name", nargs="+")
     s.add_argument("--check", help=msg("land_check_help"))
+    s.add_argument("--at", metavar=msg("commit_arg"), help=msg("land_at_help"))
+    s.add_argument("--check-twice", action="store_true", help=msg("land_twice_help"))
 
     s = command("dismiss", cmd_dismiss, msg("dismiss_help"))
+    reference(s, 'everyday', 150,
+              en=('`ens dismiss name [--force]`',
+                  "End a member's terminal."),
+              zh=('`ens dismiss name [--force]`',
+                  '结束一位成员的终端。'))
     s.add_argument("name")
     s.add_argument("--force", action="store_true", help=msg("dismiss_force_help"))
 
+    s = command("refresh", cmd_refresh, msg("refresh_help"))
+    reference(s, 'everyday', 160,
+              en=('`ens refresh [--note "…" \\| --no-note] [--user -e <ID>]`',
+                  "Replace the conductor's conversation in its own terminal without changing ensemble, for example when it has grown long. The conductor passes `--note` (or `--no-note`) as with `ens new --fresh`. You can trigger it from a terminal outside the ensemble with `--user -e <ID>`. When the conductor's turn has ended, the scribe sends `/clear` (Claude Code) or `/new` (Codex) and a first message that tells the new conversation to run `ens guide` and `ens status --carry-over`. Other programs keep their conversation."),
+              zh=('`ens refresh [--note "…" \\| --no-note] [--user -e <编号>]`',
+                  '不换合奏，在指挥自己的终端里给它换一段新对话，比如对话已经太长时。指挥要像 `ens new --fresh` 一样给 `--note`（或 `--no-note`）。你也可以在合奏外的终端用 `--user -e <编号>` 触发。指挥这一回合结束后，场记发 `/clear`（Claude Code）或 `/new`（Codex），再发第一条消息，让新对话运行 `ens guide` 和 `ens status --carry-over`。其他程序保留原对话。'))
+    s.add_argument("--user", action="store_true", help=msg("refresh_user_help"))
+    s.add_argument("--note", help=msg("new_note_help"))
+    s.add_argument("--no-note", action="store_true", help=msg("no_note_help"))
     s = command("end", cmd_end, msg("end_help"))
+    reference(s, 'everyday', 170,
+              en=('`ens end [--dismiss-all] [--user -e <ID>]`',
+                  'End the ensemble and stop delivery. Use `--dismiss-all` to dismiss every member first. If a member cannot be dismissed, for example because their worktree has uncommitted work, the command stops and the ensemble stays open. Run `--user -e <ID>` yourself from a terminal outside the ensemble to record that you ended it.'),
+              zh=('`ens end [--dismiss-all] [--user -e <编号>]`',
+                  '结束这场合奏，停止投递。加 `--dismiss-all` 会先让全部成员离场。如果有成员无法离场，例如独立工作区里有没提交的改动，命令会停下，合奏保持开放。要亲自结束，请在合奏之外的终端运行带 `--user -e <编号>` 的命令，看板会记录是用户结束的。'))
     s.add_argument("--user", action="store_true", help=msg("end_user_help"))
     s.add_argument("--dismiss-all", action="store_true", help=msg("dismiss_all_help"))
     s = command("deliver", cmd_deliver, msg("deliver_help"))
+    reference(s, 'advanced', 520,
+              en=('`ens deliver [--restart]`',
+                  'Run the delivery process in the foreground. `ens new` already starts it. With `--restart`: stop this ensemble\'s running delivery process and start a new one in the background, then print the old and the new process ID. It only looks at the process ID in `delivery.pid`, and only stops it after checking that the process really is `ens deliver`. A running delivery process keeps the code it started with; it hands over to a newly installed build by itself within a few minutes (see "Update and remove"). Use `--restart` when `ens status` says the delivery process runs an older build, or when it is stuck.'),
+              zh=('`ens deliver [--restart]`',
+                  '在前台运行投递进程。`ens new` 已经会启动它。加 `--restart` 则：结束这场合奏正在运行的投递进程，在后台起一个新的，并打印旧、新进程号。它只看 `delivery.pid` 里的进程号，并且先核对那个进程确实是 `ens deliver` 才会结束它。正在运行的投递进程用的是它启动时的代码；装了新版本后，它会在几分钟内自己交给新版本（见「更新和卸载」）。`ens status` 说投递进程跑的是旧版本，或者它卡住时，用 `--restart`。'))
     s.add_argument("--restart", action="store_true", help=msg("deliver_restart_help"))
     return p
 
@@ -1203,6 +2162,17 @@ def _build_notice(invocation, args) -> None:
         print(f"ens: {line}", file=sys.stderr)
 
 
+def _default_language() -> str:
+    """Output language when the command names none: ENSEMBLE_LANG, then the language set for new
+    ensembles (ens settings --default), then the system language."""
+    if os.environ.get("ENSEMBLE_LANG", "").strip():
+        return environment_language()
+    try:
+        return settings.option(None, "lang") or environment_language()
+    except EnsembleError:
+        return environment_language()
+
+
 def main(argv: list[str] | None = None) -> int:
     from . import conductor_activity
 
@@ -1219,7 +2189,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run = (getattr(args, "dry_run", False) or (args.func is cmd_survey and args.pending)
                    or (args.func is cmd_status and args.read_only))
         activity = [] if dry_run else conductor_activity.record(_terminal())
-        with using_language(getattr(args, "lang", None) or environment_language()):
+        with using_language(getattr(args, "lang", None) or _default_language()):
             try:
                 if args.func is cmd_wait:
                     with conductor_activity.hold_wait(activity, follow=args.follow):

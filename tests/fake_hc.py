@@ -56,6 +56,9 @@ def main():
                 terms[addr] = {"address": addr, "name": name, "cwd": cwd, "labels": labels, "argv": program,
                                "screen": st.pop("screen", None), "state": "live", "status": st.get("initial_status"), "turn": 0,
                                "records": st.get("initial_records", {}), "foreground": st.get("foreground", {})}
+                # run_exits：新终端的程序刚起来就退出（比如 codex 恢复会话时报错），只作用于下一次 run
+                if exited := st.pop("run_exits", None):
+                    terms[addr].update(state="finished", exit_code=exited["exit_code"], screen=exited["screen"])
                 out = {"address": addr, "name": name, "state": "live", "turn": 0}
         elif cmd in ("get", "label", "send", "read", "keys", "kill", "rm"):
             target = [a for a in argv[1:] if not a.startswith("--")][0]

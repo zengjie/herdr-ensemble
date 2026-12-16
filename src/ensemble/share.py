@@ -62,7 +62,9 @@ def render(staff, title, subtitle, page=0, beat=0, scrolling=False, covered=Fals
     clef = (modinstall._source() / "assets/mark-clef.svg").read_text(encoding="utf-8")
     clef = clef.replace('width="24" height="24"', 'width="140" height="140"').replace("currentColor", "#98999b")
     frames = []
-    for i, ((pos, state, _), (_, beats, _, first)) in enumerate(zip(staff, play.score(staff))):
+    notes = play.score(staff)
+    for i, ((pos, state, *_), (_, beats, _, first, rest)) in enumerate(zip(staff, notes)):
+        beat += rest
         row, col = divmod(i, 16)
         base = (400 if scrolling else 316) + row * 200 + (92 if len(staff) <= 16 else 0)
         if covered:
@@ -79,7 +81,10 @@ def render(staff, title, subtitle, page=0, beat=0, scrolling=False, covered=Fals
             top = base - 134 if beats == 0.5 else y - 64
             svg.append(f'<path d="M{x+10} {y}V{top}" stroke="{color}" stroke-width="4"/>')
             if beats == 0.5 and first:
-                n = sum(s == "accepted" for _, s, _ in staff[i:i+4])
+                n = 1  # 横梁连起这一组里接着的八分音符，最多四个
+                while (n < 4 and i + n < len(notes) and staff[i + n].state == "accepted"
+                       and notes[i + n].beats == 0.5 and not notes[i + n].first):
+                    n += 1
                 svg.append(f'<path d="M{x+8} {top}h{max(18,52*(n-1)+4)}" stroke="{color}" stroke-width="10"/>')
         fill = color if beats <= 1 else "#101114"
         svg.append(f'<ellipse cx="{x}" cy="{y}" rx="11" ry="7" transform="rotate(-22 {x} {y})" '
@@ -198,7 +203,7 @@ def _renderer_error(exc):
 
 def _scored(e, path, instrument, options, folder, staff, title, subtitle, midi, motif):
     cover, tracks = soundtrack.takes(e, folder, midi, options, lambda: swift(folder, instrument, "wav"), motif)
-    length = sum(beats for _, beats, _, _ in play.score(staff)) * 60 / play.TEMPO
+    length = sum(n.beats + n.rest for n in play.score(staff)) * 60 / play.TEMPO
     videos = []
     for i, track in tracks:
         take = folder / str(i)

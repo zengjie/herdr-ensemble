@@ -164,7 +164,7 @@ def test_status_shows_context_for_claude_and_dash_for_other_programs(w, home):
     sid = w.members()["dev"]["session_id"]
     claude_session(home, sid, [assistant("m1", (2, 120000, 3000)), assistant("m2", (2, 120000, 3000))])
     rows = status_rows(w)
-    assert "上下文" in w.ok("status").splitlines()[4]
+    assert "上下文" in w.ok("status").splitlines()[5]
     assert rows["dev"].rstrip().endswith("123k 2次")
     assert rows["other"].rstrip().endswith("-") and rows["conductor"].rstrip().endswith("-")
 

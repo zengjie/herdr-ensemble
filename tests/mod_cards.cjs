@@ -23,7 +23,7 @@ const now = Date.parse("2026-12-13T10:10:00Z");
 Date.now = () => now;
 let respond = () => { throw Error("timeout"); };
 const Board = vm.runInNewContext(source + "\nEnsembleBoard", {
-  Date, View: class {}, checking: () => false, div: element, svg: element, v_flex: element, h_flex: element,
+  Date, View: class {}, checking: () => false, props: () => ({}), div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, TextView: { markdown: element },
   async exec(cmd, args) { calls.push([cmd, ...args]); return respond(); },
 });
@@ -183,6 +183,25 @@ async function test() {
     assert.ok(labels.includes(lang === "en" ? "Left out" : "不做的部分"));
   }
 
+  // The goal comes first; a latest request that differs gets its own line. An old scope without a goal shows one line.
+  for (const lang of ["en", "zh"]) {
+    const s = board(lang);
+    const scope = { request: "keep going", done_when: "Playable", left_out: "nothing", updated_at: "2026-12-13 10:00:00" };
+    s.meta.scope = { ...scope, goal: "Make the game" };
+    labels.length = 0;
+    s.scopeView({});
+    const goal = lang === "en" ? "User goal" : "用户的目标", latest = lang === "en" ? "Latest request" : "最近的要求";
+    assert.ok(labels.indexOf(goal) >= 0 && labels.indexOf(goal) < labels.indexOf(latest));
+    s.meta.scope = { ...scope, request: "Make the game", goal: "Make the game" };
+    labels.length = 0;
+    s.scopeView({});
+    assert.ok(!labels.includes(latest) && !labels.includes(goal));
+    delete s.meta.scope.goal;
+    labels.length = 0;
+    s.scopeView({});
+    assert.ok(!labels.includes(latest) && labels.includes(lang === "en" ? "User request" : "用户原话"));
+  }
+
   // Execute the actual shell dispatcher with a missing shim and a shim that fails after writing.
   const [cmd, ...args] = calls[1];
   const root = process.argv[2], log = path.join(root, "calls"), shim = args[4];
@@ -193,5 +212,27 @@ async function test() {
   fs.writeFileSync(shim, '#!/bin/sh\necho shim >> "$ENSEMBLE_STATE_DIR/calls"\nexit 1\n', { mode: 0o755 });
   assert.equal(run(), 1);
   assert.equal(fs.readFileSync(log, "utf8"), "path\nshim\n");
+
+  // Attachments: one row per file under the post, a click opens it; files outside notes/ of the state root are not drawn.
+  for (const lang of ["en", "zh"]) {
+    const a = board(lang);
+    const stored = `${root}/1217-0000-abcd/notes/E-1-dev-5.log`;
+    const p = { seq: 5, agent: "dev", text: `@conductor [done] ok\n\nAttachment: ${stored} (1.5 KB)`,
+      attachments: [{ path: stored, name: "pytest.log", size: 1536 }, { path: "/etc/passwd", name: "passwd", size: 10 }] };
+    labels.length = 0;
+    clicks.clear();
+    const rows = a.attachmentRows({}, p);
+    assert.equal(rows.length, 1);
+    assert.ok(labels.includes(lang === "en" ? "Attachment pytest.log · 1.5 KB" : "附件 pytest.log · 1.5 KB"));
+    const opens = calls.length;
+    clicks.get("pf-5-0")({}, cx);
+    assert.deepEqual(calls.slice(opens), [["open", stored]]);
+  }
+  const strip = vm.runInNewContext(source + "\nstripAttachments", {
+    Date, View: class {}, checking: () => false, div: element, svg: element, v_flex: element, h_flex: element,
+    Input: { new: element }, TextView: { markdown: element }, exec: async () => {},
+  });
+  assert.equal(strip("done\n\n附件：/s/notes/a.md（1 B）", [{ path: "/s/notes/a.md" }]), "done");
+  assert.equal(strip("done", undefined), "done");
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });

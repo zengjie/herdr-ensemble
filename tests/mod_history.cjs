@@ -202,6 +202,7 @@ const Board = vm.runInNewContext(source + "\nEnsembleBoard", {
   },
   View: class {}, div: element, v_flex: element, h_flex: element, svg: element,
   Input: { new: element }, InputState: { new: input }, ScrollHandle: { new: scroll },
+  Textarea: { new: element }, TextareaState: { new: (o) => Object.assign(input(o), { set_auto_grow() {} }) },
   TextView: { markdown(id, text) { bodies.set(id, text); return element(); } },
   checking: () => false, props: () => props, theme: () => ({}),
   agents: () => [], terminals: () => boardTerms,
@@ -244,6 +245,7 @@ async function startupAndHiddenBoard() {
   watched = deferred();
   const start = performance.now();
   b.init({}, lifecycle);
+  b.tab = "feed"; b.feedAll = true; // 打开时默认是概览、动态默认折叠日常帖子；这里量的是逐条显示的帖子流
   b.render(lifecycle);
   assert.ok(!bodies.has("p-700-body"));
   const change = await watched.promise;

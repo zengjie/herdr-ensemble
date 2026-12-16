@@ -189,7 +189,8 @@ def captions(e, data, staff, no_title, no_danmaku):
         # Only count return events. Never interpolate the post text.
         returns = Counter(p.get("task") for p in e.posts() if p.get("kind") == "return") if zh else {}
         dropped = sum(t["state"] == "dropped" for t in data["tasks"])
-        for i, ((_, state, key), (_, beats, _, _)) in enumerate(zip(staff, play.score(staff))):
+        for i, ((_, state, key, *_), (_, beats, _, _, rest)) in enumerate(zip(staff, play.score(staff))):
+            now += rest * 60 / play.TEMPO
             start = now
             now += beats * 60 / play.TEMPO
             # Avoid crowding the six lanes. In fast runs, show every other eighth note.
@@ -210,7 +211,7 @@ def captions(e, data, staff, no_title, no_danmaku):
                     line = f"好家伙，退回{count}次的名场面"
                 elif i == 0:
                     line = "前排！火钳刘明"
-                elif any(returns.get(k) for _, _, k in staff[i+1:i+3]) and "前方高能" not in recent:
+                elif any(returns.get(n.id) for n in staff[i+1:i+3]) and "前方高能" not in recent:
                     line = "前方高能"
                 elif dropped:
                     line = f"跳过的{dropped}个？下次一定"

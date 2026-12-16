@@ -79,6 +79,7 @@ class World:
         monkeypatch.setenv("FAKE_HC_STATE", str(self.hc_state))
         monkeypatch.setenv("ENSEMBLE_NO_DELIVERY", "1")
         monkeypatch.setenv("ENSEMBLE_TRUST_WAIT", "0")
+        monkeypatch.setenv("ENSEMBLE_MODEL_WAIT", "0")
         monkeypatch.delenv("ENSEMBLE_ID", raising=False)
         monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
         monkeypatch.chdir(self.workdir)
@@ -169,6 +170,8 @@ class World:
 
 @pytest.fixture
 def w(tmp_path, monkeypatch, capsys):
+    # 快速验收的拒绝只在 test_nudges.py 里测；其余测试一交付就验收，不该被它挡住。
+    monkeypatch.setenv("ENSEMBLE_FAST_ACCEPT_SECONDS", "0")
     return World(tmp_path, monkeypatch, capsys)
 
 
@@ -187,7 +190,17 @@ def pytest_configure(config):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
-    """检查当场测试的子进程，连已被系统接管的孤儿也能认出来。"""
+    """检查当场测试的子进程，连已被系统接管的孤儿也能认出来。
+
+    用 pytest-xdist 并行跑时，测试都在工作进程里跑，每个工作进程有自己的标记，各自检查自己的子进程，
+    查到的残留经 workeroutput 交给主进程（见 pytest_testnodedown）。主进程只调度、不跑测试，
+    它的子进程就是还没退出的工作进程，所以主进程不再查，只报告工作进程交回来的结果。
+    """
+    if session.config.pluginmanager.get_plugin("dsession") is not None:
+        leaked = getattr(session.config, "_leaked_children", [])
+        if leaked:
+            _report_leak(session, "\n".join(leaked))
+        return
     marker = f"ENSEMBLE_PYTEST_RUN={session.config._process_marker}"
     with subprocess.Popen(["ps", "eww", "-U", str(os.getuid()), "-o", "pid=,ppid=,command="],
                           stdout=subprocess.PIPE, text=True, errors="replace") as ps:
@@ -221,10 +234,27 @@ def pytest_sessionfinish(session, exitstatus):
         pids = ",".join(map(str, sorted(children)))
         commands = subprocess.run(["ps", "-ww", "-p", pids, "-o", "pid=,command="],
                                   capture_output=True, text=True, errors="replace").stdout.strip()
-        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-        if reporter:
-            reporter.write_sep("=", "测试留下了子进程")
-            reporter.write_line(commands or f"进程号 {pids}（检查命令行前已退出）")
-        else:
-            print(f"测试留下了子进程\n{commands or pids}", file=sys.stderr)
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        text = commands or f"进程号 {pids}（检查命令行前已退出）"
+        workeroutput = getattr(session.config, "workeroutput", None)
+        if workeroutput is not None:  # xdist 的工作进程：交给主进程报告
+            workeroutput["leaked_children"] = text
+        _report_leak(session, text)
+
+
+def _report_leak(session, text):
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter:
+        reporter.write_sep("=", "测试留下了子进程")
+        reporter.write_line(text)
+    else:
+        print(f"测试留下了子进程\n{text}", file=sys.stderr)
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """xdist 的主进程收到工作进程结束的消息：记下它查到的残留子进程，会话结束时一起报告。"""
+    leaked = getattr(node, "workeroutput", {}).get("leaked_children")
+    if leaked:
+        config = node.config
+        config._leaked_children = getattr(config, "_leaked_children", []) + [leaked]

@@ -29,11 +29,15 @@ def test_scope_is_verbatim_and_changes_are_public(w):
     w.ok("scope", *args)
     post, = w.board()
     assert post["kind"] == "scope" and post["mentions"] == [] and request in post["text"]
-    assert "Art missing" in w.ok("status") and request not in w.ok("scope")
+    # the goal keeps the user's first words; the new request is the latest one
+    assert "Art missing" in w.ok("status") and "Latest request: Include @unknown" in w.ok("scope")
+    assert request in w.ok("scope")
     term = w.add("dev")
     prompt = w.calls("run")[0]["argv"][-1]
     assert "Ensemble done when: New criteria" in prompt
-    assert "Art missing" not in prompt and "@unknown" not in prompt
+    assert "Art missing" not in prompt
+    assert "The user's goal: Keep @all including resources." in prompt
+    assert "The user's latest request: Include @unknown" in prompt
     assert w.ens("scope", *args, term=term)[0]
     assert len(w.board()) == 2
 
@@ -98,3 +102,54 @@ def test_scope_confirm_preserves_the_three_fields_and_refreshes_timestamp(w, mon
     assert post["kind"] == "scope" and post["mentions"] == []
     assert post["seq"] == after["updated_seq"] and post["seq"] > before["updated_seq"]
     assert post["scope"]["updated_at"] == after["updated_at"]
+
+
+def test_request_leaves_the_goal_and_goal_changes_it(w):
+    w.ok("new", "Test", "--lang", "en", "--request", "Build the whole game", "--done-when", "Playable",
+         "--left-out", "nothing")
+    assert "User request: Build the whole game" in w.ok("status") and "Latest request" not in w.ok("status")
+    w.ok("scope", "--request", "please continue", "--done-when", "Level 2", "--left-out", "nothing")
+    for text in (w.ok("scope"), w.ok("status"), w.board()[-1]["text"]):
+        assert "User goal: Build the whole game\nLatest request: please continue\nDone when: Level 2" in text
+    assert meta_scope(w)["goal"] == "Build the whole game"
+    w.ok("scope", "--request", "again", "--done-when", "Level 3", "--left-out", "nothing")
+    assert "User goal: Build the whole game\nLatest request: again" in w.ok("scope")
+    # a request equal to the goal shows one line again
+    w.ok("scope", "--request", "Build the whole game", "--done-when", "x", "--left-out", "nothing")
+    assert "User request: Build the whole game\nDone when" in w.ok("scope")
+    w.ok("scope", "--goal", "Ship the demo", "--request", "go on", "--done-when", "x", "--left-out", "nothing")
+    assert "User goal: Ship the demo\nLatest request: go on" in w.ok("scope")
+    assert w.ens("scope", "--goal", "alone")[0]
+    term = w.add("dev")
+    prompt = w.calls("run")[0]["argv"][-1]
+    assert "The user's goal: Ship the demo\nThe user's latest request: go on" in prompt
+
+
+def test_old_scope_request_becomes_the_goal(w):
+    w.ok("new", "Test", "--lang", "en", "--request", "Old words", "--done-when", "Done", "--left-out", "nothing")
+    ens = store.Ensemble(w.dir)
+    meta = ens.meta()
+    del meta["scope"]["goal"]
+    ens.save_meta(meta)
+    assert "User request: Old words" in w.ok("scope")
+    w.ok("scope", "--request", "More", "--done-when", "Done", "--left-out", "nothing")
+    assert "User goal: Old words\nLatest request: More" in w.ok("scope")
+
+
+def test_scope_title_renames_the_ensemble(w):
+    w.ok("new", "Phase zero", "--lang", "en", "--request", "Goal", "--done-when", "Done", "--left-out", "nothing")
+    assert "Phase one" in w.ok("scope", "--title", "Phase one")
+    assert "Phase one" in w.ok("status").splitlines()[0] and not w.board()
+    assert w.ens("scope", "--title", "Nope", term="t9")[0]
+    assert w.ens("scope", "--title", "x", "--confirm")[0]
+
+
+def test_left_out_question_shows_goal_then_latest_request(w):
+    w.ok("new", "Test", "--lang", "en", "--request", "Make a snake game", "--done-when", "Done", "--left-out", "nothing")
+    w.ok("scope", "--request", "go", "--done-when", "Done", "--left-out", "Skip sound")
+    question, = [p for p in w.board() if p.get("kind") == "question"]
+    assert "Make a snake game (latest request: go)" in question["text"]
+
+
+def meta_scope(w):
+    return store.Ensemble(w.dir).meta()["scope"]

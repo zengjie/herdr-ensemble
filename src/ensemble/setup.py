@@ -33,6 +33,7 @@ Reply to the user in the language they write in. When you run `ens new`, pass th
 If the task is empty, ask the user what they want done before you start.
 If the shell cannot find `ens`, use `~/.local/bin/ens` for every `ens` command. If that file is missing too, stop and tell the user to install it with `{install}`; the task waits until `ens guide` runs.
 If `ens guide` ends with a list of problems, resolve them before `ens new`. A sandbox that blocks `ens` is resolved by asking the user to approve running `ens` outside it.
+If the user asks for a new ensemble while one is open, run `ens new --fresh` in your own terminal. Never start another terminal to run `ens` commands.
 """
 INSTALL = "uv tool install git+https://github.com/zengjie/herdr-ensemble"
 

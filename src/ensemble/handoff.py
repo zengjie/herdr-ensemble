@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from . import agents, ops, roles, rules, workspace
+from . import agents, memory, ops, roles, rules, workspace
 from .hc import Hc, HcError
 from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError, leading_tag
@@ -128,7 +128,8 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         message = rules.first_message(title=meta["title"], name=name, task=task["id"],
                                       seq=None if accepted else seq, branch=m.get("branch"), scope=meta.get("scope"),
                                       brief=agent_msg("accepted_wait") if accepted else brief,
-                                      shared_editor=ops.shares_workspace_for_editing(new, meta["cwd"]))
+                                      shared_editor=ops.shares_workspace_for_editing(new, meta["cwd"]),
+                                      carried=memory.member_lines(e))
         if note:
             message += agent_msg("handoff_intro", handoff["seq"], handoff["text"].strip(), old_task)
             if accepted:
@@ -216,6 +217,8 @@ def recap(e: Ensemble) -> str:
         out += [source, ops.scope_text(scope)]
     else:
         out.append(msg("recap_scope_missing"))
+
+    out += memory.recap_lines(e, posts)
 
     asked = ops.questions(posts, include_answered=True)
     pending = {q: p for q, p in asked.items() if "answer" not in p}

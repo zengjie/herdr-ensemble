@@ -14,21 +14,22 @@ import sys
 import threading
 import time
 
-from . import build, conductor_activity, context, limits, ops, rules, stall, stopped, survey, wait, watch
+from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
 
-AVAILABLE = ("idle", "done")
+# error：回合因报错结束（连接断了、限流）。打进去一行通知就会开始新回合，和 idle 一样送。
+AVAILABLE = ("idle", "done", "error")
 RETRY_AFTER_TIMEOUT = 15
 RETRY_AFTER_PROGRESS = 60
 # hc send 报 started=false（几秒内没变成 working）时，多久后重发；之后每次加倍，最多到上限。
 RETRY_UNSTARTED = 30
 RETRY_UNSTARTED_MAX = 240
+# 送出几次都没开始干活（首次加三次重发）就告诉指挥这位成员收不到通知；终端没了或程序退出了立即告诉。
+UNREACHABLE_AFTER_TRIES = 4
 SCOPE_CONFIRM_COOLDOWN = 24 * 60 * 60
-USER_QUESTION_AFTER = 2 * 60 * 60
-USER_QUESTION_TASKS = 10
-USER_QUESTION_POSTS = 100
+# 「该问问用户了」的时间、帖子数、任务数，和别的场记阈值一样在 settings.OPTIONS 里
 # 多久看一次磁盘上装的 ens 换没换版本；换了就把投递交给新版本的进程。
 BUILD_CHECK = 180
 # 没有 delivery.json 的合奏（这个功能之前起的）：建了多久以上，才把这次启动当成换了版本。
@@ -44,7 +45,7 @@ def _floor(member: dict) -> int:
 def pending_send(member: dict) -> dict | None:
     attempt = member.get("pending_send")
     if (attempt and not member["dismissed"] and attempt["terminal"] == member["terminal"]
-            and attempt["seq"] > _floor(member)):
+            and attempt["seq"] > _floor(member) and attempt["seq"] not in ops.shown_mentions(member)):
         return attempt
     return None
 
@@ -69,6 +70,27 @@ def _agy_answered(member: dict, info: dict) -> bool:
 
 
 class Delivery:
+    # 场记用的几个时间和数量：从设置里读（ens settings，环境变量仍然优先），每次用到时读，界面上改了不用重启投递进程
+    @property
+    def _stall_after(self) -> float:
+        return float(settings.option(self.ens, "stall_after"))
+
+    @property
+    def _conductor_work_after(self) -> float:
+        return float(settings.option(self.ens, "conductor_work_after"))
+
+    @property
+    def _user_question_after(self) -> float:
+        return float(settings.option(self.ens, "user_question_after"))
+
+    @property
+    def _user_question_tasks(self) -> int:
+        return int(settings.option(self.ens, "user_question_tasks"))
+
+    @property
+    def _user_question_posts(self) -> int:
+        return int(settings.option(self.ens, "user_question_posts"))
+
     def __init__(self, ens: Ensemble, hc: Hc, recheck: float = 3.0):
         self.ens, self.hc = ens, hc
         self.lang = ens.meta().get("lang", "zh")
@@ -79,7 +101,6 @@ class Delivery:
         self._startup_checks: dict[str, tuple[str, float]] = {}
         self.wait_grace = float(os.environ.get("ENSEMBLE_WAIT_GRACE", "45"))
 
-        self._stall_after = float(os.environ.get("ENSEMBLE_STALL_AFTER", stall.INTERVAL))
         self._next_stall = None
         self._history = stall.History()
         self._sleep_size = 0
@@ -87,20 +108,18 @@ class Delivery:
         self._next_stopped = 0.0
         self._next_context = None
         self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
-        self._conductor_work_after = float(os.environ.get("ENSEMBLE_CONDUCTOR_WORK_AFTER", "600"))
         self._working_since: float | None = None
         self._conductor_turn: int | None = None
         self._reminded_activity: int | None = None
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
-        self._user_question_after = float(os.environ.get("ENSEMBLE_USER_QUESTION_AFTER", USER_QUESTION_AFTER))
-        self._user_question_tasks = int(os.environ.get("ENSEMBLE_USER_QUESTION_TASKS", USER_QUESTION_TASKS))
-        self._user_question_posts = int(os.environ.get("ENSEMBLE_USER_QUESTION_POSTS", USER_QUESTION_POSTS))
         self._user_question_board_size = None
         self._user_question_recheck_at: float | None = None
         self._label_conflicts: set[tuple[str, str, str]] = set()
         self._unconfirmed: dict[str, tuple[str, int]] = {}  # 成员 -> 送出但它没开始干活的（终端, seq）
         self._failed_build: str | None = None  # 试过起不来的新版本，只记一次日志
+        # 已告诉指挥收不到通知的成员；投递进程重启后从名册里的 unreachable 记录恢复。
+        self._unreachable: set[str] = {name for name, m in ens.members().items() if m.get("unreachable")}
 
     def check_guide(self, previous: dict | None, running: str) -> None:
         """换了版本后第一次启动时调用：指挥说明和指挥上次读的不一样，就给指挥发一条提醒，每个版本一条。"""
@@ -270,12 +289,15 @@ class Delivery:
             reset_at, reset_seq = started, 0
             for post in posts:
                 kind = post.get("kind")
-                # Scope proposals also open questions, but only explicit asks reset this clock.
-                asked = kind == "question" and post["agent"] == CONDUCTOR and "left_out" not in post
-                if asked or kind in ("answer", "user_question_reminder"):
+                # The scribe sees contact with the user only through the board: an explicit ens ask, an answer from
+                # the user, and a scope update by the conductor (request, goal, confirm), which is how this user's
+                # chat answers get recorded. Scope proposals also open questions, but those are not explicit asks.
+                contact = ((kind == "question" and post["agent"] == CONDUCTOR and "left_out" not in post)
+                           or kind == "answer" or (kind == "scope" and post["agent"] == CONDUCTOR))
+                if contact or kind == "user_question_reminder":
                     stamp = survey._timestamp(post.get("reminded_at", post["time"]))
                     if stamp is not None:
-                        if asked:
+                        if contact:
                             asked_at, asked_seq = stamp, post["seq"]
                         reset_at, reset_seq = max(reset_at, stamp), post["seq"]
             if now < reset_at + self._user_question_after:
@@ -289,7 +311,8 @@ class Delivery:
 
             hours, minutes = divmod(int((now - asked_at) / 60), 60)
             count = sum(p["seq"] > asked_seq for p in task_events)
-            since = "your last ens ask" if asked_seq else "the ensemble started, and you have yet to run ens ask"
+            since = ("your last recorded contact with the user" if asked_seq
+                     else "the ensemble started, and you have yet to record any contact with the user")
             text = (f"@{CONDUCTOR} The board shows {count} task acceptances or returns in the "
                     f"{hours}h {minutes}m since {since}. "
                     "Check whether an open task, ticket or repeatedly returned task needs a threshold, a choice, an approval "
@@ -379,7 +402,7 @@ class Delivery:
 
     def check_stopped(self, now: float, conductor_info: dict | None) -> None:
         """成员结束回合却没交付：先在它的终端里提醒一次，仍不恢复再告诉指挥。条件见 stopped.py。"""
-        _, _, interval = stopped.settings()
+        _, _, interval = stopped.settings(self.ens)
         if now < self._next_stopped:
             return
         self._next_stopped = now + interval
@@ -394,14 +417,21 @@ class Delivery:
             except HcError:
                 continue
             task = None
-            if (info and matches_member(info, self.ens.id, name, m) and stopped.idle_state(info)
-                    and not wait.waiter_alive(m)):
-                task = stopped.undelivered_task(self.ens, name, m, tasks)
+            state = stopped.idle_state(info)
+            if (info and matches_member(info, self.ens.id, name, m) and state
+                    and not wait.waiter_alive(m) and not self._model_rejected(name, m, info)):
+                task = stopped.undelivered_task(self.ens, name, m, tasks, error=state == "error")
             rec, action = stopped.observe(self.ens, name, m, info, task, now)
             if rec != m.get("stopped"):
                 self._save_stopped(name, m, rec)
             if action:
                 self._stopped_action(name, m, rec, action, now)
+
+    def _model_rejected(self, name: str, m: dict, info: dict) -> bool:
+        """Codex 拒了启动时指定的模型（也报 error）：留给 ens add、ens model 和 ens status 处理，不送通知。"""
+        if (info.get("status") or {}).get("state") != "error":
+            return False
+        return ops.role_model_error(self.hc, dict(m, name=name), info) is not None
 
     def _save_stopped(self, name: str, seen: dict, rec: dict | None) -> bool:
         with self.ens.lock():
@@ -418,15 +448,23 @@ class Delivery:
 
     def _stopped_action(self, name: str, m: dict, rec: dict, action: str, now: float) -> None:
         task = rec["task"]
+        error = bool(rec.get("error"))
         if action == "nudge":
+            notice = agent_msg("notice_stopped_error" if error else "notice_stopped", task)
             try:
-                self.hc.send(m["terminal"], agent_msg("notice_pushed") + agent_msg("notice_stopped", task))
+                self.hc.send(m["terminal"], agent_msg("notice_pushed") + notice)
             except HcError as err:
                 log(msg("delivery_failed", name, m["terminal"], err.kind))
                 return
-            log(msg("stopped_nudged", name, m["terminal"], task))
+            log(msg("stopped_error_nudged" if error else "stopped_nudged", name, m["terminal"], task))
             self._save_stopped(name, m, {**rec, "nudged_at": now})
             return
+        line = None
+        if error:
+            try:
+                line = stopped.last_line(self.hc.screen(m["terminal"])) or "-"
+            except HcError:
+                line = "-"
         with self.ens.lock(), using_language(self.lang):
             members = self.ens.members()
             current = members.get(name)
@@ -434,8 +472,9 @@ class Delivery:
                     or current.get("stopped") != rec or current["terminal"] != m["terminal"]):
                 return
             hhmm = time.strftime("%H:%M", time.localtime(rec["nudged_at"]))
-            ops._append(self.ens, members, msg("scribe"),
-                        f"@{CONDUCTOR} [stall] " + msg("stopped_report", name, task, hhmm), kind="stopped", task=task)
+            text = (msg("stopped_error_report", name, task, hhmm, line) if error
+                    else msg("stopped_report", name, task, hhmm))
+            ops._append(self.ens, members, msg("scribe"), f"@{CONDUCTOR} [stall] " + text, kind="stopped", task=task)
             current["stopped"] = {**rec, "reported": True}
             self.ens.save_members(members)
 
@@ -552,12 +591,23 @@ class Delivery:
         self.deliver_once(stop_notice=loss["seq"])
         return True
 
+    def stop_for_conductor_move(self, conductor: str) -> bool:
+        """指挥的终端记录换掉了（ens new --fresh --keep-old 清空它，或别的终端接任）：送完离开通知就退出。"""
+        current = self.ens.members()[CONDUCTOR]["terminal"]
+        if current == conductor:
+            return False
+        loss = None if current else ops.conductor_loss(self.ens.posts(), current)
+        if loss is not None:
+            self.deliver_once(stop_notice=loss["seq"])
+        return True
+
     def deliver_once(self, *, stop_notice: int | None = None) -> int:
         """检查一轮，返回送出的通知条数。"""
         if stop_notice is None:
             self.check_scope()
         self._read_new_posts()
         self._log_confirmed()
+        self._check_reachable()
         if not self._mentions:
             return 0
         members = self.ens.members()
@@ -568,7 +618,9 @@ class Delivery:
                 continue
             floor = _floor(m)
             floors.append(floor)
-            pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name]
+            shown = ops.shown_mentions(m)
+            pending = [p for p in self._mentions if p["seq"] > floor and name in p["mentions"] and p["agent"] != name
+                       and p["seq"] not in shown]
             if not pending:
                 continue
             stopping = stop_notice is not None and any(p["seq"] == stop_notice for p in pending)
@@ -616,9 +668,15 @@ class Delivery:
         except HcError as err:
             log(msg("delivery_lookup", name, terminal, err.kind))
             return False
+        if not stopping and (info is None or (info.get("state") != "live"
+                                              and matches_member(info, self.ens.id, name, m))):
+            self._report_unreachable(name, m, pending, None, info)
+            return False
         if not info or not matches_member(info, self.ens.id, name, m):
             return False
         if not self._available(m, info, urgent=any(p["urgent"] for p in pending), stopping=stopping):
+            return False
+        if self._model_rejected(name, m, info):
             return False
         state = (info.get("status") or {}).get("state")
         turn = info.get("turn")
@@ -629,7 +687,7 @@ class Delivery:
                     or any(current[key] != m[key] for key in ("terminal", "agent", "launched"))):
                 return False
             floor = _floor(current)
-            pending = [p for p in pending if p["seq"] > floor]
+            pending = [p for p in pending if p["seq"] > floor and p["seq"] not in ops.shown_mentions(current)]
             if not pending:
                 return False
             if stopping:
@@ -657,7 +715,7 @@ class Delivery:
             attempt = {"terminal": terminal, "seq": top, "turn": turn, "state": state,
                        "retry_at": now + SEND_TIMEOUT + RETRY_AFTER_TIMEOUT,
                        "retry_by": now + SEND_TIMEOUT + RETRY_AFTER_PROGRESS,
-                       "tries": (prior or {}).get("tries", 0) + 1}
+                       "tries": (prior or {}).get("tries", 0) + 1, "since": (prior or {}).get("since", now)}
             current["pending_send"] = attempt
             self.ens.save_members(members)
         text = agent_msg("notice_pushed") + rules.notice(pending)
@@ -698,17 +756,80 @@ class Delivery:
         if unstarted:
             self._unconfirmed[name] = (terminal, top)
             log(msg("notice_unstarted", name, terminal, seqs, delay))
+            if attempt["tries"] >= UNREACHABLE_AFTER_TRIES and name != CONDUCTOR:
+                self._report_unreachable(name, m, pending, attempt, None)
             return True
         self._unconfirmed.pop(name, None)
         log(msg("notified", name, terminal, seqs))
         return True
 
+    def _report_unreachable(self, name: str, m: dict, pending: list[dict], attempt: dict | None,
+                            info: dict | None) -> None:
+        """成员收不到通知时，点指挥的名发一帖；同一位成员、同一个终端，恢复之前只发一次。
+
+        attempt 不为空：送出多次都没开始干活。否则：终端不在了（info 为 None）或程序已退出。
+        """
+        if name == CONDUCTOR or m.get("unreachable", {}).get("terminal") == m["terminal"]:
+            return
+        terminal = m["terminal"]
+        with self.ens.lock(), using_language(self.lang):
+            members = self.ens.members()
+            current = members.get(name)
+            if (self.ens.meta().get("ended") or not current or current["dismissed"]
+                    or current["terminal"] != terminal
+                    or (current.get("unreachable") or {}).get("terminal") == terminal):
+                return
+            waiting = [p for p in pending if p["seq"] > _floor(current) and p["seq"] not in ops.shown_mentions(current)]
+            if not waiting:
+                return
+            if attempt is not None:
+                since = attempt.get("since") or time.time()
+                reason = msg("unreachable_silent", attempt["tries"])
+            else:
+                since = time.time()
+                reason = (msg("terminal_gone") if info is None
+                          else msg("unreachable_exited", info.get("exit_code") if info.get("exit_code") is not None else "-"))
+            hhmm = time.strftime("%H:%M", time.localtime(since))
+            text = f"@{CONDUCTOR} [stall] " + msg("unreachable_report", name, hhmm, reason, len(waiting))
+            post = ops._append(self.ens, members, msg("scribe"), text, kind="unreachable", member=name)
+            current["unreachable"] = {"terminal": terminal, "since": since, "seq": waiting[-1]["seq"],
+                                      "reason": "silent" if attempt is not None else "gone", "post": post["seq"]}
+            self.ens.save_members(members)
+        self._unreachable.add(name)
+        log(msg("unreachable_logged", name, terminal, post["seq"]))
+
+    def _check_reachable(self) -> None:
+        """收不到通知的成员读到了帖子或确认收到通知后，去掉记录；换了终端或离场时也去掉。"""
+        if not self._unreachable:
+            return
+        with self.ens.lock():
+            members = self.ens.members()
+            changed = False
+            for name in list(self._unreachable):
+                m = members.get(name)
+                flag = (m or {}).get("unreachable")
+                if not flag:
+                    self._unreachable.discard(name)
+                    continue
+                if m["dismissed"] or m["terminal"] != flag["terminal"]:
+                    m.pop("unreachable")
+                elif _floor(m) >= flag["seq"]:
+                    m.pop("unreachable")
+                    log(msg("reachable_again", name, flag["terminal"], _floor(m)))
+                else:
+                    continue
+                self._unreachable.discard(name)
+                changed = True
+            if changed:
+                self.ens.save_members(members)
+
     @staticmethod
     def _available(m: dict, info: dict | None, *, urgent: bool = False, stopping: bool = False) -> bool:
-        """普通点名等 idle 或 done。支持紧急点名的程序从首回合 working 起就能收紧急通知。
+        """普通点名等 idle、done 或 error（回合报错结束，通知打进去就开始新回合）。
+        支持紧急点名的程序从首回合 working 起就能收紧急通知。
 
         ens add 起的成员还要求至少结束过一个回合：codex 启动后、处理首条任务前会先报 idle。
-        blocked（在等人批准）、error、没有上报状态的都不送。
+        blocked（在等人批准）、没有上报状态的都不送。
         """
         if not info or info.get("state") != "live":
             return False
@@ -886,6 +1007,9 @@ def run(ens: Ensemble) -> int:
             if check_conductor:
                 next_conductor_check = time.monotonic() + conductor_check
                 info = None
+                if d.stop_for_conductor_move(conductor):
+                    log(msg("conductor_moved", conductor))
+                    return 0
                 try:
                     info = hc.get(conductor)
                     if info is None or info.get("state") != "live":
@@ -899,15 +1023,20 @@ def run(ens: Ensemble) -> int:
                 if check_conductor:
                     with using_language(d.lang):
                         d.check_labels(conductor, info)
+                        if done := refresh.step(ens, hc, conductor, info):
+                            log(msg("refresh_log", conductor, done))
                     d.check_conductor_work(time.monotonic(), info)
                     d.check_user_questions(conductor, info)
                     d.check_stopped(time.time(), info)
+                    pace.check_long_run(ens, time.time())
                 d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())
                 d.check_context(time.monotonic())
                 d.check_guard(time.monotonic())
                 watch.check(ens, hc, time.time())
+                with using_language(d.lang):
+                    memory.flush_notice(ens)
                 if time.monotonic() >= next_build_check:
                     next_build_check = time.monotonic() + build_check
                     if d.check_build(running):

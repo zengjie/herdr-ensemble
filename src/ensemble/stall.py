@@ -10,6 +10,19 @@ INTERVAL = 180
 REPEAT_TICKS = 3
 MAX_ALERTS = 3
 DORMANT_TICKS = 5
+MAX_ENTRIES = 10  # 一条场记帖里最多列这么多任务或成员，其余只给个数
+MAX_CHARS = 1200  # 整条场记帖的字数上限（含 @指挥 和 [stall]）
+_TASK_RANK = {"returned": 0, "claimed": 1, "reported": 2, "open": 3}  # 其他状态（accepted 等）排在后面
+
+
+def _capped(items: list[str], sep: str) -> str:
+    """最多列 MAX_ENTRIES 项，其余写成「另有 N 项」。"""
+    shown = sep.join(items[:MAX_ENTRIES])
+    return shown + msg("more_entries", sep, len(items) - MAX_ENTRIES) if len(items) > MAX_ENTRIES else shown
+
+
+def _cap_text(text: str) -> str:
+    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS - 1].rstrip() + "…"
 
 
 @dataclass(frozen=True)
@@ -55,7 +68,10 @@ def _chain(posts, members, tasks):
         path[name] = msg("wait_link", _since(post), name, target)
         name = target
     end = msg("cycle", name) if name in path else msg("source", name)
-    return ("chain", tuple(path.values())), CONDUCTOR, msg("chain_sep").join([*path.values(), end]) + msg("period")
+    links = [*path.values()]
+    if len(links) > MAX_ENTRIES:
+        links = [*links[:MAX_ENTRIES], msg("more_entries", "", len(links) - MAX_ENTRIES).strip()]
+    return ("chain", tuple(path.values())), CONDUCTOR, msg("chain_sep").join([*links, end]) + msg("period")
 
 
 def _reason(posts, members, tasks, states, history):
@@ -64,7 +80,7 @@ def _reason(posts, members, tasks, states, history):
     if unread:
         missed = [p for p in unread if CONDUCTOR not in p["mentions"]]
         pending = missed or unread
-        refs = msg("separator").join(msg("post_ref", p["seq"], p["agent"]) for p in pending)
+        refs = _capped([msg("post_ref", p["seq"], p["agent"]) for p in pending], msg("separator"))
         why = msg("missed") if missed else msg("unseen")
         return ("unread", pending[0]["seq"]), CONDUCTOR, msg("pending_posts", refs, why, pending[0]['time'][-8:-3])
 
@@ -82,10 +98,12 @@ def _reason(posts, members, tasks, states, history):
     chain = _chain(posts, members, tasks)
     if chain:
         return chain
-    progress = msg("separator").join(msg("progress", n, m['last_read_seq'], replied.get(n, 0))
-                        for n, m in members.items())
+    # 读得最少的成员排在前面；任务先列还没验收的，其余只给个数
+    lagging = sorted(members.items(), key=lambda item: item[1]["last_read_seq"])
+    progress = _capped([msg("progress", n, m['last_read_seq'], replied.get(n, 0)) for n, m in lagging], msg("separator"))
     task_states = tuple((t["id"], t["state"]) for t in tasks)
-    summary = msg("separator").join(f"{tid} {state}" for tid, state in task_states) or msg("none")
+    ranked = sorted(task_states, key=lambda item: _TASK_RANK.get(item[1], len(_TASK_RANK)))
+    summary = _capped([f"{tid} {state}" for tid, state in ranked], msg("separator")) or msg("none")
     since = _since(posts[-1])
     return ("summary", tuple(members), task_states), CONDUCTOR, msg("stalled", since, progress, summary)
 
@@ -120,4 +138,4 @@ def check(history: History, posts, members, tasks, states) -> tuple[History, str
     if count and same and not escalate and history.tick - last < REPEAT_TICKS:
         return history, None
     alerts = {**history.alerts, key: (count + 1, history.tick)}
-    return replace(history, alerts=alerts), f"@{target} [stall] {message}"
+    return replace(history, alerts=alerts), _cap_text(f"@{target} [stall] {message}")

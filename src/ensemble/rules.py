@@ -4,18 +4,42 @@ from __future__ import annotations
 from .messages import agent_msg, language_rule
 
 
+def scope_goal(scope: dict) -> str:
+    """用户要做的整件事。旧范围没有 goal 字段，当时记下的 request 就是它。"""
+    return scope.get("goal") or scope["request"]
+
+
+def request_lines(scope: dict) -> str:
+    """给成员看的用户原话：目标在前；最近一句话和目标不同时再列一行。"""
+    one_line = lambda text: " ".join(text.split())
+    goal, request = scope_goal(scope), scope["request"]
+    if goal.strip() == request.strip():
+        return agent_msg("user_goal", one_line(goal))
+    return agent_msg("user_goal", one_line(goal)) + "\n" + agent_msg("user_latest", one_line(request))
+
+
+def request_inline(scope: dict) -> str:
+    one_line = lambda text: " ".join(text.split())
+    goal, request = scope_goal(scope), scope["request"]
+    return one_line(goal) if goal.strip() == request.strip() else agent_msg("request_both", one_line(goal), one_line(request))
+
+
 def first_message(*, title: str, name: str, task: str, seq: int | None, brief: str, branch: str | None = None,
-                  scope: dict | None = None, shared_editor: bool = False) -> str:
+                  scope: dict | None = None, shared_editor: bool = False, carried: str = "") -> str:
+    """carried 是 memory.member_lines 给出的几行：在效的用户原话和成果条目，接在目标和完成标准后面。"""
     workspace_rule = agent_msg("worktree_rule", branch) if branch else ""
     if shared_editor:
         workspace_rule = agent_msg("shared_editing_rule")
     assignment = agent_msg("accepted_assignment", task) if seq is None else agent_msg("assignment", task, seq)
     if scope:
         criteria = " ".join(scope["done_when"].splitlines())
+        assignment += f"\n{request_lines(scope)}"
         assignment += f"\nEnsemble done when: {criteria} (Flag conflicting briefs to @conductor.)"
         if scope.get("left_out_state") == "proposed":
             assignment += agent_msg("left_out_pending", " ".join(scope["left_out"].splitlines()),
-                                    " ".join(scope["request"].splitlines()))
+                                    request_inline(scope))
+    if carried:
+        assignment += "\n" + carried
     return agent_msg("member_rules").format(title=title, name=name, task=task, assignment=assignment, brief=brief,
                                             workspace_rule=workspace_rule, language_rule=language_rule())
 

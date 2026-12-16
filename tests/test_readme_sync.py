@@ -141,3 +141,39 @@ def test_documents_are_clean(path):
     assert "/Users/" not in text and str(Path.home()) not in text, "不写本机路径"
     emoji = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐⭕️]")
     assert not emoji.search(text), "不用 emoji"
+
+
+def test_command_reference_matches_the_command_definitions():
+    """命令参考表由 cli.py 里的 reference() 生成：uv run python -m ensemble.reference。"""
+    from ensemble import reference
+    from ensemble.messages import using_language
+
+    with using_language("en"):
+        parser = build_parser()
+    for lang, path in zip(("en", "zh"), READMES):
+        text = path.read_text()
+        assert reference.render(text, lang, parser) == text, (
+            f"{path.name} 的命令参考和 cli.py 里的说明不一致。改 cli.py 里这条命令旁边的 reference()，"
+            "再运行 uv run python -m ensemble.reference，不要直接改表格")
+
+
+def test_every_command_has_a_reference_row(tree):
+    from ensemble import reference
+
+    parser = build_parser()
+    named = set()
+    for row in reference.rows(parser):
+        m = re.match(r"`ens (mod [a-z]+|[a-z][a-z-]*)", row["en"][0])
+        if m:
+            named.add(m.group(1))
+    missing = sorted(set(tree) - named)
+    assert not missing, f"这些命令在 cli.py 里没有 reference() 行：{missing}"
+
+
+def test_a_hand_edit_is_overwritten_by_the_generator():
+    from ensemble import reference
+
+    text = READMES[0].read_text()
+    edited = text.replace("| `ens tasks` |", "| `ens tasks --x` |", 1)
+    assert edited != text
+    assert reference.render(edited, "en") == text

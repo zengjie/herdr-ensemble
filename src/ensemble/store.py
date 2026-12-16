@@ -83,6 +83,10 @@ def leading_tag(text: str) -> str | None:
 # 状态目录 -------------------------------------------------------------------
 
 
+# 这些帖子会改变曲调：说明和验收的时间定时值和休止，退回定邻音，范围变化和指挥接手定乐句的起点。
+_TUNE_POSTS = frozenset({"brief", "accept", "return", "scope", "reopen", "conductor_back"})
+
+
 class Ensemble:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -131,6 +135,16 @@ class Ensemble:
 
     def save_tasks(self, tasks: dict) -> None:
         self._write("tasks.json", tasks)
+        self.refresh_score(tasks)
+
+    def refresh_score(self, tasks: dict | None = None) -> None:
+        """重写看板画谱用的 score.json（音高从 tune.py 来）。它只是能重算的副本，写不成不影响别的事。"""
+        from . import tune
+
+        try:
+            tune.write(self, tasks)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
 
     # 看板 -------------------------------------------------------------------
 
@@ -197,6 +211,8 @@ class Ensemble:
         """追加一行。调用者必须已经持有锁。"""
         with open(self.board_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(post, ensure_ascii=False) + "\n")
+        if post.get("kind") in _TUNE_POSTS:
+            self.refresh_score()
 
 
 def all_ensembles() -> list[Ensemble]:

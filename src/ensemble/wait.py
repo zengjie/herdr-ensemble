@@ -47,8 +47,9 @@ def pending(e: Ensemble, who: str, floor: int = 0) -> list[dict]:
         return []
     posts = e.posts(max(m["last_read_seq"], floor))
     superseded = {p.get("supersedes") for p in posts if p.get("kind") == "conductor_back"}
+    shown = set(m.get("read_mentions") or ())
     return [p for p in posts if who in p.get("mentions", []) and p["agent"] != who
-            and p["seq"] not in superseded
+            and p["seq"] not in superseded and p["seq"] not in shown
             and (p["seq"] > m["last_nudged_seq"] or p.get("kind") == "conductor_lost")]
 
 

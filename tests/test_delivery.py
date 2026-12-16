@@ -122,9 +122,32 @@ def test_blocked_or_silent_member_is_not_sent_to(w):
     assert once(w) == []
     w.set_status(parser, None, turn=1)  # 没上报状态，例如停在信任目录的对话框上
     assert once(w) == []
-    w.set_status(parser, "error", turn=1)
-    assert once(w) == []
     assert w.members()["parser"]["last_nudged_seq"] == 1
+
+
+def test_member_whose_turn_ended_with_an_error_gets_the_notice_like_an_idle_one(w):
+    """回合报错结束（比如 API Error: Connection lost）后打进一行通知，它就会开始新回合。"""
+    w.start()
+    parser = w.add("parser")
+    w.set_status(parser, "error", turn=1)
+    w.ok("post", "@parser 看一下")
+    sent = once(w)
+    assert len(sent) == 1 and sent[0][0] == parser and "#2" in sent[0][1]
+
+
+def test_codex_that_rejected_its_model_gets_no_notice(w):
+    """Codex 拒了启动模型时也报 error；那由 ens add、ens model 和 ens status 处理，不往里打字。"""
+    w.start()
+    rev = w.add("rev", agent="codex")
+    w.hc_edit(lambda st: st["terminals"][rev].update(
+        status={"app": "codex", "state": "error"}, turn=1,
+        screen="■ The 'bad' model is not supported when using Codex with a ChatGPT account."))
+    path = w.dir / "members.json"
+    data = json.loads(path.read_text())
+    data["members"]["rev"].update(model="bad", model_role="build")
+    path.write_text(json.dumps(data))
+    w.ok("post", "@rev 看一下")
+    assert once(w) == []
 
 
 def test_new_member_is_not_sent_to_before_its_first_turn_ends(w):
@@ -432,6 +455,33 @@ def test_user_question_reminder_counts_accepts_and_returns(w, monkeypatch):
     assert reminder["text"].endswith("If nothing is waiting on the user, no action is needed.")
 
 
+def test_user_question_reminder_counts_scope_updates_as_contact(w, monkeypatch):
+    # This user answers in the conductor's chat and the conductor records it with ens scope.
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+    monkeypatch.setenv("ENSEMBLE_USER_QUESTION_POSTS", "2")
+    w.start()
+    e = store.Ensemble(w.dir)
+    hc = Hc()
+    d = delivery.Delivery(e, hc)
+    info = hc.get("t1")
+    for update in (["--request", "Next thing"], ["--goal", "New aim", "--request", "New aim"], None):
+        now += 7000
+        w.ok("post", "One")
+        w.ok("post", "Two")
+        w.ok("scope", *(update and [*update, "--done-when", "Done", "--left-out", "nothing"] or ["--confirm"]))
+        now += 7000
+        d.check_user_questions("t1", info)
+        assert not user_question_reminders(w)
+    w.ok("post", "Three")
+    w.ok("post", "Four")
+    now += 400
+    d.check_user_questions("t1", info)
+    reminder, = user_question_reminders(w)
+    assert "since your last recorded contact with the user" in reminder["text"]
+
+
 def test_user_question_reminder_waits_for_answer_and_counts_new_posts(w, monkeypatch):
     now = 1_800_000_000
     monkeypatch.setattr(time, "time", lambda: now)
@@ -462,7 +512,7 @@ def test_user_question_reminder_waits_for_answer_and_counts_new_posts(w, monkeyp
     now += 1
     d.check_user_questions("t1", info)
     first, = user_question_reminders(w)
-    assert "0 task acceptances or returns in the 4h 0m since your last ens ask" in first["text"]
+    assert "0 task acceptances or returns in the 2h 0m since your last recorded contact with the user" in first["text"]
 
     w.ok("post", "Fifth update")
     w.ok("post", "Sixth update")
@@ -901,8 +951,9 @@ def test_takeover_restarts_delivery_and_notifies_the_new_conductor(w, monkeypatc
         assert "已接任" in out and "投递进程：运行中" in out
         assert wait_for(lambda: (w.dir / "delivery.pid").exists()
                         and int((w.dir / "delivery.pid").read_text()) != first)
-        back = w.board()[-1]
-        assert back["kind"] == "conductor_back" and back["supersedes"] == loss["seq"]
+        back = next(p for p in reversed(w.board()) if p.get("kind") == "conductor_back")
+        assert back["supersedes"] == loss["seq"]
+        assert w.board()[-1]["kind"] == "conductor_shift"  # 接任算新的一班
         assert back["agent"] == "场记" and "A conductor is back" in back["text"]
         assert wait_for(lambda: any(c["argv"][2] == "t2" and f"#{before_loss}" in c["argv"][3]
                                     and f"#{during_loss}" in c["argv"][3] for c in w.calls("send")))
@@ -1101,3 +1152,73 @@ def test_send_result_without_started_counts_as_delivered(w, monkeypatch):
     assert d.deliver_once() == 1
     saved = w.members()["parser"]
     assert "pending_send" not in saved and saved["last_push"]["seq"] == 2
+
+
+def test_member_that_never_starts_on_notices_is_reported_once(w, monkeypatch, capsys):
+    """成员收到通知后一直没开始干活：重发到第三次，再点指挥的名，而且只报一次。"""
+    w.start()
+    term = w.add("parser")
+    w.set_status(term, "done", turn=1)
+    w.ok("post", "@parser look")
+    w.hc_edit(lambda st: st.update(send_unstarted={term: 5}))
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "time", lambda: clock[0])
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc(), recheck=0)
+
+    def resend():
+        clock[0] = w.members()["parser"]["pending_send"]["retry_at"] + 1
+        assert d.deliver_once() == 1
+
+    assert d.deliver_once() == 1
+    resend()
+    resend()
+    assert not [p for p in w.board() if p.get("kind") == "unreachable"]
+    resend()  # 第三次重发也没开始
+    report, = [p for p in w.board() if p.get("kind") == "unreachable"]
+    hhmm = time.strftime("%H:%M", time.localtime(1000.0))
+    assert report["mentions"] == ["conductor"] and report["agent"] == "场记" and report["member"] == "parser"
+    assert all(s in report["text"] for s in (
+        "[stall]", "parser", hhmm, "送出 4 次都没开始干活", "1 条帖子", "ens rotate parser", "ens dismiss parser"))
+    assert "@" not in report["text"].replace("@conductor", "")
+    assert f"收不到通知（从 {hhmm} 起）" in w.ok("status")
+    # 之后按最长间隔继续试，不再发第二帖
+    assert w.members()["parser"]["pending_send"]["retry_at"] == clock[0] + delivery.RETRY_UNSTARTED_MAX
+    resend()
+    assert len([p for p in w.board() if p.get("kind") == "unreachable"]) == 1
+    capsys.readouterr()
+    resend()  # 这次开始干活了
+    assert d.deliver_once() == 0
+    out = capsys.readouterr().out
+    assert "又收到通知了" in out and "已通知" in out
+    assert "unreachable" not in w.members()["parser"] and "收不到通知" not in w.ok("status")
+
+
+def test_member_whose_agent_exited_or_terminal_vanished_is_reported_at_once(w, monkeypatch, capsys):
+    w.start()
+    a = w.add("a")
+    b = w.add("b")
+    w.set_status(a, "done", turn=1)
+    w.set_status(b, "done", turn=1)
+    w.hc_edit(lambda st: (st["terminals"][a].update(state="finished", exit_code=1),
+                          st["terminals"].pop(b)))
+    w.ok("post", "@a @b look")
+    w.ok("post", "@a again")
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc(), recheck=0)
+    assert d.deliver_once() == 0
+    reports = {p["member"]: p for p in w.board() if p.get("kind") == "unreachable"}
+    assert "agent 已退出，退出码 1" in reports["a"]["text"] and "2 条帖子" in reports["a"]["text"]
+    assert "终端不在了" in reports["b"]["text"] and "1 条帖子" in reports["b"]["text"]
+    assert d.deliver_once() == 0 and d.deliver_once() == 0
+    assert len([p for p in w.board() if p.get("kind") == "unreachable"]) == 2 and not w.calls("send")
+    status = w.ok("status")
+    assert status.count("收不到通知") == 2
+    # 离场或换了终端后，记录随之去掉，不再算收不到通知
+    w.ok("dismiss", "b")
+    m = w.members()["a"]
+    e = store.Ensemble(w.dir)
+    members = e.members()
+    members["a"]["terminal"] = w.add("a2")  # 模拟 ens model / rotate 换了终端
+    e.save_members(members)
+    d.deliver_once()
+    assert "unreachable" not in w.members()["a"] and "unreachable" not in w.members()["b"]
+    assert m["unreachable"]["terminal"] == a

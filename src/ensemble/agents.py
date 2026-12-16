@@ -11,6 +11,7 @@
 
 预设里每个键都是一项实测过的能力，某个键没有，就是那一项没有实测通过，用到它时命令会直接报错：
     command   启动命令（首条消息作为最后一个参数接在后面）
+    dirs      开新会话时额外放行的目录（恢复旧会话时不加）
     prompt    首条消息前面要带的参数（agy 的首条消息是 -i 的值）
     session   新会话指定编号的参数；没有这个键的程序，编号要等启动后再去找
     resume    接着旧会话的参数（ens model 换模型用）
@@ -41,10 +42,14 @@ PRESETS = {
         # --add-dir：codex 默认的沙箱不让写状态目录，不放行的话成员发不了帖。
         # --sandbox workspace-write：从没信任过的目录里 codex 默认是只读沙箱，会忽略 --add-dir 并在
         # 信任对话框出现之前退出；明写 workspace-write 后对话框正常出现（2026-12-13 实测）。
-        "command": "codex --no-daemon --sandbox workspace-write --add-dir {state_dir}",
+        "command": "codex --no-daemon --sandbox workspace-write",
+        "dirs": "--add-dir {state_dir}",
         "resume": "resume {}",
         "trust": {"record": "startup/trust", "yes": ["enter"], "focus": ["› 1. Trust and continue"]},
         "worktree": "--add-dir {common_dir} --add-dir {git_dir}",
+        # 恢复旧会话时不能再给 --add-dir：codex 0.178.0 打印「Cannot confirm --add-dir in the current
+        # workspace before resuming.」后 exit 1。不给时它沿用旧会话记下的可写目录，状态目录照样能写，
+        # 没加过的目录照样写不了（2026-12-17 实测）。dirs 和 worktree 两项都只在开新会话时加。
         "model": "--model {}",
         # codex 没有专门的命令行参数，思考强度通过覆盖配置项传
         "effort": "-c model_reasoning_effort={}",
@@ -155,7 +160,9 @@ def command_line(agent: str, *, model: str | None, effort: str | None, state_dir
     if not args:
         raise EnsembleError(msg("agent_empty"))
     if preset:
-        if git_dirs and "worktree" in preset:
+        if not resume and "dirs" in preset:
+            args += shlex.split(preset["dirs"])
+        if not resume and git_dirs and "worktree" in preset:
             args += [arg.format(common_dir=git_dirs[0], git_dir=git_dirs[1])
                      for arg in shlex.split(preset["worktree"])]
         for key, value in (("model", model), ("effort", effort)):

@@ -158,12 +158,16 @@ def test_land_rebases_checks_twice_and_dismisses(w, repo, lang):
     landed = git(repo, "rev-parse", "HEAD")
     assert landed != original and landed == git(path, "rev-parse", "HEAD")
     assert git(repo, "rev-parse", "HEAD^") == base
-    assert log.read_text().splitlines() == [str(path), str(repo)]
+    # 基准分支在检查期间没动：合入后的树就是检查过的树，不再跑第二遍
+    assert log.read_text().splitlines() == [str(path)]
     p = w.board()[-1]
-    assert not p["mentions"] and landed in p["text"] and p["text"].count("退出码 0" if lang == "zh" else "exit code 0") == 2
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert not p["mentions"] and landed in p["text"] and p["text"].count("退出码 0" if lang == "zh" else "exit code 0") == 1
+    assert tree[:12] in p["text"]
     assert p["text"] == "[land] " + output.strip()
     assert (p["kind"], p["member"], p["task"], p["target_sha"], p["merged"]) == ("land", "author", "E-1", landed, True)
-    assert p["before_check"] == p["after_check"] == {"status": "exited", "exit_code": 0}
+    assert p["before_check"] == {"status": "exited", "exit_code": 0}
+    assert p["after_check"] == {"status": "identical", "tree": tree}
     assert ("新提交" if lang == "zh" else "no new commits") in fails(w, "land", "author")
     w.ok("dismiss", "author")
     assert not path.exists() and not git(repo, "branch", "--list", "ens/*")
@@ -177,7 +181,7 @@ def test_land_keeps_member_merge_and_runs_both_checks(w, repo):
     commit(repo, "b", "base")
     git(path, "merge", "--no-edit", "base")
     merged = git(path, "rev-parse", "HEAD")
-    w.ok("land", "author")
+    w.ok("land", "author", "--check-twice")
     assert git(repo, "rev-parse", "HEAD") == merged
     assert log.read_text().splitlines() == [str(path), str(repo)]
 
@@ -224,7 +228,7 @@ def test_check_override_and_failures_before_and_after(w, repo):
     assert pre["before_check"] == {"status": "exited", "exit_code": 17}
     assert pre["after_check"] == {"status": "not_run"}
     assert "lands" not in json.loads((w.dir / "guard.json").read_text())
-    code, _, err = w.ens("land", "author", "--check", f'test "$PWD" = "{path}" || exit 23')
+    code, _, err = w.ens("land", "author", "--check-twice", "--check", f'test "$PWD" = "{path}" || exit 23')
     assert code == 1 and "合入后" in err and member in err and "退出码 23" in err
     assert git(repo, "rev-parse", "HEAD") == member
     post = w.board()[-1]
@@ -240,7 +244,7 @@ def test_check_override_and_failures_before_and_after(w, repo):
     later = commit(path, "b", "second commit")
     recap = w.ok("recap")
     assert member in recap and later not in recap
-    w.ok("land", "author", "--check", "false | true")
+    w.ok("land", "author", "--check-twice", "--check", "false | true")
     retry = w.board()[-1]
     assert retry["target_sha"] == later and retry["merged"] is True
     assert retry["before_check"] == retry["after_check"] == {"status": "exited", "exit_code": 0}
@@ -450,3 +454,176 @@ def test_codex_conductor_patch(w, repo):
     assert patch("*** Update File: ../outside\n*** Move to: my file\n@@\n-x\n+y") == 2
     assert patch("*** Update File: my file\n@@\n-x\n+y") == 0
     assert patch("*** Delete File: my file") == 2
+
+
+def scratch_left(w, repo):
+    """临时合入工作区留下的目录和 git 记录。"""
+    root = w.tmp / ".herdr/worktrees/work"
+    dirs = sorted(p.name for p in root.glob(".ens-land-*")) if root.exists() else []
+    listed = [line for line in git(repo, "worktree", "list", "--porcelain").splitlines()
+              if line.startswith("worktree ") and ".ens-land-" in line]
+    return dirs + listed
+
+
+def checkpoint(w, name, text):
+    w.ok("post", f"@conductor [checkpoint] {text}", term=w.members()[name]["terminal"])
+
+
+def test_land_from_a_dirty_worktree_uses_a_temporary_one_and_tells_the_member(w, repo):
+    log = w.tmp / "checks"
+    w.ok("new", "--check", f'pwd >> "{log}"', "test")
+    path = add(w)
+    first = commit(path, "a", "first")
+    checkpoint(w, "author", f"提交 {first}，基于 {git(repo, 'rev-parse', 'HEAD')[:7]}")
+    base = commit(repo, "b", "base")
+    (path / "wip").write_text("still editing")
+    out = w.ok("land", "author")
+    landed = git(repo, "rev-parse", "HEAD")
+    assert git(repo, "rev-parse", "HEAD^") == base and (repo / "a").exists()
+    # 成员工作区没动：没变基，未提交的改动还在
+    assert git(path, "rev-parse", "HEAD") == first and (path / "wip").read_text() == "still editing"
+    checked = log.read_text().splitlines()
+    assert len(checked) == 1 and ".ens-land-" in checked[0]
+    assert not scratch_left(w, repo)
+    record, notice = w.board()[-2:]
+    assert record["text"] == "[land] " + out.strip()
+    assert first in out and landed in out and "接着做" in out
+    assert record["at"] == first and record["target_sha"] == landed and record["continues"] is True
+    assert notice["mentions"] == ["author"] and notice["kind"] == "land_notice"
+    assert f"git rebase --onto base {first}" in notice["text"] and f"#{record['seq']}" in notice["text"]
+    assert "到 " + first[:12] in w.ok("status")
+    (path / "wip").unlink()
+    git(path, "rebase", "--onto", "base", first)
+    assert first[:12] not in w.ok("status")
+
+
+def test_land_stops_at_the_checkpoint_commit_when_the_branch_moved_on(w, repo):
+    w.start()
+    path = add(w)
+    first = commit(path, "a", "first")
+    checkpoint(w, "author", f"代码 {first[:7]}")
+    commit(path, "later", "after the checkpoint")
+    w.ok("land", "author")
+    assert (repo / "a").exists() and not (repo / "later").exists()
+    assert w.board()[-2]["at"] == first
+    assert not scratch_left(w, repo)
+
+
+def test_land_at_names_the_commit_and_rejects_others(w, repo):
+    w.start()
+    path = add(w)
+    first = commit(path, "a", "first")
+    commit(path, "c", "second")
+    assert "不是" in fails(w, "land", "author", "--at", "deadbeef")
+    assert "不是" in fails(w, "land", "author", "--at", git(repo, "rev-parse", "HEAD") + "^")
+    w.ok("land", "author", "--at", first[:8])
+    assert (repo / "a").exists() and not (repo / "c").exists()
+
+
+def test_member_moving_during_the_check_does_not_stop_the_landing(w, repo):
+    w.start()
+    path = add(w)
+    commit(path, "a", "first")
+    # 检查在成员工作区里跑的那一次，模拟成员在检查期间又提交了一次
+    move = f'if [ "$PWD" = "{path}" ]; then git -C "{path}" commit -q --allow-empty -m more; fi'
+    out = w.ok("land", "author", "--check", move)
+    assert "临时工作区" in out and "两遍" in out
+    assert (repo / "a").exists() and git(repo, "log", "-1", "--format=%s") == "first"
+    assert git(path, "log", "-1", "--format=%s") == "more"
+    assert w.board()[-1]["mentions"] == ["author"]
+    assert not scratch_left(w, repo)
+    # 用 --at 时成员在检查期间提交，也不影响合入
+    second = commit(path, "b", "second")
+    w.ok("land", "author", "--at", second, "--check", f'git -C "{path}" commit -q --allow-empty -m again')
+    assert (repo / "b").exists() and git(path, "log", "-1", "--format=%s") == "again"
+    assert not scratch_left(w, repo)
+
+
+def test_temporary_landing_conflict_and_failed_check_leave_nothing_behind(w, repo):
+    w.start()
+    path = add(w)
+    member = commit(path, "shared", "member")
+    (path / "wip").write_text("x")
+    base = commit(repo, "shared", "base")
+    err = fails(w, "land", "author")
+    assert "变基" in err and "冲突" in err
+    assert git(repo, "rev-parse", "HEAD") == base and git(path, "rev-parse", "HEAD") == member
+    assert (path / "wip").exists() and not scratch_left(w, repo)
+    assert not [p for p in w.board() if p.get("kind") == "land_notice"]
+
+    (path / "wip").unlink()
+    git(path, "reset", "-q", "--hard", "base")
+    fresh = commit(path, "a", "fresh")
+    code, _, err = w.ens("land", "author", "--at", fresh, "--check", "exit 17")
+    assert code == 1 and "退出码 17" in err
+    assert git(repo, "rev-parse", "HEAD") == base and not scratch_left(w, repo)
+    assert w.board()[-1]["merged"] is False and w.board()[-1]["at"] == fresh
+
+
+def test_check_cannot_change_the_commit_in_the_temporary_worktree(w, repo):
+    w.start()
+    path = add(w)
+    first = commit(path, "a", "author")
+    assert "检查期间" in fails(w, "land", "author", "--at", first, "--check", "git commit -q --allow-empty -m unexpected")
+    assert not (repo / "a").exists() and not scratch_left(w, repo)
+
+
+def test_post_merge_check_runs_when_the_base_moved_during_the_check(w, repo):
+    """检查期间基准分支前进了：把检查过的提交再变基到新基准上合入，合入后的检查照跑。"""
+    log = w.tmp / "checks"
+    w.start()
+    path = add(w)
+    commit(path, "a", "member")
+    once = w.tmp / "moved"
+    move = (f'pwd >> "{log}"; if [ ! -e "{once}" ]; then touch "{once}"; '
+            f'(cd "{repo}" && echo x > c && git add c && git commit -q -m base-moved); fi')
+    out = w.ok("land", "author", "--check", move)
+    assert git(repo, "log", "-2", "--format=%s").splitlines() == ["member", "base-moved"]
+    assert log.read_text().splitlines() == [str(path), str(repo)]
+    p = w.board()[-1]
+    assert p["base_moved"] is True and p["after_check"] == {"status": "exited", "exit_code": 0}
+    assert p["target_sha"] == git(repo, "rev-parse", "HEAD") and out.count("退出码 0") == 2
+
+
+def test_land_queue_skips_a_conflict_and_a_failed_check_and_lands_the_rest(w, repo):
+    w.start()
+    paths = {name: add(w, name) for name in ("a", "b", "c", "d")}
+    commit(paths["a"], "shared", "a changes shared")
+    commit(paths["b"], "shared", "b changes shared too")
+    commit(paths["c"], "c", "c")
+    commit(paths["d"], "bad", "d")
+    code, out, err = w.ens("land", "a", "b", "c", "d", "--check", "test ! -e bad")
+    assert code == 1
+    assert git(repo, "log", "--format=%s", "-2").splitlines() == ["c", "a changes shared"]
+    assert not (repo / "bad").exists()
+    assert "2" in out.splitlines()[-5] and "4" in out.splitlines()[-5]
+    lines = out.splitlines()[-4:]
+    assert lines[0].startswith("  a：已合入") and lines[2].startswith("  c：已合入")
+    assert lines[1].startswith("  b：跳过") and "变基" in lines[1]
+    assert lines[3].startswith("  d：跳过") and "合入前检查" in lines[3]
+    assert "冲突" in err and "退出码 1" in err
+    notices = [p for p in w.board() if p.get("kind") == "land_notice"]
+    assert [p["mentions"] for p in notices] == [["b"], ["d"]]
+    assert all("Rebase onto base" in p["text"] for p in notices)
+    assert not scratch_left(w, repo)
+
+
+def test_land_queue_stops_after_a_failed_check_after_merging(w, repo):
+    w.start()
+    for name in ("a", "b"):
+        commit(add(w, name), name, name)
+    code, out, _ = w.ens("land", "a", "b", "--check-twice", "--check", f'test "$PWD" != "{repo}"')
+    assert code == 1 and (repo / "a").exists() and not (repo / "b").exists()
+    assert "合入后的检查失败" in out and "  b：没有合入" in out
+    assert not [p for p in w.board() if p.get("kind") == "land_notice"]
+
+
+def test_land_queue_checks_names_first(w, repo):
+    w.start()
+    commit(add(w, "a"), "a", "a")
+    assert "--at" in fails(w, "land", "a", "a", "--at", "HEAD")
+    assert "两次" in fails(w, "land", "a", "a")
+    assert "nobody" in fails(w, "land", "a", "nobody")
+    assert not (repo / "a").exists()
+    out = w.ok("land", "a")
+    assert "已合入" in out and "排队" not in out

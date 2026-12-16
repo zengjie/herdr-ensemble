@@ -215,9 +215,10 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     if watching:
         # Older ongoing problems still matter. Only the failure journal rolls over.
         cutoff = float("-inf")
-    fast = sum(1 for d in directories for entry in usage.entries(d)
-               if entry.get("fast_accept") and cutoff <= entry.get("time", float("-inf")) <= now)
-    report = {"fast_accepts": fast, "without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
+    fast = [entry for d in directories for entry in usage.entries(d)
+            if entry.get("fast_accept") and cutoff <= entry.get("time", float("-inf")) <= now]
+    with_statement = sum(1 for entry in fast if entry.get("opened"))
+    report = {"fast_accepts": len(fast), "fast_accepts_opened": with_statement, "without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
               "returned_tasks": [], "unread_mentions": [], "unacted_done": [],
               "nearby_openings": [], "missing_scope": [], "terminal_checks": "ok"}
     openings = defaultdict(list)
@@ -272,7 +273,8 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
             for name in mentions:
                 if without_conductor and name == store.CONDUCTOR:
                     continue
-                if name in members and members[name].get("last_read_seq", 0) < post["seq"]:
+                if (name in members and members[name].get("last_read_seq", 0) < post["seq"]
+                        and post["seq"] not in (members[name].get("read_mentions") or ())):
                     report["unread_mentions"].append({"ensemble": e.id, "member": name,
                                                       "post": post["seq"], "age_seconds": age})
             if post["seq"] in pending and ops.leading_tag_is_done(post, post["agent"]):
@@ -313,6 +315,9 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                 "last_started": datetime.fromtimestamp(nearby[-1][0]).isoformat(sep=" ", timespec="seconds"),
                 **({"age_seconds": _age(now, nearby[0][0])} if watching else {}),
             })
+    if not watching:
+        report["pace"] = _pace(ensembles, selected, cutoff, now)
+        report["posts"] = _posts(ensembles, selected, cutoff, now)
     try:
         if not roster and shutil.which(hc.binary) is None:
             report["terminal_checks"] = "unavailable"
@@ -320,6 +325,96 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     except HcError:
         report["terminal_checks"] = "unavailable"
     return report
+
+
+def _pace(ensembles, selected, cutoff: float, now: float) -> list[dict]:
+    """每场合奏的节奏，以及每位成员 ens read 的次数和其中没读到新东西的次数。场记不用这一节。"""
+    from . import pace
+
+    rows = []
+    for e in ensembles:
+        if not selected and e.meta().get("ended"):
+            continue
+        reads = defaultdict(lambda: [0, 0])
+        for entry in usage.entries(e.path):
+            stamp = entry.get("time")
+            if (entry.get("command") != "read" or entry.get("role") != "member" or entry.get("exit_code")
+                    or not isinstance(stamp, (int, float)) or not cutoff <= stamp <= now):
+                continue
+            row = reads[entry.get("caller")]
+            row[0] += 1
+            row[1] += bool(entry.get("empty_read"))
+        numbers = pace.numbers(e)
+        if not numbers["accepted"] and not reads:
+            continue
+        rows.append({"ensemble": e.id, **numbers,
+                     "reads": [{"member": name, "reads": total, "empty": empty}
+                               for name, (total, empty) in sorted(reads.items(), key=lambda item: -item[1][0])]})
+    return rows
+
+
+def _posts(ensembles, selected, cutoff: float, now: float) -> list[dict]:
+    """The post-length trial: how long delivery posts are, how often the nudge fired, and whether
+    attachments are read (by someone other than their author, with ens show --attach)."""
+    from . import notes
+
+    limit = notes.limits()[0]
+    rows = []
+    for e in ensembles:
+        if not selected and e.meta().get("ended"):
+            continue
+        lengths, nudged, written, read = [], 0, {}, set()
+        reads = []
+        for entry in usage.entries(e.path):
+            stamp = entry.get("time")
+            if entry.get("exit_code") or not isinstance(stamp, (int, float)) or not cutoff <= stamp <= now:
+                continue
+            post = entry.get("post")
+            if isinstance(post, dict) and entry.get("command") in ("post", "return"):
+                if post.get("kind") in notes.DELIVERY_TAGS:
+                    lengths.append(int(post.get("length") or 0))
+                nudged += bool(post.get("nudged"))
+                if post.get("attachments"):
+                    written[post.get("seq")] = (entry.get("caller"), int(post["attachments"]))
+            if isinstance(entry.get("attach_read"), list):
+                reads.append((entry.get("caller"), entry["attach_read"]))
+        for caller, seqs in reads:
+            read.update(seq for seq in seqs if seq in written and written[seq][0] != caller)
+        if not lengths and not written:
+            continue
+        lengths.sort()
+        count = len(lengths)
+        attachments = sum(n for _, n in written.values())
+        rows.append({
+            "ensemble": e.id, "delivery_posts": count,
+            "median": lengths[(count - 1) // 2] if count else None,
+            "p90": lengths[max(0, -(-9 * count // 10) - 1)] if count else None,
+            "limit": limit, "over_share": round(100 * sum(n > limit for n in lengths) / count) if count else 0,
+            "nudged": nudged, "attachments": attachments,
+            "attachments_read": sum(written[seq][1] for seq in read),
+        })
+    return rows
+
+
+def _print_posts(row: dict) -> None:
+    share = f"{round(100 * row['attachments_read'] / row['attachments'])}%" if row["attachments"] else "-"
+    print(f"  {row['ensemble']} | " + msg("survey_posts_row", row["delivery_posts"], row["median"] if row["median"] is not None else "-",
+                                          row["p90"] if row["p90"] is not None else "-", row["limit"], row["over_share"],
+                                          row["nudged"], row["attachments"], row["attachments_read"], share))
+
+
+def _print_pace(row: dict) -> None:
+    from . import pace
+
+    print(f"  {row['ensemble']} | " + msg("status_pace", row["accepted"], row["members"], row["recent"],
+                                          pace.minutes_text(row["median_minutes"]), pace.minutes_text(row["p75_minutes"]),
+                                          row["single_task"], pace.roles_text(row["roles"])))
+    reads = row["reads"]
+    if reads:
+        total, empty = sum(r["reads"] for r in reads), sum(r["empty"] for r in reads)
+        print("    " + msg("survey_reads", total, empty, round(100 * empty / total)))
+        for r in reads[:10]:
+            print(f"    {r['member']}: " + msg("survey_reads", r["reads"], r["empty"], round(100 * r["empty"] / r["reads"])))
 
 
 def _caller(row: dict) -> str:
@@ -348,7 +443,9 @@ def print_report(report: dict) -> None:
         if key == "fast_accepts":
             if items:
                 found = True
-                print(msg("survey_fast_accepts", items))
+                print(msg("survey_fast_accepts", items, report["fast_accepts_opened"], items - report["fast_accepts_opened"]))
+            continue
+        if key == "fast_accepts_opened":
             continue
         if key == "terminal_checks" or not items:
             continue
@@ -373,6 +470,10 @@ def print_report(report: dict) -> None:
             elif key == "nearby_openings":
                 print(f"  {row['directory']} | ×{row['count']} | {row['first_started']} – {row['last_started']}"
                       f" | {' / '.join(row['ensembles'])}")
+            elif key == "pace":
+                _print_pace(row)
+            elif key == "posts":
+                _print_posts(row)
             elif key == "startup_dialogs":
                 print("  " + dialog_line(f"{row['ensemble']}/{row['member']}", row["dialog"].split("/")[1],
                                          row["terminal"], row["age_seconds"]))

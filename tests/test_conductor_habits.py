@@ -54,7 +54,7 @@ def test_conductor_post_to_the_owner_of_an_accepted_task_is_published_with_a_hin
     w.ok("accept", "E-1")
     out = w.ok("post", "--task", "E-1", "@dev 再加个功能")
     assert w.board()[-1]["text"] == "@dev 再加个功能"
-    assert "E-1 is accepted" in out and "ens add --task" in out and "ens task" in out
+    assert "E-1 is accepted" in out and "ens assign" in out and "ens add" in out
 
 
 def test_no_hint_for_open_tasks_members_or_posts_that_do_not_mention_the_owner(w):

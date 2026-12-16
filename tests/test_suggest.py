@@ -1,3 +1,4 @@
+import re
 import json
 
 import pytest
@@ -88,10 +89,13 @@ def test_show_prints_posts_and_tasks_without_moving_read_position(w):
     first = w.board()[0]["seq"]
     w.ok("post", "--task", "E-1", "@conductor [checkpoint] first line\nsecond line", term=member)
     seq = w.board()[-1]["seq"]
-    before = w.ok("status", "--read-only")
+    def status():  # 两次之间可能跨过一秒，「最早 N 秒前」不算区别
+        return re.sub(r"\d+ 秒前", "N 秒前", w.ok("status", "--read-only"))
+
+    before = status()
     out = w.ok("show", f"#{seq}", str(first), term=member)
     assert f"#{seq} maker" in out and "second line" in out and f"#{first} " in out
-    assert w.ok("status", "--read-only") == before
+    assert status() == before
     task = w.ok("show", "E-1", term=member)
     assert task.startswith("E-1 | 状态 claimed | 负责人 maker | ")
     assert "之后的帖子：" in task and f"#{seq} maker @conductor [checkpoint] first line" in task

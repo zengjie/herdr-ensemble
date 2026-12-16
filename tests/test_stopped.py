@@ -8,6 +8,8 @@ from ensemble.hc import Hc
 def setup(w, monkeypatch, status="done"):
     monkeypatch.setenv("ENSEMBLE_STOPPED_AFTER", "180")
     monkeypatch.setenv("ENSEMBLE_STOPPED_REPORT_AFTER", "300")
+    monkeypatch.setenv("ENSEMBLE_STOPPED_ERROR_AFTER", "60")
+    monkeypatch.setenv("ENSEMBLE_STOPPED_ERROR_REPORT_AFTER", "120")
     monkeypatch.setenv("ENSEMBLE_STOPPED_CHECK", "0")
     w.start()
     worker = w.add("worker")
@@ -155,3 +157,68 @@ def test_status_shows_stopped_without_delivering(w, monkeypatch):
     assert "停了没交付 E-1" in out
     w.ok("post", "@conductor [done] 好了", term=worker)
     assert "停了没交付" not in w.ok("status")
+
+
+CLAUDE_SCREEN = """⏺ Running 1 shell command
+  ⎿  API Error: Connection lost mid-response
+✻ Worked for 3m
+
+────────────────────────────────────────
+❯
+────────────────────────────────────────
+  Opus 5.5  [██░░░░░░░░] 28%
+  ⏵⏵ auto mode on (shift+tab to cycle)"""
+
+
+def test_error_is_nudged_after_a_minute_then_reported_with_the_last_line(w, monkeypatch):
+    d, worker = setup(w, monkeypatch, status="error")
+    w.hc_edit(lambda st: st["terminals"][worker].update(screen=CLAUDE_SCREEN))
+    w.ok("post", "@conductor [checkpoint] 一半", term=worker)  # 报错前发过 checkpoint 也要叫醒
+    d.check_stopped(1000, conductor(w))
+    d.check_stopped(1059, conductor(w))
+    assert not sends(w, worker)
+    d.check_stopped(1060, conductor(w))
+    text, = sends(w, worker)
+    assert "Your last turn ended with an error" in text and "Continue where you stopped" in text and "E-1" in text
+    w.set_status(worker, "error", turn=2)  # 通知开始的回合又报错了
+    d.check_stopped(1179, conductor(w))
+    assert not reports(w)
+    d.check_stopped(1180, conductor(w))
+    p, = reports(w)
+    assert p["mentions"] == ["conductor"] and "worker" in p["text"] and "E-1" in p["text"]
+    assert "API Error: Connection lost mid-response" in p["text"] and "auto mode" not in p["text"]
+    d.check_stopped(3000, conductor(w))
+    assert len(sends(w, worker)) == 1 and len(reports(w)) == 1
+
+
+def test_error_that_resumes_is_not_reported(w, monkeypatch):
+    d, worker = setup(w, monkeypatch, status="error")
+    d.check_stopped(1000, conductor(w))
+    d.check_stopped(1060, conductor(w))
+    w.set_status(worker, "working", turn=2)
+    d.check_stopped(1100, conductor(w))
+    assert "stopped" not in w.members()["worker"]
+    d.check_stopped(1300, conductor(w))
+    assert len(sends(w, worker)) == 1 and not reports(w)
+
+
+def test_error_with_unread_mentions_is_left_to_the_mention_delivery(w, monkeypatch):
+    d, worker = setup(w, monkeypatch, status="error")
+    w.ok("post", "@worker 看一下")
+    d.check_stopped(1000, conductor(w))
+    d.check_stopped(1500, conductor(w))
+    assert not sends(w, worker)
+
+
+def test_last_line_is_capped_and_skips_the_input_box():
+    from ensemble import stopped
+    assert stopped.last_line(CLAUDE_SCREEN) == "⎿  API Error: Connection lost mid-response"
+    assert stopped.last_line("ok\n" + "x" * 500) == "x" * 199 + "…"
+    assert stopped.last_line("") == ""
+
+
+def test_status_shows_how_long_a_member_has_been_in_error(w, monkeypatch):
+    import time
+    d, worker = setup(w, monkeypatch, status="error")
+    w.hc_edit(lambda st: st["terminals"][worker].update(status_ms=int((time.time() - 7 * 60) * 1000)))
+    assert "error 7 分钟" in w.ok("status")

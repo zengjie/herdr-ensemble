@@ -14,13 +14,36 @@ from .messages import agent_msg, environment_language, language, msg
 from .hc import Hc, HcError, matches_member
 from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, all_ensembles, leading_tag, parse_mentions, state_root
 
-MAX_MEMBERS = 5
+# 同时在场的成员上限：settings.OPTIONS 的 member_limit（默认 5）
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 UNFINISHED = ("claimed", "returned")
 
 
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+SPACE_LABEL = "herdr.space"
+
+
+def space_of(info: dict) -> str | None:
+    """The Herdr space a terminal is shown in, from the label the core keeps on terminals in a tab.
+
+    None for a terminal without a pane (one started with hc run --bg) or when hc gave nothing."""
+    space = ((info or {}).get("labels") or {}).get(SPACE_LABEL)
+    return space if isinstance(space, str) and space else None
+
+
+def next_shift(e: Ensemble, members: dict, meta: dict, why: str) -> None:
+    """A new conductor shift begins: count it in ensemble.json and post one line on the board.
+
+    The shift number and its start are what the board's conductor row shows. Ensembles from before
+    shifts were counted start at 1. The caller holds the lock and saves meta afterwards."""
+    old = int(meta.get("conductor_shift") or 1)
+    meta["conductor_shift"] = old + 1
+    meta["conductor_since"] = now()
+    _append(e, members, msg("scribe"), msg("shift_note", old, old + 1, msg(why)), kind="conductor_shift",
+            notify=[], shift=old + 1)
 
 
 def conductor_program(info: dict) -> str | None:
@@ -40,9 +63,10 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
     import secrets
 
     try:
-        program = conductor_program(Hc().get(terminal) or {})
+        info = Hc().get(terminal) or {}
     except HcError:
-        program = None
+        info = {}
+    program, space = conductor_program(info), space_of(info)
     root = state_root()
     root.mkdir(parents=True, exist_ok=True)
     while True:
@@ -58,19 +82,25 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
         created = now()
         scope = {**scope, "updated_at": created, "updated_seq": 0}
         e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": created, "cwd": cwd, "check": check,
-                     "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False})
+                     "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False,
+                     "conductor_shift": 1, "conductor_since": created, **({"space": space} if space else {})})
         conductor = _member_record(role="conductor", terminal=terminal, agent=None, model=None,
                                    workspace=cwd, task=None, seq=0, launched=False)
         conductor["conductor_program"] = program
         e.save_members({CONDUCTOR: conductor})
         e.save_tasks({"next": 1, "tasks": []})
         e.board_path.touch()
+        from . import memory
+
+        memory.note_request(e, scope["request"], CONDUCTOR)
         fields = _left_out_fields(e, {CONDUCTOR: conductor}, None, scope, left_out_user_said)
         if fields:
             meta = e.meta()
             meta["scope"] = {**scope, **fields}
             e.save_meta(meta)
     _write_shims(e)
+    from . import settings
+    settings.start(e)
     return e
 
 
@@ -186,6 +216,9 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
             return None
         old = conductor["terminal"]
         if old == terminal and not reopening:
+            if not meta.get("space") and (space := space_of(hc.get(terminal))):
+                meta["space"] = space
+                e.save_meta(meta)
             return "reused", old
         info = hc.get(old) if old and old != terminal else None
         if not reopening and info is not None and info.get("state") != "finished":
@@ -198,6 +231,11 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
             raise EnsembleError(msg("new_takeover_member", e.id, terminal))
         conductor.update(terminal=terminal, conductor_program=conductor_program(caller),
                          last_nudged_seq=conductor["last_read_seq"])
+        # The ensemble belongs to its space: a new conductor elsewhere does not move it.
+        # An ensemble from before spaces were recorded takes the new conductor's space.
+        if not meta.get("space") and (space := space_of(caller)):
+            meta["space"] = space
+            e.save_meta(meta)
         for key in ("last_push", "waiter"):
             conductor.pop(key, None)
         e.save_members(members)
@@ -214,6 +252,8 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
                 "Wait for the conductor's directions before starting new work.",
                 kind="conductor_back", supersedes=loss["seq"] if loss else None,
                 notify=[n for n in (loss or {}).get("mentions", ()) if n in members and not members[n]["dismissed"]])
+        next_shift(e, members, meta, "shift_takeover")
+        e.save_meta(meta)
         return "takeover", old if info is not None else None
 
 
@@ -246,6 +286,28 @@ def end(e: Ensemble, *, user: bool = False) -> list[str]:
             meta["ended_at"] = now()
             e.save_meta(meta)
         return [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
+
+
+def leave_conductorless(e: Ensemble) -> list[str]:
+    """ens new --fresh --keep-old：合奏留着，指挥走了。
+
+    在场成员收到一条和指挥终端结束时同样的通知（kind conductor_lost），指挥的终端记录清空：
+    投递进程看到指挥换了，把这条通知送到后退出；以后任何 agent 终端都能用 ens new -e 接任。
+    返回在场成员的名字。
+    """
+    with e.lock():
+        members = e.members()
+        present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
+        if present:
+            text = " ".join([*(f"@{n}" for n in present),
+                             "The conductor has moved to a new ensemble and left this one without a conductor. "
+                             "Finish the step you are on, commit or save your work, post your state as a [checkpoint], "
+                             "then stop and wait. Start no new work and do not poll."])
+            _append(e, members, msg("scribe"), text, kind="conductor_lost", urgent=True, terminal="")
+            members = e.members()
+        members[CONDUCTOR]["terminal"] = ""
+        e.save_members(members)
+        return present
 
 
 # 身份 ---------------------------------------------------------------------
@@ -311,7 +373,55 @@ def add_task(e: Ensemble, title: str, blocked_by: list[str]) -> dict:
         return task
 
 
-def accept(e: Ensemble, task_id: str) -> dict:
+def assign(e: Ensemble, who: str, name: str, brief: str, task_id: str | None = None) -> dict:
+    """把一个新任务（或一个 open 任务）交给在场的成员：发任务说明帖并点它的名，它的终端和对话都保留。"""
+    if who != CONDUCTOR:
+        raise EnsembleError(msg("only_conductor", msg("assign_action")))
+    brief = brief.strip()
+    if not brief:
+        raise EnsembleError(msg("empty_brief"))
+    with e.lock():
+        if e.meta().get("ended"):
+            raise EnsembleError(msg("ensemble_ended", e.id))
+        members, tasks = e.members(), e.tasks()
+        member = members.get(name)
+        if name == CONDUCTOR or member is None or member["dismissed"]:
+            raise EnsembleError(msg("assign_not_present", name, _present(members)))
+        current = next((t for t in tasks["tasks"] if t["id"] == member.get("task")), None)
+        if current and current["owner"] == name and current["state"] in UNFINISHED:
+            raise EnsembleError(msg("assign_busy", name, current["id"], current["state"]))
+        task = _open_task(tasks, task_id) if task_id else _new_task(tasks, brief.splitlines()[0][:80], [])
+        from . import memory
+
+        # 成员的对话还在，但入场后记下的偏好和决定没有通知过它：随任务说明再带一次
+        carried = memory.member_lines(e)
+        text = f"@{name} {brief}"
+        # 点名只看任务说明本身，带上的原话里有 @ 也不算
+        p = _append(e, members, who, text + (f"\n\n{carried}" if carried else ""), task=task["id"], kind="brief",
+                    notify=parse_mentions(text))
+        task.update(owner=name, state="claimed", brief_seq=p["seq"])
+        member["task"] = task["id"]
+        if task["id"] == "E-1":
+            from . import guard
+            guard.start(e)
+        e.save_tasks(tasks)
+        e.save_members(members)
+        return dict(task, seq=p["seq"])
+
+
+MIN_OPENED = 12
+
+
+def check_opened(task_id: str, opened: str) -> str:
+    """--opened 的说明至少 12 个字符，且不能只是任务编号或 done 的重复。"""
+    text = " ".join(opened.split())
+    rest = re.sub(r"E-?\d+|done|accepted|ok", "", text, flags=re.I)
+    if len(text) < MIN_OPENED or not re.sub(r"[\W_]+", "", rest):
+        raise EnsembleError(msg("opened_too_short", MIN_OPENED))
+    return text
+
+
+def accept(e: Ensemble, task_id: str, opened: str | None = None) -> dict:
     from . import stats
 
     with e.lock():
@@ -320,12 +430,13 @@ def accept(e: Ensemble, task_id: str) -> dict:
         _require_reported(task)
         task["state"] = "accepted"
         stats.record(task, "accepted")
-        _append(e, members, CONDUCTOR, f"[accepted] {task_id}", task=task_id, kind="accept")
+        text = f"[accepted] {task_id}" + (f"\nOpened: {opened}" if opened else "")
+        _append(e, members, CONDUCTOR, text, task=task_id, kind="accept", **({"opened": opened} if opened else {}))
         e.save_tasks(tasks)
         return task
 
 
-FAST_ACCEPT_SECONDS = 120
+# 多快的验收算「快速」：settings.OPTIONS 的 fast_accept_seconds（默认 120 秒）
 HEREDOC_WORDS = r"(?P<q>['\"]?)(?:EOF|EOT|END)(?P=q)"
 _RESIDUE = re.compile(rf"^{HEREDOC_WORDS}(?:\s*$|\s*[;&|)<>])")
 
@@ -344,10 +455,14 @@ def read_piped() -> str:
 
 def fast_accept_seconds(e: Ensemble, task_id: str) -> int | None:
     """交付帖不满 120 秒、之后没有审阅成员或只读成员在该任务下发过帖时，返回交付到现在的秒数。"""
-    limit = float(os.environ.get("ENSEMBLE_FAST_ACCEPT_SECONDS", FAST_ACCEPT_SECONDS))
+    from . import settings
+
+    if not settings.option(e, "fast_accept_statement"):
+        return None  # 设置里关掉了「快速验收要写理由」
+    limit = float(settings.option(e, "fast_accept_seconds"))
     task = _find_task(e.tasks(), task_id)
     seq = task.get("result_seq")
-    if not seq:
+    if not seq or task.get("state") != "reported":
         return None
     done = next((p for p in e.posts(seq - 1) if p["seq"] == seq), None)
     if done is None:
@@ -379,21 +494,35 @@ def recently_told(e: Ensemble, task_id: str, seconds: int = 60) -> int | None:
     return None
 
 
-def return_task(e: Ensemble, task_id: str, reason: str) -> dict:
-    """打回一个已报告完成的任务，并在看板上点负责人的名，让它知道原因。"""
-    from . import stats
+def return_task(e: Ensemble, task_id: str, reason: str, attach: list[str] | None = None) -> dict:
+    """打回一个已报告完成的任务，并在看板上点负责人的名，让它知道原因。attach 是要附上的文件。"""
+    from . import notes, stats
 
+    sources = notes.check(e, CONDUCTOR, attach)
     with e.lock():
         tasks, members = e.tasks(), e.members()
         task = _find_task(tasks, task_id)
         _require_reported(task)
         owner = members.get(task["owner"] or "")
         mention = f"@{task['owner']} " if owner and not owner["dismissed"] else ""
+        text = f"{mention}[returned] {task_id} {reason}"
+        stored = notes.store(e, sources, e.last_seq() + 1, task_id, CONDUCTOR)
+        try:
+            post = _append(e, members, CONDUCTOR, _with_attachments(text, stored), task=task_id, kind="return",
+                           **({"attachments": stored} if stored else {}))
+        except BaseException:
+            notes.remove(stored)
+            raise
         task["state"] = "returned"
         stats.record(task, "returned")
-        post = _append(e, members, CONDUCTOR, f"{mention}[returned] {task_id} {reason}", task=task_id, kind="return")
         e.save_tasks(tasks)
         return post
+
+
+def _with_attachments(text: str, stored: list[dict]) -> str:
+    from . import notes
+
+    return text + "\n\n" + notes.lines(stored) if stored else text
 
 
 def drop_task(e: Ensemble, task_id: str, reason: str) -> dict:
@@ -453,6 +582,26 @@ def _append(e: Ensemble, members: dict, who: str, text: str, *, task: str | None
     return post
 
 
+def request_text(scope: dict) -> str:
+    """给「用户原话」一栏的单行文字：目标在前，最近一句话不同时接在后面。"""
+    goal, request = rules.scope_goal(scope), scope["request"]
+    return goal if goal.strip() == request.strip() else msg("request_both", goal, request)
+
+
+def scope_core(scope: dict, goal: str | None = None) -> dict:
+    """范围里由指挥填写的四项。goal 缺省时沿用 scope 里已有的目标。"""
+    return {"goal": goal or rules.scope_goal(scope), **{key: scope[key] for key in ("request", "done_when", "left_out")}}
+
+
+def set_title(e: Ensemble, title: str) -> None:
+    with e.lock():
+        meta = e.meta()
+        if meta.get("ended"):
+            raise EnsembleError(msg("ensemble_ended", e.id))
+        meta["title"] = title
+        e.save_meta(meta)
+
+
 def scope_text(scope: dict | None) -> str:
     if not scope:
         return msg("scope_missing")
@@ -464,7 +613,11 @@ def scope_text(scope: dict | None) -> str:
         left_out += msg("left_out_agreed_note", scope.get("left_out_q", ""))
     elif state == "user_said":
         left_out += msg("left_out_user_said_note")
-    text = msg("scope_text", scope["request"], scope["done_when"], left_out)
+    goal, request = rules.scope_goal(scope), scope["request"]
+    if goal.strip() == request.strip():
+        text = msg("scope_text", request, scope["done_when"], left_out)
+    else:
+        text = msg("scope_text_goal", goal, request, scope["done_when"], left_out)
     if updated_at := scope.get("updated_at"):
         text += "\n" + msg("scope_updated", updated_at)
     return text
@@ -488,7 +641,7 @@ def update_scope(e: Ensemble, scope: dict | None, *, left_out_user_said: bool = 
             current = meta.get("scope")
             if not current:
                 raise EnsembleError(msg("scope_missing"))
-            scope = {key: current[key] for key in ("request", "done_when", "left_out")}
+            scope = scope_core(current)
         _append_scope(e, e.members(), meta, scope, user_said=left_out_user_said)
         e.save_meta(meta)
 
@@ -512,16 +665,22 @@ def _left_out_fields(e: Ensemble, members: dict, previous: dict | None, scope: d
     if old_q and (fields is None or fields.get("left_out_q") != old_q):
         _append(e, members, msg("scribe"), msg("left_out_withdrawn", old_q), kind="withdraw", q=old_q, notify=[])
     if fields is None:
-        question = _ask(e, members, msg("left_out_question", scope["request"], line),
+        question = _ask(e, members, msg("left_out_question", request_text(scope), line),
                         [msg("left_out_agree"), msg("left_out_decline")], None, left_out=line)
         fields = {"left_out_state": "proposed", "left_out_q": question["q"]}
     return fields
 
 
 def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict, *, user_said: bool = False) -> None:
-    scope = {key: scope[key] for key in ("request", "done_when", "left_out")}
+    previous = meta.get("scope")
+    # 只改最近的要求时目标不动；--goal 才换目标；第一次记下范围时目标就是那句要求
+    goal = scope.get("goal") or (rules.scope_goal(previous) if previous else scope["request"])
+    scope = scope_core(scope, goal)
     scope.update(_left_out_fields(e, members, meta.get("scope"), scope, user_said))
     _record_scope(e, members, meta, scope, CONDUCTOR, [])
+    from . import memory
+
+    memory.note_request(e, scope["request"], CONDUCTOR)
 
 
 def _record_scope(e: Ensemble, members: dict, meta: dict, scope: dict, who: str, notify: list[str],
@@ -545,15 +704,39 @@ def _present(members: dict) -> str:
 URGENT_AGENTS = ("claude", "codex")
 
 
+def shown_mentions(member: dict) -> set[int]:
+    """Mentions the member read out of order with `ens show N`: they count as read, but the member's
+    read position for other posts does not move."""
+    return set(member.get("read_mentions") or ())
+
+
+def mark_shown(e: Ensemble, who: str, seqs: Iterable[int]) -> None:
+    """`ens show N` of a post that mentions the caller counts that mention as read."""
+    with e.lock():
+        members = e.members()
+        member = members.get(who)
+        if not member:
+            return
+        new = sorted(shown_mentions(member) | {s for s in seqs if s > member["last_read_seq"]})
+        if new != sorted(shown_mentions(member)):
+            member["read_mentions"] = new
+            e.save_members(members)
+
+
 def unread_hint(e: Ensemble, who: str, member: dict) -> str:
-    """收到通知不算已读，只看 ens read 记下的位置。"""
-    ids = [f"#{p['seq']}" for p in e.posts(member["last_read_seq"]) if who in p.get("mentions", [])]
+    """收到通知不算已读，只看 ens read 记下的位置，以及用 ens show 单独看过的点名。"""
+    shown = shown_mentions(member)
+    ids = [f"#{p['seq']}" for p in e.posts(member["last_read_seq"]) if who in p.get("mentions", [])
+           and p["seq"] not in shown]
     return msg("unread_hint", len(ids), " ".join(ids)) if ids else ""
 
 
 def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
-         force: bool = False, urgent: bool = False) -> dict:
-    """发一条帖子。成员发 [done] 时顺手把它的任务设为 reported。"""
+         force: bool = False, urgent: bool = False, attach: list[str] | None = None) -> dict:
+    """发一条帖子。成员发 [done] 时顺手把它的任务设为 reported。attach 是要附上的文件，
+    复制进状态目录的 notes/，帖子末尾每个附件一行。"""
+    from . import notes
+
     if urgent and who != CONDUCTOR:
         raise EnsembleError(msg("urgent_conductor"))
     text = text.strip()
@@ -561,6 +744,7 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
         raise EnsembleError(msg("empty_post"))
     if re.match(r"^(?:@[a-z0-9_-]+\s+)?(?:\[[a-z]+\]\s+)?--task(?:=|\s+)E-\d+\b", text):
         raise EnsembleError(msg("task_outside"))
+    sources = notes.check(e, who, attach)
     # 成员报告完成那一刻它的对话有多长，给 ens stats 用；读会话文件可能慢，不在锁里做
     delivered = None
     if who != CONDUCTOR and leading_tag(text) == "done":
@@ -601,7 +785,13 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
             if (task["state"] == "open" and len(names) == 1 and names[0] in members
                     and not members[names[0]]["dismissed"]):
                 claimer = names[0]
-        p = _append(e, members, who, text, task=task_id, **({"urgent": True} if urgent else {}))
+        stored = notes.store(e, sources, e.last_seq() + 1, task_id, who)
+        try:
+            p = _append(e, members, who, _with_attachments(text, stored), task=task_id,
+                        **({"urgent": True} if urgent else {}), **({"attachments": stored} if stored else {}))
+        except BaseException:
+            notes.remove(stored)
+            raise
         if reporting:
             reporting["state"] = "reported"
             reporting["result_seq"] = p["seq"]
@@ -694,11 +884,11 @@ def _decide_left_out(e: Ensemble, members: dict, question: dict, text: str) -> N
         return
     verdict = _verdict(text, question.get("options", []))
     if verdict == "agree" and scope["left_out_state"] == "proposed":
-        new = {k: scope[k] for k in ("request", "done_when", "left_out")}
+        new = scope_core(scope)
         _record_scope(e, members, meta, {**new, "left_out_state": "agreed", "left_out_q": q}, msg("scribe"), ["all"],
                       msg("left_out_agreed_lead", q) + "\n\n")
     elif verdict == "decline":
-        new = {k: scope[k] for k in ("request", "done_when")}
+        new = scope_core(scope)
         new.update(left_out=msg("left_out_none"), left_out_declined=scope["left_out"])
         _record_scope(e, members, meta, new, msg("scribe"), ["all"],
                       msg("left_out_declined_lead", q, scope["left_out"]) + "\n\n")
@@ -739,6 +929,12 @@ def _read_locked(e: Ensemble, who: str | None, since: int | None, budget: int, m
         i += 1
     if who and handled > members[who]["last_read_seq"]:
         members[who]["last_read_seq"] = handled
+        if shown_mentions(members[who]):
+            later = sorted(s for s in shown_mentions(members[who]) if s > handled)
+            if later:
+                members[who]["read_mentions"] = later
+            else:
+                members[who].pop("read_mentions", None)
         e.save_members(members)
     return shown, sum(1 for p in posts[i:] if not (who and p["agent"] == who))
 
@@ -768,8 +964,13 @@ def free_name(name: str, members: dict) -> str:
 
 def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
                effort: str | None = None, workspace: str | None = None, task_id: str | None = None,
-               role: str | None = None) -> dict:
-    """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。"""
+               role: str | None = None, exact_name: bool = False, differs: list[str] | None = None) -> dict:
+    """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。
+
+    名字在这场合奏里用过时（在场或已离场），改用第一个空闲变体（name2、name3……），
+    返回值的 renamed_from 记下原来要的名字；exact_name 为真时照旧拒绝。
+    differs: 指挥为这位成员选了和设置里这一角色不同的程序、模型或努力程度时，列出是哪几项，看板据此标出。"""
+    requested = name
     if workspace not in (None, "inherit", "worktree"):
         raise EnsembleError(msg("bad_workspace"))
     if name in RESERVED_NAMES or name == "user":
@@ -791,9 +992,14 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             raise EnsembleError(msg("scope_missing"))
         members, tasks = e.members(), e.tasks()
         if name in members:
-            raise EnsembleError(msg("name_taken", name, free_name(name, members)))
+            if exact_name:
+                raise EnsembleError(msg("name_taken", name, free_name(name, members)))
+            name = free_name(name, members)
         present = [n for n, m in members.items() if n != CONDUCTOR and not m["dismissed"]]
-        if len(present) >= MAX_MEMBERS:
+        from . import settings
+
+        limit = int(settings.option(e, "member_limit"))
+        if len(present) >= limit:
             done = [f"{name} ({member.get('task') or '-'})" for name, member in members.items()
                     if name != CONDUCTOR and not member["dismissed"] and
                     (tasks.get("tasks") and any(task["id"] == member.get("task") and task["state"] == "accepted"
@@ -806,7 +1012,7 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             else:
                 guidance = ("；所有在场成员仍在工作，指挥可以等待，或用 ens limits 查看上限。" if language.get() == "zh"
                             else "; every present member is still working. Wait, or run ens limits to view the limit.")
-            raise EnsembleError(msg("member_limit", len(present), MAX_MEMBERS, guidance))
+            raise EnsembleError(msg("member_limit", len(present), limit, guidance))
         if task_id:
             task = _open_task(tasks, task_id)
         else:
@@ -819,6 +1025,8 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         member = members[name]
         if role:
             member["member_role"] = role
+        if differs:
+            member["differs_from_setting"] = list(differs)
         member["parent"] = members[who]["terminal"]
         if defaults and agent not in agents.PRESETS:
             member["role_options"] = True
@@ -849,8 +1057,11 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         e.save_tasks(tasks)
         e.save_members(members)
 
+    from . import memory
+
     message = rules.first_message(title=meta["title"], name=name, task=task["id"], seq=p["seq"], brief=brief,
-                                  branch=member.get("branch"), scope=meta["scope"], shared_editor=shared_editor)
+                                  branch=member.get("branch"), scope=meta["scope"], shared_editor=shared_editor,
+                                  carried=memory.member_lines(e))
     if agent == "codex":
         message = _marker(e, name) + message
     try:
@@ -872,7 +1083,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         members[name]["terminal"] = terminal
         e.save_members(members)
         result = dict(members[name], name=name)
-    if role and not defaults:
+    if name != requested:
+        result["renamed_from"] = requested
+    if role and not defaults and model is None:
         result["role_notice"] = msg("role_missing", agent, role)
     if shared_warning:
         result["workspace_notice"] = msg("workspace_parallel_editors")
@@ -951,10 +1164,42 @@ def switch_model(e: Ensemble, who: str, hc: Hc, name: str, model: str | None, ef
             raise EnsembleError(msg("restart_failed", err.message))
         current.update(terminal=address, model=new["model"], effort=new["effort"])
         e.save_members(members)
-        note = msg("model_changed", name, m["model"] or msg("default"), m.get("effort") or msg("default"),
-                   new["model"] or msg("default"), new["effort"] or msg("default"))
-        _append(e, members, who, note, kind="model", notify=[])
-        return notice + msg("new_terminal_address", note, address)
+    note = msg("model_changed", name, m["model"] or msg("default"), m.get("effort") or msg("default"),
+               new["model"] or msg("default"), new["effort"] or msg("default"))
+    # 恢复失败的程序会在几秒内退出（以前 ens model 遇到这种情况照样报成功）。
+    # 等一小会儿看新终端还在不在，不在就照实说，并给出接下来能做什么。
+    exited = _await_start(hc, address, float(os.environ.get("ENSEMBLE_MODEL_WAIT", MODEL_START_WAIT)))
+    with e.lock():
+        members = e.members()
+        if exited is None:
+            _append(e, members, who, note, kind="model", notify=[])
+            return notice + msg("new_terminal_address", note, address)
+        code, last = exited
+        failure = msg("model_restart_exited", name, address, code if code is not None else "-", last or "-")
+        _append(e, members, who, note + "\n" + failure, kind="model", notify=[])
+    raise EnsembleError(notice + failure)
+
+
+MODEL_START_WAIT = 8.0
+
+
+def _await_start(hc: Hc, address: str, seconds: float) -> tuple[int | None, str] | None:
+    """新终端在 seconds 秒内结束时返回 (退出码, 屏幕最后一行)；一直在跑返回 None。"""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            info = hc.get(address)
+        except HcError:
+            info = None
+        if not info or info.get("state") != "live":
+            try:
+                lines = [line.strip() for line in hc.screen(address).splitlines() if line.strip()]
+            except HcError:
+                lines = []
+            return (info or {}).get("exit_code"), lines[-1] if lines else ""
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
 def _dialog_state(info: dict) -> str:
@@ -1213,12 +1458,22 @@ def trust(e: Ensemble, hc: Hc, name: str, *, decline: bool = False, automatic: d
     return note
 
 
-def land(e: Ensemble, name: str, check: str | None) -> str:
+def latest_delivery_text(e: Ensemble, name: str) -> str:
+    """成员最近一条 checkpoint 或 done 帖的正文；没有时返回空字符串。"""
+    for p in reversed(e.posts()):
+        if p.get("agent") == name and leading_tag(p.get("text", "")) in ("checkpoint", "done"):
+            return p["text"]
+    return ""
+
+
+def land(e: Ensemble, name: str, check: str | None, at: str | None = None, *, twice: bool = False) -> str:
     meta = e.meta()
     with worktrees.land_lock(meta["cwd"]):
         member = e.members().get(name)
         if not member or member["dismissed"] or not member.get("branch"):
             raise EnsembleError(msg("no_worktree", name))
+        named = None if at else worktrees.named_commit(member, latest_delivery_text(e, name))
+        commit, temporary = worktrees.plan(member, at, named)
 
         def record(text, before, evidence):
             from . import guard
@@ -1226,10 +1481,83 @@ def land(e: Ensemble, name: str, check: str | None) -> str:
                 if evidence["merged"]:
                     guard.landed(e, before, evidence["target_sha"])
                 tag = "land" if evidence["merged"] else "landcheck"
-                _append(e, e.members(), CONDUCTOR, f"[{tag}] {text}", kind="land", notify=[],
-                        member=name, task=member.get("task"), **evidence)
+                members = e.members()
+                post = _append(e, members, CONDUCTOR, f"[{tag}] {text}", kind="land", notify=[],
+                               member=name, task=member.get("task"), **evidence)
+                current = members.get(name)
+                if evidence["merged"] and evidence.get("continues") and current and not current["dismissed"]:
+                    _append(e, members, CONDUCTOR,
+                            agent_msg("land_partial_notice", name, evidence["at"], member["base_branch"],
+                                      evidence["target_sha"], post["seq"]),
+                            kind="land_notice", task=member.get("task"))
+                    current["landed_at"] = {"at": evidence["at"], "sha": evidence["target_sha"], "seq": post["seq"]}
+                    e.save_members(members)
+                elif evidence["merged"] and current and current.pop("landed_at", None):
+                    e.save_members(members)
 
-        return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record)
+        return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record,
+                              at=commit if temporary else None, temporary=temporary, twice=twice)
+
+
+def land_queue(e: Ensemble, names: list[str], check: str | None, *, twice: bool = False) -> tuple[str, bool]:
+    """按顺序合入几位成员，每位都在前一位的结果之上。
+
+    某位冲突或检查失败时照常记录、点它的名让它变基，然后接着合入下一位。合入后的检查失败时
+    （基准分支已经前进），后面的不再合入。返回 (每位一行的总结, 是否全部合入)。
+    """
+    members = e.members()
+    for name in names:
+        m = members.get(name)
+        if not m or m["dismissed"] or not m.get("branch"):
+            raise EnsembleError(msg("no_worktree", name))
+    if len(set(names)) != len(names):
+        raise EnsembleError(msg("land_queue_repeat"))
+    lines, stopped, landed = [], False, 0
+    for name in names:
+        if stopped:
+            lines.append(msg("land_queue_not_tried", name))
+            continue
+        try:
+            text = land(e, name, check, twice=twice)
+        except EnsembleError as err:
+            print(err, file=sys.stderr)
+            if getattr(err, "merged", False):
+                lines.append(msg("land_queue_after_failed", name, _last_land(e, name)))
+                stopped = True
+                continue
+            reason = getattr(err, "reason", None) or str(err).splitlines()[0]
+            lines.append(msg("land_queue_skipped", name, reason))
+            with e.lock():
+                current = e.members()
+                m = current.get(name)
+                if m and not m["dismissed"] and not e.meta().get("ended"):
+                    _append(e, current, CONDUCTOR, agent_msg("land_skipped_notice", name, m["base_branch"], reason),
+                            kind="land_notice", task=m.get("task"))
+            continue
+        print(text)
+        landed += 1
+        lines.append(msg("land_queue_landed", name, _last_land(e, name)))
+    return msg("land_queue_summary", landed, len(names)) + "\n" + "\n".join(lines), landed == len(names)
+
+
+def _last_land(e: Ensemble, name: str) -> str:
+    for p in reversed(e.posts()):
+        if p.get("kind") == "land" and p.get("member") == name and p.get("merged"):
+            return p["target_sha"][:12]
+    return "-"
+
+
+def landed_line(name: str, m: dict) -> str | None:
+    """ens status 用：上次只合入了成员分支的一部分，而成员分支还没变基到那次合入之后。"""
+    flag = m.get("landed_at")
+    if not flag or m["dismissed"] or not m.get("branch"):
+        return None
+    try:
+        if worktrees._is_ancestor(m["workspace"], flag["sha"], worktrees.branch_head(m)):
+            return None
+    except EnsembleError:
+        return None
+    return msg("status_landed_at", name, flag["at"][:12], m["base_branch"], flag["seq"])
 
 
 def dismiss(e: Ensemble, hc: Hc, name: str, force: bool = False) -> dict:

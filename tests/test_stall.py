@@ -254,3 +254,28 @@ def test_waiting_for_user_suppresses_stall_until_last_answer(w, monkeypatch):
     w.ok("answer", "Q-2", "宋体", "--user", "-e", w.dir.name, term=None)
     d.check_stall(20)
     assert reports(w)
+
+
+def test_stall_post_lists_at_most_ten_entries_and_stays_short():
+    # With hundreds of accepted tasks and several stalled members, the stall post must stay short.
+    members = {"conductor": {"last_read_seq": 5, "dismissed": False}}
+    members.update({f"m{i}": {"last_read_seq": i, "dismissed": False} for i in range(14)})
+    tasks = [{"id": f"E-{i}", "state": "accepted", "owner": None, "blocked_by": [], "brief_seq": 0}
+             for i in range(1, 464)]
+    tasks.append({"id": "E-464", "state": "claimed", "owner": None, "blocked_by": [], "brief_seq": 0})
+    posts = [{"seq": 1, "agent": "conductor", "text": "go", "time": "2026-12-16 23:04:00", "mentions": []},
+             {"seq": 2, "agent": "m1", "text": "hi", "time": "2026-12-16 23:04:30", "mentions": []}]
+    members["conductor"]["last_read_seq"] = 2
+    states = {name: "idle" for name in members}
+    history, text = stall.check(stall.History(), posts, members, tasks, states)
+    assert text.startswith("@conductor [stall]")
+    assert len(text) <= stall.MAX_CHARS
+    assert text.count("accepted") <= stall.MAX_ENTRIES
+    assert "E-464 claimed" in text and "E-1 accepted" not in text.split("E-464")[0]
+    assert "另有 454 项" in text and "另有 5 项" in text
+    # a long run of unread posts is capped the same way
+    many = [{"seq": n, "agent": "m1", "text": "x", "time": "2026-12-16 23:05:00", "mentions": []}
+            for n in range(3, 40)]
+    members["conductor"]["last_read_seq"] = 2
+    _, text = stall.check(stall.History(), posts + many, members, [], states)
+    assert len(text) <= stall.MAX_CHARS and "另有 27 项" in text

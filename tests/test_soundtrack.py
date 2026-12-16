@@ -77,7 +77,7 @@ else:
             assert mode[-1] == "cover" and (folder / "cover").exists()
             assert (folder / "take.wav").is_file()
             svg = (folder / "0.svg").read_text()
-            assert "1 个音" in svg and any(style in svg for style in ("室内乐", "配乐", "Lo-fi"))
+            assert re.search(r"\d+ 个音", svg) and any(style in svg for style in ("室内乐", "配乐", "Lo-fi"))
             assert "钢琴" not in svg and "竖琴" not in svg
             assert json.loads((folder / "comments.json").read_text()) == []
             (folder / "share.mp4").write_text(folder.name)
@@ -116,6 +116,23 @@ def test_paid_share_and_reuse(w, score):
     w.ok("share", "--score-prompt", "Quiet jazz", "--yes", "-o", "custom")
     music = [c for c in score() if c[0] == "music"]
     assert len(music) == 4 and "Quiet jazz" in music[-1][-1] and "No singing" in music[-1][-1]
+
+
+def test_changed_tune_does_not_reuse_the_old_soundtrack(w, score):
+    for title in "abcde":
+        w.ok("task", title)
+    args = ("share", "--score", "--yes")
+    w.ok(*args, "-o", "first")
+    e = store.Ensemble(w.dir)
+    before = play.notes(e)
+    with e.lock():  # E-3 通过了：全音符变成按用时的短音，曲调变了
+        data = e.tasks()
+        data["tasks"][2]["state"] = "accepted"
+        e.save_tasks(data)
+    assert play.notes(e) != before
+    w.ok(*args, "-o", "second")
+    assert len([c for c in score() if c[0] == "music"]) == 2
+    assert len(list((w.dir / "scores").iterdir())) == 2
 
 
 def test_old_score_cache_survives_provider_move_after_migration(w, score):

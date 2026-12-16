@@ -29,14 +29,16 @@ current = ContextVar("usage_invocation", default=None)
 # templates can match unrelated messages (for example, the English "{0}s").
 _ERROR_MESSAGE_KEYS = frozenset("""
     aborted agent_empty agent_missing agent_model_effort agent_no_effort agent_no_model
-    agent_no_resume agent_options agent_parse already_left answer_changed bad_workspace base_changed
+    agent_no_resume agent_options agent_parse already_left assign_busy assign_not_present answer_changed bad_workspace base_changed
     base_wrong brief_needs_task check_failed detached done_unread drop_accepted drop_again
     empty_answer empty_brief empty_post empty_question end_members end_user_member end_user_target
     ensemble_ended ensemble_missing git_failed git_unavailable guard_external guard_path
-    guard_settings heredoc_residue home_missing install_path_conflict install_plan_changed install_receipt_conflict
+    guard_settings handoff_note_missing heredoc_residue home_missing install_path_conflict install_plan_changed install_receipt_conflict
     invalid_member invalid_name kill_error land_failed launch_failed left_mention many_tasks
     member_changed member_dirty member_limit mod_error mod_force mod_incomplete name_taken need_id
-    new_active_conductor new_reopen_window_invalid new_takeover_member new_terminal no_commits
+    new_active_conductor new_fresh_conflict new_fresh_only new_keep_old_without_fresh new_note_without_fresh
+    new_reopen_window_invalid new_takeover_member new_terminal no_commits note_conflict
+    refresh_no_conductor refresh_note_needed refresh_user_member refresh_user_target
     no_dismiss_conductor no_parent no_question no_task no_worktree not_attached not_open not_owner
     not_reported not_running nothing_to_merge only_conductor play_empty play_failed play_midi_tty
     play_no_player play_save_needs preflight_blocked preflight_terminal_unknown protected
@@ -125,6 +127,11 @@ class Invocation:
         self.outcome = None
         self.refusal_rules = set()
         self.fast_accept = False
+        self.empty_read = False
+        self.opened = False
+        # ens post / ens return: seq, kind, length, attachments, nudged. ens show --attach: post numbers read.
+        self.post = None
+        self.attach_read = None
 
     def identify(self, ensemble: store.Ensemble) -> None:
         self.ensemble = ensemble
@@ -176,6 +183,13 @@ class Invocation:
             }
             if self.fast_accept:
                 entry["fast_accept"] = True
+                entry["opened"] = self.opened
+            if self.empty_read:
+                entry["empty_read"] = True
+            if self.post is not None:
+                entry["post"] = self.post
+            if self.attach_read is not None:
+                entry["attach_read"] = self.attach_read
             if self.outcome is not None:
                 entry["outcome"] = self.outcome
             elif code:
@@ -203,7 +217,9 @@ def _append(directory, entry: dict) -> None:
     # Separate lock inode: it stays put while the active journal is renamed.
     fd = os.open(directory / "usage.lock", os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        deadline = time.monotonic() + 0.02
+        # 20 毫秒拿不到锁就不记这一条，命令不能因为记录变慢。ENSEMBLE_USAGE_LOCK_WAIT 只给测试用：
+        # 并行跑测试时机器很忙，并发写的测试需要等得久一些才能断言一条都不少。
+        deadline = time.monotonic() + float(os.environ.get("ENSEMBLE_USAGE_LOCK_WAIT") or 0.02)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

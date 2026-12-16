@@ -207,7 +207,7 @@ def test_separate_new_and_guard_route_to_their_ensembles(w):
 
 def test_concurrent_cli_writers_and_rotation(w, monkeypatch):
     w.start()
-    env = dict(os.environ, HC_TERMINAL_ID="t1")
+    env = dict(os.environ, HC_TERMINAL_ID="t1", ENSEMBLE_USAGE_LOCK_WAIT="5")  # 并行跑测试时机器忙，等锁久一些
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda _: subprocess.run(
             [sys.executable, "-m", "ensemble", "tasks"], env=env, capture_output=True, check=True

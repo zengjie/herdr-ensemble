@@ -105,13 +105,13 @@ def test_add_with_task_claims_the_existing_open_task(w):
     assert code != 0 and "E-5" in err
 
 
-def test_add_refuses_duplicate_and_reused_names(w):
+def test_add_exact_name_refuses_duplicate_and_reused_names(w):
     w.start()
     w.add("parser")
-    code, _, err = w.ens("add", "parser", "--agent", "claude", "b")
+    code, _, err = w.ens("add", "parser", "--agent", "claude", "--exact-name", "b")
     assert code != 0 and "parser" in err
     w.ok("dismiss", "parser")
-    code, _, err = w.ens("add", "parser", "--agent", "claude", "b")
+    code, _, err = w.ens("add", "parser", "--agent", "claude", "--exact-name", "b")
     assert code != 0 and "用过" in err
     assert len(w.calls("run")) == 1
 
@@ -215,7 +215,8 @@ def test_agent_errors_are_explained(w):
 def test_conductor_prompt_prefers_roles_and_explains_overrides(w):
     from importlib import resources
     text = (resources.files("ensemble") / "prompts" / "conductor.md").read_text()
-    assert "specify just `--agent` and `--role`" in text
+    assert "Normally specify just `--role`" in text
+    assert "the team settings (`ens settings`)" in text
     assert "`--model` or `--effort` only when the user asks or a member runs out of quota" in text
     assert "`build` to the author and `review` to the reviewer" in text
     assert "Sol and Astra respectively" in text

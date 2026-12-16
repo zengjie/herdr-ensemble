@@ -12,18 +12,22 @@ from ensemble import messages, modinstall, play, quips, share, store
 def test_svg_positions_and_onsets_follow_melody(w):
     w.ok("new", "Title")
     e = store.Ensemble(w.dir)
-    tasks = [{"id": f"E-{n}", "state": "accepted"} for n in range(1, len(play.MELODY) + 1)]
+    tasks = [{"id": f"E-{n}", "state": "accepted"} for n in range(1, 33)]
     e.save_tasks({"tasks": tasks[::-1]})
-    svg, frames, beats = share.render(play.staff(e), "", "")
+    staff = play.staff(e)
+    svg, frames, beats = share.render(staff, "", "")
     heads = ElementTree.fromstring(svg).findall("{*}ellipse")
     clefs = ElementTree.fromstring(svg).findall("{*}g/{*}svg")
     assert len(clefs) == 2
-    assert len(heads) == len(frames) == len(play.MELODY)
-    for i, (head, frame) in enumerate(zip(heads, frames)):
-        assert int(head.get("cy")) == frame["y"] == 316 + i // 16 * 200 - play.MELODY[i] * 10
+    assert len(heads) == len(frames) == len(staff) == 32
+    start = 0
+    for i, (head, frame, note) in enumerate(zip(heads, frames, play.score(staff))):
+        assert int(head.get("cy")) == frame["y"] == 316 + i // 16 * 200 - staff[i].pos * 10
         assert int(head.get("cx")) == frame["x"]
-        assert frame["start"] == i * 30 / play.TEMPO
-    assert beats == len(frames) / 2
+        start += note.rest
+        assert frame["start"] == start * 60 / play.TEMPO
+        start += note.beats
+    assert beats == start
 
 
 def test_share_fallback_is_private_and_uses_saved_instrument(w, monkeypatch):
@@ -54,11 +58,13 @@ def test_movie_uses_same_midi_and_times_across_pages(w, monkeypatch):
         assert args[-4:] == ["60", "180", "520", str(play.INSTRUMENTS["piano"])]
         assert (cwd / "score.mid").read_bytes() == play.midi(play.notes(e), "piano")
         frames = json.loads((cwd / "frames.json").read_text())
-        assert frames[32]["page"] == 1 and frames[32]["start"] == 16 * 60 / play.TEMPO
-        assert frames[33]["start"] == 18 * 60 / play.TEMPO
+        notes = play.notes(e)
+        onset = lambda i: (sum(n.beats + n.rest for n in notes[:i]) + notes[i].rest) * 60 / play.TEMPO
+        assert frames[32]["page"] == 1 and frames[32]["start"] == onset(32)
+        assert frames[33]["start"] == onset(33)
         svg = (cwd / "1.svg").read_text()
         comments = json.loads((cwd / "comments.json").read_text())
-        assert len(comments) == 18
+        assert len(comments) == 19  # 收住乐句的音更长，后面的音有空多出一条
         assert comments[-2]["start"] == frames[32]["start"]
         assert comments[-1]["fixed"] and comments[-1]["start"] == frames[-1]["start"]
         assert "Secret" not in str(comments)
@@ -188,7 +194,8 @@ def test_deterministic_lanes_and_no_repeated_visible_lines(w, lang, state):
     # Deliberately repeat IDs modulo the template count and repeat stored captions.
     tasks = [dict(id=f"E-{24*i}", state=state, quip="Encore" if i % 2 else "") for i in range(96)]
     data = {"tasks": tasks}
-    staff = [(play.position(t["id"]), state, t["id"]) for t in tasks]
+    staff = [play.StaffNote(i % 9, state, t["id"], 0.5 if state == "accepted" else play._STATE_BEATS[state], 0.0)
+             for i, t in enumerate(tasks)]
     with messages.using_language(lang):
         args = (e, data, staff, False, False)
         title, lines = quips.captions(*args)
@@ -220,7 +227,8 @@ def test_chinese_reactions_use_return_counts_without_post_text(w):
     by_note = dict(lines)
     assert "前排" in by_note[0] and "下次一定" in by_note[2]
     assert by_note[6] == "前方高能" and "退回2次" in by_note[8]
-    assert by_note[10] == "第11个音符打卡" and by_note[17] == "完结撒花！"
+    # E-9 收住第一句，是四分音符，所以紧接着的 E-10 也有一条
+    assert by_note[9] == "卡点狂魔实锤" and by_note[17] == "完结撒花！"
     assert "Private" not in str(lines)
     _, frames, _ = share.render(staff, "", "", scrolling=True)
     comments = share.comments(frames, lines)

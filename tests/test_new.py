@@ -62,8 +62,12 @@ def test_takeover_preserves_ensemble_and_moves_only_its_label(w, old_label):
     assert out.startswith(f"终端 t2 已接任合奏 {e.id} 的指挥。")
     assert out.endswith(w.ok("status", term="t2"))
     assert e.members()["conductor"]["terminal"] == "t2"
-    assert (e.meta(), e.tasks(), e.posts()[:-1], e.members()["dev"]) == before
-    assert e.posts()[-1]["kind"] == "conductor_back"
+    meta = e.meta()
+    assert (meta.pop("conductor_shift"), meta.pop("conductor_since") is not None) == (2, True)
+    before[0].pop("conductor_shift"), before[0].pop("conductor_since")
+    assert (meta, e.tasks(), e.posts()[:-2], e.members()["dev"]) == before
+    assert [p["kind"] for p in e.posts()[-2:]] == ["conductor_back", "conductor_shift"]
+    assert e.posts()[-1]["mentions"] == [] and "第 1 班交给第 2 班" in e.posts()[-1]["text"]
     assert w.hc()["terminals"]["t2"]["labels"] == {"ensemble.conductor": e.id, "other": "keep"}
     if old_label == "same":
         assert w.hc()["terminals"]["t1"]["labels"] == {"other": "keep"}
@@ -177,7 +181,7 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     assert e.posts()[:-2] == posts
     reopened, scope = e.posts()[-2:]
     assert meta["scope"] == {
-        "request": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Deployment",
+        "request": "Another request\nSecond line", "goal": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Deployment",
         "left_out_state": "user_said",
         "updated_at": scope["scope"]["updated_at"], "updated_seq": scope["seq"],
     }

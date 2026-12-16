@@ -35,7 +35,8 @@ def conductor_program(info: dict) -> str | None:
 # 开场和收场 -----------------------------------------------------------------
 
 
-def create(title: str, terminal: str, cwd: str, check: str | None = None, *, scope: dict, trust_workspace: bool = True) -> Ensemble:
+def create(title: str, terminal: str, cwd: str, check: str | None = None, *, scope: dict, trust_workspace: bool = True,
+           left_out_user_said: bool = False) -> Ensemble:
     import secrets
 
     try:
@@ -64,6 +65,11 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
         e.save_members({CONDUCTOR: conductor})
         e.save_tasks({"next": 1, "tasks": []})
         e.board_path.touch()
+        fields = _left_out_fields(e, {CONDUCTOR: conductor}, None, scope, left_out_user_said)
+        if fields:
+            meta = e.meta()
+            meta["scope"] = {**scope, **fields}
+            e.save_meta(meta)
     _write_shims(e)
     return e
 
@@ -107,15 +113,21 @@ def active_in_directory(cwd: str) -> list[Ensemble]:
     return [e for _, _, e in sorted(candidates, reverse=True)]
 
 
-def recent_ended_in_directory(cwd: str) -> Ensemble | None:
+def _reopen_window() -> float:
     try:
         window = float(os.environ.get("ENSEMBLE_REOPEN_WINDOW", "43200"))
     except ValueError:
         raise EnsembleError(msg("new_reopen_window_invalid")) from None
     if not 0 <= window < float("inf"):
         raise EnsembleError(msg("new_reopen_window_invalid"))
+    return window
+
+
+def _recent_ended(cwd: str) -> Iterator[Ensemble]:
+    """这个目录里在重开时限内结束的合奏，最近结束的在前。"""
+    window = _reopen_window()
     if not window:
-        return None
+        return
     current = time.time()
     recent = []
     for e in all_ensembles():
@@ -129,8 +141,26 @@ def recent_ended_in_directory(cwd: str) -> Ensemble | None:
         if 0 <= current - ended_at <= window:
             recent.append((ended_at, (e.path / "ensemble.json").stat().st_mtime_ns, e.id, e, meta))
     ordered = ((e, meta) for _, _, _, e, meta in sorted(recent, reverse=True))
-    match = next(_in_directory(cwd, ordered), None)
-    return match[0] if match else None
+    for e, _ in _in_directory(cwd, ordered):
+        yield e
+
+
+def recent_ended_in_directory(cwd: str) -> Ensemble | None:
+    return next(_recent_ended(cwd), None)
+
+
+def conducted_by(e: Ensemble, terminal: str | None) -> bool:
+    return bool(terminal) and (e.members().get(CONDUCTOR) or {}).get("terminal") == terminal
+
+
+def own_in_directory(cwd: str, terminal: str | None) -> Ensemble | None:
+    """这个终端在本目录指挥的合奏：先找未结束的，再找重开时限内结束的。"""
+    if not terminal:
+        return None
+    for e in active_in_directory(cwd):
+        if conducted_by(e, terminal):
+            return e
+    return next((e for e in _recent_ended(cwd) if conducted_by(e, terminal)), None)
 
 
 def conductor_loss(posts: list[dict], terminal: str | None) -> dict | None:
@@ -142,7 +172,8 @@ def conductor_loss(posts: list[dict], terminal: str | None) -> dict | None:
     return None
 
 
-def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = None) -> tuple[str, str | None] | None:
+def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = None,
+                    left_out_user_said: bool = False) -> tuple[str, str | None] | None:
     """返回处理结果和原指挥终端。传入 scope 时重开已结束的合奏。"""
     reopening = scope is not None
     with e.lock():
@@ -172,7 +203,7 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
         e.save_members(members)
         if reopening:
             _append(e, members, msg("scribe"), msg("reopen_note"), kind="reopen", notify=[])
-            _append_scope(e, members, meta, scope)
+            _append_scope(e, members, meta, scope, user_said=left_out_user_said)
             meta["ended"] = False
             meta.pop("ended_at", None)
             e.save_meta(meta)
@@ -371,13 +402,30 @@ def _append(e: Ensemble, members: dict, who: str, text: str, *, task: str | None
 def scope_text(scope: dict | None) -> str:
     if not scope:
         return msg("scope_missing")
-    text = msg("scope_text", scope["request"], scope["done_when"], scope["left_out"])
+    left_out = scope["left_out"]
+    state = scope.get("left_out_state")
+    if state == "proposed":
+        left_out += msg("left_out_pending_note", scope.get("left_out_q", ""))
+    elif state == "agreed":
+        left_out += msg("left_out_agreed_note", scope.get("left_out_q", ""))
+    elif state == "user_said":
+        left_out += msg("left_out_user_said_note")
+    text = msg("scope_text", scope["request"], scope["done_when"], left_out)
     if updated_at := scope.get("updated_at"):
         text += "\n" + msg("scope_updated", updated_at)
     return text
 
 
-def update_scope(e: Ensemble, scope: dict | None) -> None:
+def left_out_is_none(text: str) -> bool:
+    return text.strip().casefold().rstrip(".。") in ("nothing", "none", "无")
+
+
+def left_out_pending(scope: dict | None) -> bool:
+    """范围里「不做的部分」是指挥提的、用户还没同意的。旧合奏没有这个字段，按已生效算。"""
+    return bool(scope) and scope.get("left_out_state") == "proposed"
+
+
+def update_scope(e: Ensemble, scope: dict | None, *, left_out_user_said: bool = False) -> None:
     with e.lock():
         meta = e.meta()
         if meta.get("ended"):
@@ -387,20 +435,53 @@ def update_scope(e: Ensemble, scope: dict | None) -> None:
             if not current:
                 raise EnsembleError(msg("scope_missing"))
             scope = {key: current[key] for key in ("request", "done_when", "left_out")}
-        _append_scope(e, e.members(), meta, scope)
+        _append_scope(e, e.members(), meta, scope, user_said=left_out_user_said)
         e.save_meta(meta)
 
 
-def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict) -> None:
+def _left_out_fields(e: Ensemble, members: dict, previous: dict | None, scope: dict, user_said: bool) -> dict:
+    """决定新范围里「不做的部分」的状态。新的或改过的一行要用户同意：开一个问题；没改过的沿用原来的状态。
+
+    调用者必须持有锁。返回要并进范围的字段，同时撤回不再适用的旧问题。
+    """
+    line = scope["left_out"]
+    same = bool(previous) and previous["left_out"] == line
+    old_q = previous.get("left_out_q") if previous and previous.get("left_out_state") == "proposed" else None
+    if left_out_is_none(line):
+        fields = {}
+    elif user_said:
+        fields = {"left_out_state": "user_said"}
+    elif same:
+        fields = {k: previous[k] for k in ("left_out_state", "left_out_q") if k in previous}
+    else:
+        fields = None
+    if old_q and (fields is None or fields.get("left_out_q") != old_q):
+        _append(e, members, msg("scribe"), msg("left_out_withdrawn", old_q), kind="withdraw", q=old_q, notify=[])
+    if fields is None:
+        question = _ask(e, members, msg("left_out_question", scope["request"], line),
+                        [msg("left_out_agree"), msg("left_out_decline")], None, left_out=line)
+        fields = {"left_out_state": "proposed", "left_out_q": question["q"]}
+    return fields
+
+
+def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict, *, user_said: bool = False) -> None:
+    scope = {key: scope[key] for key in ("request", "done_when", "left_out")}
+    scope.update(_left_out_fields(e, members, meta.get("scope"), scope, user_said))
+    _record_scope(e, members, meta, scope, CONDUCTOR, [])
+
+
+def _record_scope(e: Ensemble, members: dict, meta: dict, scope: dict, who: str, notify: list[str],
+                  lead: str = "") -> dict:
     scope = {**scope, "updated_at": now()}
     previous = meta.get("scope")
     if previous and scope["left_out"] == previous["left_out"]:
         scope["left_out_confirmed_at"] = time.time()
-    text = scope_text(scope)
+    text = lead + scope_text(scope)
     if previous:
         text += "\n\n" + msg("scope_previous") + "\n" + scope_text(previous)
-    post = _append(e, members, CONDUCTOR, text, kind="scope", notify=[], scope=scope)
+    post = _append(e, members, who, text, kind="scope", notify=notify, scope=scope)
     meta["scope"] = {**scope, "updated_seq": post["seq"]}
+    return post
 
 
 def _present(members: dict) -> str:
@@ -478,14 +559,16 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
 
 
 def questions(posts: list[dict], *, include_answered: bool = False) -> dict[str, dict]:
-    """按提问顺序列出问题。用户改过答案时只保留最后一次。"""
+    """按提问顺序列出问题。用户改过答案时只保留最后一次。撤回的问题不再等回答。"""
     result = {}
     for p in posts:
         if p.get("kind") == "question":
             result[p["q"]] = dict(p)
-        elif p.get("kind") == "answer" and p["q"] in result:
+        elif p.get("kind") in ("answer", "withdraw") and p["q"] in result:
             if include_answered:
                 result[p["q"]]["answer"] = p["text"]
+                if p["kind"] == "withdraw":
+                    result[p["q"]]["withdrawn"] = True
             else:
                 del result[p["q"]]
     return result
@@ -497,10 +580,25 @@ def ask(e: Ensemble, text: str, options: list[str], task: str | None) -> dict:
     with e.lock():
         if task:
             _find_task(e.tasks(), task)
-        existing = questions(e.posts(), include_answered=True)
-        number = max((int(q[2:]) for q in existing), default=0) + 1
-        return _append(e, e.members(), CONDUCTOR, text, kind="question", task=task, notify=[],
-                       q=f"Q-{number}", **({"options": options} if options else {}))
+        return _ask(e, e.members(), text, options, task)
+
+
+def _ask(e: Ensemble, members: dict, text: str, options: list[str], task: str | None, **fields) -> dict:
+    existing = questions(e.posts(), include_answered=True)
+    number = max((int(q[2:]) for q in existing), default=0) + 1
+    return _append(e, members, CONDUCTOR, text, kind="question", task=task, notify=[],
+                   q=f"Q-{number}", **({"options": options} if options else {}), **fields)
+
+
+AGREE_WORDS = ("同意", "agree", "yes", "y", "是", "好", "ok")
+DECLINE_WORDS = ("不同意", "decline", "no", "n", "否", "不")
+
+
+def _verdict(text: str, options: list[str]) -> str | None:
+    word = text.strip().casefold().rstrip(".。!！")
+    agree = {w.casefold() for w in (*AGREE_WORDS, *options[:1])}
+    decline = {w.casefold() for w in (*DECLINE_WORDS, *options[1:2])}
+    return "agree" if word in agree else "decline" if word in decline else None
 
 
 def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | None = None) -> dict:
@@ -511,6 +609,10 @@ def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | N
         question = questions(posts, include_answered=True).get(q)
         if not question:
             raise EnsembleError(msg("no_question", q))
+        if question.get("withdrawn"):
+            raise EnsembleError(msg("question_withdrawn", q))
+        if "left_out" in question and via is not None:
+            raise EnsembleError(msg("left_out_answer_refused", q))
         latest = next((p for p in reversed(posts) if p.get("kind") == "answer" and p["q"] == q), None)
         if latest and latest["text"] == text:
             return latest
@@ -518,8 +620,37 @@ def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | N
         if previous is not None and previous != seq:
             raise EnsembleError(msg("answer_changed", q, seq))
         asker = question["agent"]
-        return _append(e, e.members(), "user", text, kind="answer", q=q,
+        members = e.members()
+        post = _append(e, members, "user", text, kind="answer", q=q,
                        notify=[] if via == asker else [asker], **({"via": via} if via else {}))
+        if "left_out" in question:
+            _decide_left_out(e, members, question, text)
+        return post
+
+
+def _decide_left_out(e: Ensemble, members: dict, question: dict, text: str) -> None:
+    """用户回答了「不做的部分」的问题：同意就生效，不同意就从范围里去掉并通知所有人。调用者必须持有锁。"""
+    meta = e.meta()
+    scope = meta.get("scope")
+    q = question["q"]
+    if not scope or scope.get("left_out_q") != q or scope.get("left_out_state") not in ("proposed", "agreed"):
+        return
+    verdict = _verdict(text, question.get("options", []))
+    if verdict == "agree" and scope["left_out_state"] == "proposed":
+        new = {k: scope[k] for k in ("request", "done_when", "left_out")}
+        _record_scope(e, members, meta, {**new, "left_out_state": "agreed", "left_out_q": q}, msg("scribe"), ["all"],
+                      msg("left_out_agreed_lead", q) + "\n\n")
+    elif verdict == "decline":
+        new = {k: scope[k] for k in ("request", "done_when")}
+        new.update(left_out=msg("left_out_none"), left_out_declined=scope["left_out"])
+        _record_scope(e, members, meta, new, msg("scribe"), ["all"],
+                      msg("left_out_declined_lead", q, scope["left_out"]) + "\n\n")
+    elif verdict is None and scope["left_out_state"] == "proposed":
+        _append(e, members, msg("scribe"), msg("left_out_free_answer", q), kind="left_out_open", q=q, notify=[])
+        return
+    else:
+        return
+    e.save_meta(meta)
 
 
 def read(e: Ensemble, who: str | None, since: int | None, budget: int) -> tuple[list[dict], int]:

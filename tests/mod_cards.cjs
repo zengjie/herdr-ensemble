@@ -169,6 +169,20 @@ async function test() {
     assert.equal(b.overview, null);
   }
 
+  // A Left out line the user has not agreed to is labelled as waiting for the user's answer.
+  for (const lang of ["en", "zh"]) {
+    const s = board(lang);
+    const scope = { request: "Make the game", done_when: "Playable", left_out: "Skip art", updated_at: "2026-12-13 10:00:00" };
+    s.meta.scope = { ...scope, left_out_state: "proposed", left_out_q: "Q-2" };
+    labels.length = 0;
+    s.scopeView({});
+    assert.ok(labels.includes(lang === "en" ? "Left out · proposed (Q-2)" : "不做的部分 · 待你确认 Q-2"));
+    s.meta.scope = { ...scope, left_out_state: "agreed", left_out_q: "Q-2" };
+    labels.length = 0;
+    s.scopeView({});
+    assert.ok(labels.includes(lang === "en" ? "Left out" : "不做的部分"));
+  }
+
   // Execute the actual shell dispatcher with a missing shim and a shim that fails after writing.
   const [cmd, ...args] = calls[1];
   const root = process.argv[2], log = path.join(root, "calls"), shim = args[4];

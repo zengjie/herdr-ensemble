@@ -98,3 +98,23 @@ def test_board_cards(tmp_path):
     if not shutil.which("node"):
         pytest.skip("Node.js is needed for the Herdr board unit test")
     subprocess.run(["node", Path(__file__).with_name("mod_cards.cjs"), tmp_path], check=True, timeout=10)
+
+
+def test_ask_tells_conductor_to_ask_once_and_answer_here_closes_it(w):
+    # Codex 的 request_user_input 提问框在看板答完后不会关，同一问题再问一遍，用户就得答两次。
+    w.start()
+    out = w.ok("ask", "颜色？", "--option", "蓝")
+    assert "Q-1" in out
+    assert "Ask it only there" in out and "request_user_input" in out and "AskUserQuestion" in out
+    assert 'ens answer Q-1 "<answer>"' in out
+    w.ok("answer", "Q-1", "蓝")
+    assert "Q-1" not in w.ok("questions")
+    assert w.board()[-1]["mentions"] == []
+
+
+def test_guide_asks_in_one_place(w):
+    guide = w.ok("guide", term=None)
+    section = guide.split("## Ask the user for decisions", 1)[1].split("\n## ", 1)[0]
+    assert "request_user_input" in section and "AskUserQuestion" in section
+    assert "Explain what needs deciding" not in section
+    assert 'ens answer Q-2 "<answer>"' in section

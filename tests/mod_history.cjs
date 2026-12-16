@@ -163,6 +163,12 @@ async function summaryCases() {
     b.markCaughtUp(b.history, 701);
     assert.equal(b.readMark().seq, 705);
     assert.equal((await open()).readMark().seq, 705);
+    // ens withdraws a question when the Left out line it asked about changes: it no longer waits for the user.
+    const asked = other.questionState().open.map(x => x.p.q);
+    assert.equal(asked.length, 1);
+    other.history.append([{ kind: "withdraw", seq: 706, agent: "Scribe", q: asked[0], text: "", mentions: [] }]);
+    other.posts = other.history.posts;
+    assert.equal(other.questionState().open.length, 0);
     storage.clear();
     storageFailure = true;
     b.markCaughtUp(b.history, 705);

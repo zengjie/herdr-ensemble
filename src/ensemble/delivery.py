@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import conductor_activity, context, limits, ops, rules, stall, wait, watch
+from . import conductor_activity, context, limits, ops, rules, stall, survey, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
@@ -26,6 +26,9 @@ RETRY_AFTER_PROGRESS = 60
 RETRY_UNSTARTED = 30
 RETRY_UNSTARTED_MAX = 240
 SCOPE_CONFIRM_COOLDOWN = 24 * 60 * 60
+USER_QUESTION_AFTER = 2 * 60 * 60
+USER_QUESTION_TASKS = 10
+USER_QUESTION_POSTS = 100
 
 
 def _floor(member: dict) -> int:
@@ -85,6 +88,11 @@ class Delivery:
         self._reminded_activity: int | None = None
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
+        self._user_question_after = float(os.environ.get("ENSEMBLE_USER_QUESTION_AFTER", USER_QUESTION_AFTER))
+        self._user_question_tasks = int(os.environ.get("ENSEMBLE_USER_QUESTION_TASKS", USER_QUESTION_TASKS))
+        self._user_question_posts = int(os.environ.get("ENSEMBLE_USER_QUESTION_POSTS", USER_QUESTION_POSTS))
+        self._user_question_board_size = None
+        self._user_question_recheck_at: float | None = None
         self._label_conflicts: set[tuple[str, str, str]] = set()
         self._unconfirmed: dict[str, tuple[str, int]] = {}  # 成员 -> 送出但它没开始干活的（终端, seq）
 
@@ -151,7 +159,7 @@ class Delivery:
         version = scope.get("updated_seq")
         if meta.get("ended") or version is None:
             return
-        if scope["left_out"].strip().casefold().rstrip(".。") in ("nothing", "无"):
+        if ops.left_out_is_none(scope["left_out"]):
             return
         tasks = self.ens.tasks()["tasks"]
         if any(t["state"] in ("open", "claimed", "returned") for t in tasks):
@@ -171,6 +179,63 @@ class Delivery:
                 "If the scope still holds, run ens scope --confirm. "
                 "To change it, run ens scope with --request, --done-when and --left-out.")
         ops._append(self.ens, self.ens.members(), msg("scribe"), text, kind="scope_stale", scope_seq=version)
+
+    def check_user_questions(self, conductor: str, info: dict | None) -> None:
+        if not info or info.get("state") != "live":
+            return
+        size = self.ens.board_path.stat().st_size
+        if self._user_question_recheck_at is not None:
+            if time.time() < self._user_question_recheck_at:
+                return
+        elif size == self._user_question_board_size:
+            return
+        with self.ens.lock(), using_language(self.lang):
+            meta, members = self.ens.meta(), self.ens.members()
+            if meta.get("ended") or members[CONDUCTOR]["terminal"] != conductor:
+                return
+            self._user_question_board_size = size
+            self._user_question_recheck_at = None
+            started = survey._timestamp(meta.get("created"))
+            if started is None:
+                return
+            now = time.time()
+            if now < started + self._user_question_after:
+                self._user_question_recheck_at = started + self._user_question_after
+                return
+
+            posts = self.ens.posts()
+            if ops.questions(posts):
+                return
+            asked_at, asked_seq = started, 0
+            reset_at, reset_seq = started, 0
+            for post in posts:
+                kind = post.get("kind")
+                # Scope proposals also open questions, but only explicit asks reset this clock.
+                asked = kind == "question" and post["agent"] == CONDUCTOR and "left_out" not in post
+                if asked or kind in ("answer", "user_question_reminder"):
+                    stamp = survey._timestamp(post.get("reminded_at", post["time"]))
+                    if stamp is not None:
+                        if asked:
+                            asked_at, asked_seq = stamp, post["seq"]
+                        reset_at, reset_seq = max(reset_at, stamp), post["seq"]
+            if now < reset_at + self._user_question_after:
+                self._user_question_recheck_at = reset_at + self._user_question_after
+                return
+            recent = [p for p in posts if p["seq"] > reset_seq]
+            task_events = [p for p in posts if p.get("kind") in ("accept", "return")]
+            if (len(recent) < self._user_question_posts
+                    and sum(p["seq"] > reset_seq for p in task_events) < self._user_question_tasks):
+                return
+
+            hours, minutes = divmod(int((now - asked_at) / 60), 60)
+            count = sum(p["seq"] > asked_seq for p in task_events)
+            since = "your last ens ask" if asked_seq else "the ensemble started, and you have yet to run ens ask"
+            text = (f"@{CONDUCTOR} The board shows {count} task acceptances or returns in the "
+                    f"{hours}h {minutes}m since {since}. "
+                    "Check whether an open task, ticket or repeatedly returned task needs a threshold, a choice, an approval "
+                    "or missing material that only the user can provide, and if so, run ens ask now so the user finds it on the board. "
+                    "If nothing is waiting on the user, no action is needed.")
+            ops._append(self.ens, members, msg("scribe"), text, kind="user_question_reminder", reminded_at=time.time())
 
     def check_conductor_work(self, now: float, info: dict | None) -> None:
         status = (info or {}).get("status") or {}
@@ -692,6 +757,7 @@ def run(ens: Ensemble) -> int:
                     with using_language(d.lang):
                         d.check_labels(conductor, info)
                     d.check_conductor_work(time.monotonic(), info)
+                    d.check_user_questions(conductor, info)
                 d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())

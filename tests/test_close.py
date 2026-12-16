@@ -84,7 +84,9 @@ def test_post_refusal_in_english(w):
 def test_guide_has_trouble_section_brief_example_and_member_note(w):
     text = w.ok("guide", term=None)
     for needle in ("## When something goes wrong", "A complete brief looks like this", "## Split the work",
-                   "## Reuse, add, or rotate", "ens end --dismiss-all", "`ens rotate <name>`"):
+                   "## Reuse, add, or rotate", "ens end --dismiss-all", "`ens rotate <name>`",
+                   "Use `--separate` only for a different piece of work that must stay apart from a live ensemble of another conductor",
+                   "Run `ens end` only when the user's whole piece of work is finished or the user asks you to end"):
         assert needle in text, needle
     assert not re.search(r"[一-鿿]", text.replace("指挥, member = 成员, reviewer = 审阅, scribe = 场记, dismissed or left = 离场", ""))
     member = w.ok("guide", "member", term=None)

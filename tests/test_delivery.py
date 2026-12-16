@@ -393,6 +393,95 @@ def scope_reminders(w):
     return [p for p in w.board() if p.get("kind") == "scope_stale"]
 
 
+def user_question_reminders(w):
+    return [p for p in w.board() if p.get("kind") == "user_question_reminder"]
+
+
+def test_user_question_reminder_counts_accepts_and_returns(w, monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+    w.start()
+    dev = w.add("dev")
+    e = store.Ensemble(w.dir)
+    hc = Hc()
+    d = delivery.Delivery(e, hc)
+    info = hc.get("t1")
+
+    for _ in range(9):
+        w.ok("read", term=dev)
+        w.ok("post", "@conductor [done] Fixed", term=dev)
+        w.ok("return", "E-1", "Try again")
+    now += 7199
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+    now += 1
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+
+    w.ok("read", term=dev)
+    w.ok("post", "@conductor [done] Fixed", term=dev)
+    w.ok("accept", "E-1")
+    d.check_user_questions("t1", {"state": "finished"})
+    assert not user_question_reminders(w)
+    d.check_user_questions("t1", info)
+    reminder, = user_question_reminders(w)
+    assert reminder["agent"] == "场记" and reminder["mentions"] == ["conductor"]
+    assert "10 task acceptances or returns in the 2h 0m" in reminder["text"]
+    assert "run ens ask now so the user finds it on the board" in reminder["text"]
+    assert reminder["text"].endswith("If nothing is waiting on the user, no action is needed.")
+
+
+def test_user_question_reminder_waits_for_answer_and_counts_new_posts(w, monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+    monkeypatch.setenv("ENSEMBLE_USER_QUESTION_POSTS", "2")
+    w.start()
+    e = store.Ensemble(w.dir)
+    hc = Hc()
+    d = delivery.Delivery(e, hc)
+    info = hc.get("t1")
+
+    now += 3600
+    w.ok("ask", "Which threshold?")
+    w.ok("post", "First update")
+    w.ok("post", "Second update")
+    now += 7200
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+
+    w.ok("answer", "Q-1", "Use the first threshold")
+    w.ok("post", "Third update in the same second as the answer")
+    now += 7199
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+    w.ok("post", "Fourth update")
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+    now += 1
+    d.check_user_questions("t1", info)
+    first, = user_question_reminders(w)
+    assert "0 task acceptances or returns in the 4h 0m since your last ens ask" in first["text"]
+
+    w.ok("post", "Fifth update")
+    w.ok("post", "Sixth update")
+    restarted = delivery.Delivery(e, hc)
+    now += 7199
+    restarted.check_user_questions("t1", info)
+    assert user_question_reminders(w) == [first]
+    now += 1
+    restarted.check_user_questions("t1", info)
+    assert len(user_question_reminders(w)) == 2
+
+    w.ok("post", "Seventh update")
+    w.ok("post", "Eighth update")
+    w.ok("end", "--dismiss-all")
+    now += 7200
+    restarted.check_user_questions("t1", info)
+    assert len(user_question_reminders(w)) == 2
+
+
 def test_stale_scope_reminds_once_after_the_last_task_is_accepted(w, monkeypatch):
     # Ordering must still work when the scope updates and acceptances share a timestamp.
     monkeypatch.setattr(ops, "now", lambda: "2026-12-14 09:01:00")
@@ -482,7 +571,7 @@ def test_changed_left_out_can_remind_without_waiting_a_day(w):
     assert reminder["scope_seq"] == changed["seq"]
 
 
-@pytest.mark.parametrize("left_out", [" Nothing. ", "无。"])
+@pytest.mark.parametrize("left_out", [" Nothing. ", "无。", "None"])
 def test_scope_with_nothing_left_out_does_not_remind(w, left_out):
     w.ok("new", "Test", "--request", "Fix it", "--done-when", "Tests pass", "--left-out", left_out)
     dev = w.add("dev")
@@ -634,6 +723,27 @@ def test_delivery_process_delivers_and_exits_when_ensemble_ends(w):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_delivery_process_posts_and_delivers_user_question_reminder(w):
+    w.start()
+    w.set_status("t1", "idle")
+    w.ok("post", "Progress update")
+    env = dict(os.environ, ENSEMBLE_TICK="0.05", ENSEMBLE_USER_QUESTION_AFTER="0",
+               ENSEMBLE_USER_QUESTION_POSTS="1")
+    cmd = [sys.executable, "-m", "ensemble", "deliver", "-e", w.dir.name]
+    with subprocess.Popen(cmd, env=env) as proc:
+        try:
+            assert wait_for(lambda: len(w.calls("send")) == 1)
+            reminder, = user_question_reminders(w)
+            assert w.calls("send")[0]["argv"][-2] == "t1"
+            assert f"#{reminder['seq']}" in w.calls("send")[0]["argv"][-1]
+            w.ok("end", "--dismiss-all")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 def test_delivery_process_exits_when_conductor_terminal_is_gone(w):

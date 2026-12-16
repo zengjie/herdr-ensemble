@@ -13,6 +13,9 @@ def first_message(*, title: str, name: str, task: str, seq: int | None, brief: s
     if scope:
         criteria = " ".join(scope["done_when"].splitlines())
         assignment += f"\nEnsemble done when: {criteria} (Flag conflicting briefs to @conductor.)"
+        if scope.get("left_out_state") == "proposed":
+            assignment += agent_msg("left_out_pending", " ".join(scope["left_out"].splitlines()),
+                                    " ".join(scope["request"].splitlines()))
     return agent_msg("member_rules").format(title=title, name=name, task=task, assignment=assignment, brief=brief,
                                             workspace_rule=workspace_rule, language_rule=language_rule())
 

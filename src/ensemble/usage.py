@@ -4,8 +4,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import time
+from contextlib import ExitStack
 from contextvars import ContextVar
+from string import Formatter
 
 from . import store
 from .hc import HcError
@@ -16,33 +19,68 @@ MAX_BYTES = 512 * 1024
 current = ContextVar("usage_invocation", default=None)
 
 
+# Only errors can identify a keyless exception. Help, status and formatting
+# templates can match unrelated messages (for example, the English "{0}s").
+_ERROR_MESSAGE_KEYS = frozenset("""
+    aborted agent_empty agent_missing agent_model_effort agent_no_effort agent_no_model
+    agent_no_resume agent_options agent_parse already_left answer_changed bad_workspace base_changed
+    base_wrong brief_needs_task check_failed detached done_unread drop_accepted drop_again
+    empty_answer empty_brief empty_post empty_question end_members end_user_member end_user_target
+    ensemble_ended ensemble_missing git_failed git_unavailable guard_external guard_path
+    guard_settings home_missing install_path_conflict install_plan_changed install_receipt_conflict
+    invalid_member invalid_name kill_error land_failed launch_failed left_mention many_tasks
+    member_changed member_dirty member_limit mod_error mod_force mod_incomplete name_taken need_id
+    new_active_conductor new_reopen_window_invalid new_takeover_member new_terminal no_commits
+    no_dismiss_conductor no_parent no_question no_task no_worktree not_attached not_open not_owner
+    not_reported not_running nothing_to_merge only_conductor play_empty play_failed play_midi_tty
+    play_no_player play_save_needs preflight_blocked preflight_terminal_unknown protected
+    quip_done_help quip_request_expired quip_usage rebasing reserved restart_ended restart_failed
+    rm_error role_file_entry role_file_error role_file_shape role_model_unavailable rotate_conductor
+    rotate_failed rotate_no_task scope_confirm_conflict scope_missing scope_required score_consent
+    score_mp4 score_required session_unknown setup_destination_conflict setup_differs
+    setup_guard_conflict share_exists share_failed share_format share_pending state_not_writable
+    survey_pending_help switch_conductor switch_preset switch_required switch_self task_outside
+    terminal_changed trust_card trust_custom trust_exit trust_gone trust_manual_decline
+    trust_mismatch trust_no_member trust_pending trust_target trust_unchanged trust_unverified
+    trust_user trust_wrong unknown_member unknown_mention urgent_conductor wait_member
+    watch_note_only working workspace_failure wrong_branch
+""".split())
+
+
+def _first_line_parts(template: str):
+    return list(Formatter().parse(template.partition("\n")[0]))
+
+
+def _safe_line(parts) -> str:
+    return "".join(literal + ("…" if field is not None else "") for literal, field, _, _ in parts)
+
+
 def error_details(error: BaseException | None, parse_error: str | None) -> tuple[str, str]:
     if parse_error:
         return "ArgumentError", parse_error
-    if isinstance(error, store.EnsembleError) and error.args and isinstance(error.args[0], str):
-        # Match only our own message templates. Substitutions may include post text,
-        # names parsed from a post, subprocess output, or stdin.
-        import re
-        from string import Formatter
-
-        line = error.args[0].partition("\n")[0][:1024]
-        for key, translations in MESSAGES.items():
-            for template in translations.values():
-                first = template.partition("\n")[0]
-                if not first or (first == template and "{" not in first and first != line):
+    if isinstance(error, store.EnsembleError):
+        if error.key is not None:
+            return error.key, _safe_line(_first_line_parts(MESSAGES[error.key][error.lang]))
+        # Some errors are assembled from plain text. Never log the rendered
+        # substitutions, which can include post text or subprocess output.
+        if error.args and isinstance(error.args[0], str):
+            line = error.args[0].partition("\n")[0][:1024]
+            for key, translations in MESSAGES.items():
+                if key not in _ERROR_MESSAGE_KEYS:
                     continue
-                pieces = list(Formatter().parse(first))
-                if not line.startswith(pieces[0][0]):
-                    continue
-                pattern = "".join(re.escape(literal) + (".*?" if field is not None else "")
-                                  for literal, field, _, _ in pieces)
-                if any(literal for literal, _, _, _ in pieces) and re.fullmatch(pattern, line):
-                    safe_line = "".join(literal + ("…" if field is not None else "")
-                                        for literal, field, _, _ in pieces)
-                    return key, safe_line
+                for template in translations.values():
+                    parts = _first_line_parts(template)
+                    if not parts or not line.startswith(parts[0][0]):
+                        continue
+                    if not any(literal for literal, _, _, _ in parts):
+                        continue
+                    pattern = "".join(re.escape(literal) + (".*?" if field is not None else "")
+                                      for literal, field, _, _ in parts)
+                    if re.fullmatch(pattern, line):
+                        return key, _safe_line(parts)
     if isinstance(error, HcError) and error.kind in {"no_hc", "timeout"}:
         key = "hc_missing" if error.kind == "no_hc" else "hc_timeout"
-        return key, MESSAGES[key]["en"].format("…", "…").partition("\n")[0]
+        return key, _safe_line(_first_line_parts(MESSAGES[key]["en"]))
     if isinstance(error, OSError) and error.errno is not None:
         return type(error).__name__, os.strerror(error.errno)
     name = type(error).__name__ if error is not None else "NonzeroExit"
@@ -53,7 +91,6 @@ class Invocation:
     def __init__(self, terminal: str | None):
         self.terminal = terminal
         self.started = time.monotonic()
-        self.timestamp = time.time()
         self.command = None
         self.options = set()
         self.ensemble_hint = None
@@ -104,7 +141,6 @@ class Invocation:
             if self.ensemble is None:
                 directory.mkdir(parents=True, exist_ok=True)
             entry = {
-                "time": self.timestamp,
                 "ensemble": self.ensemble.id if self.ensemble else None,
                 "caller": self.caller,
                 "role": self.role,
@@ -125,13 +161,13 @@ class Invocation:
                     entry["error_line"] = MESSAGES[key][lang].partition("\n")[0]
                 else:
                     entry["error"], entry["error_line"] = error_details(error, self.parse_error)
-            _append(directory, (json.dumps(entry, ensure_ascii=True) + "\n").encode())
+            _append(directory, entry)
         except Exception:
             # A missing, corrupt or unwritable state folder must not change the command's result.
             pass
 
 
-def _append(directory, line: bytes) -> None:
+def _append(directory, entry: dict) -> None:
     path = directory / FILE
     # Separate lock inode: it stays put while the active journal is renamed.
     fd = os.open(directory / "usage.lock", os.O_WRONLY | os.O_CREAT, 0o600)
@@ -145,6 +181,10 @@ def _append(directory, line: bytes) -> None:
                 if time.monotonic() >= deadline:
                     return
                 time.sleep(0.001)
+        # A long invocation can finish after a newer one has rotated the log.
+        # Record time in append order under the same lock as rotation.
+        entry["time"] = time.time()
+        line = (json.dumps(entry, ensure_ascii=True) + "\n").encode()
         try:
             size = path.stat().st_size
         except FileNotFoundError:
@@ -164,22 +204,27 @@ def _append(directory, line: bytes) -> None:
 
 
 def entries(directory):
-    # The journal may rotate during this snapshot. Skip a partial final line.
-    seen = set()
-    for name in (FILE, FILE + ".1"):
-        try:
-            with (directory / name).open("rb") as log:
-                stat = os.fstat(log.fileno())
-                inode = (stat.st_dev, stat.st_ino)
-                if inode in seen:
+    with ExitStack() as files:
+        logs = []
+        # Pin both files before a writer can rename either. Release the lock
+        # before reading so a survey cannot delay writes while it parses JSON.
+        with ExitStack() as locks:
+            try:
+                lock = locks.enter_context((directory / "usage.lock").open("rb"))
+            except FileNotFoundError:
+                pass  # No writer yet, or a journal copied without its lock.
+            else:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+            for name in (FILE + ".1", FILE):
+                try:
+                    logs.append(files.enter_context((directory / name).open("rb")))
+                except FileNotFoundError:
+                    pass
+        for log in logs:
+            for line in log:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, UnicodeError):
                     continue
-                seen.add(inode)
-                for line in log:
-                    try:
-                        entry = json.loads(line)
-                    except (ValueError, UnicodeError):
-                        continue
-                    if isinstance(entry, dict):
-                        yield entry
-        except FileNotFoundError:
-            pass
+                if isinstance(entry, dict):
+                    yield entry

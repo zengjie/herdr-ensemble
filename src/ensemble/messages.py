@@ -25,10 +25,18 @@ def using_language(lang: str):
         language.reset(token)
 
 
-def msg(key: str, *args) -> str:
+class LocalizedMessage(str):
+    key: str
+    lang: str
+
+
+def msg(key: str, *args) -> LocalizedMessage:
     lang = language.get() or environment_language()
     template = MESSAGES[key][lang]
-    return template.format(*args) if args else template
+    message = LocalizedMessage(template.format(*args) if args else template)
+    message.key = key
+    message.lang = lang
+    return message
 
 
 def agent_msg(key: str, *args) -> str:
@@ -104,7 +112,38 @@ MESSAGES = {
                                "en": "Use --confirm on its own or supply all three scope fields."},
     "request_help": {"zh": "用户原话，写 - 从标准输入读取", "en": "Verbatim user request. Use - to read stdin."},
     "done_when_help": {"zh": "用一两句话说明怎样才算完成", "en": "What counts as done, in one or two sentences."},
-    "left_out_help": {"zh": "不做的部分及原因，没有则填「无」", "en": "What is left out and why. Enter “nothing” if all is included."},
+    "left_out_help": {"zh": "不做的部分及原因，没有则填「无」。新的或改过的一条要等用户同意才生效",
+                      "en": "What is left out and why. Enter “nothing” if all is included. A new or changed line takes effect only after the user agrees."},
+    "left_out_user_said_help": {"zh": "--left-out 是用户在对话里亲口说的：照用户的话记下，不再问用户",
+                                "en": "The --left-out text is what the user said in the conversation. Record it as the user's words and ask no question."},
+    "left_out_pending_note": {"zh": "（提议，未生效：等用户在 {0} 同意；在此之前成员按用户原话做）",
+                              "en": " (proposed, not in force: waiting for the user to agree on {0}; until then members follow the user's request)"},
+    "left_out_agreed_note": {"zh": "（用户已在 {0} 同意）", "en": " (the user agreed on {0})"},
+    "left_out_user_said_note": {"zh": "（用户亲口说的）", "en": " (stated by the user)"},
+    "left_out_question": {
+        "zh": "指挥提议这次不做：{1}\n你的原话：{0}\n你同意不做这部分吗？你同意之前它不生效，成员按你的原话做；不同意就从范围里去掉。",
+        "en": "The conductor proposes to leave this out: {1}\nYour request: {0}\nDo you agree to leave it out? Until you agree it is not in force and members follow your request as written. If you decline, it is removed from the scope.",
+    },
+    "left_out_agree": {"zh": "同意", "en": "Agree"},
+    "left_out_decline": {"zh": "不同意", "en": "Decline"},
+    "left_out_none": {"zh": "无", "en": "nothing"},
+    "left_out_withdrawn": {"zh": "{0} 已撤回：不做的部分改了，这个问题不用再回答。",
+                           "en": "{0} withdrawn: the Left out line changed, so it needs no answer."},
+    "question_withdrawn": {"zh": "{0} 已撤回，不用回答。", "en": "{0} was withdrawn and needs no answer."},
+    "left_out_answer_refused": {
+        "zh": "{0} 问的是用户同不同意不做某部分，只能由用户回答：在看板上，或在不是成员的终端里运行 ens answer --user。用户已经在对话里说过不做这部分时，用 ens scope 加 --left-out-user-said 照用户的话记下。",
+        "en": "{0} asks whether the user agrees to a Left out line. Only the user can answer it: on the board, or with ens answer --user from a terminal that is not a member's. If the user already said in the conversation to leave it out, record their words with ens scope and --left-out-user-said.",
+    },
+    "left_out_agreed_lead": {"zh": "用户在 {0} 同意了不做的部分，现在生效，请按它办。",
+                             "en": "The user agreed on {0}. The Left out line is now in force; follow it."},
+    "left_out_declined_lead": {
+        "zh": "用户在 {0} 不同意不做「{1}」，这一条已从范围里去掉。请按用户原话做，包括这部分。",
+        "en": "The user declined on {0} to leave out “{1}”, so it is removed from the scope. Follow the user's request as written, including this part.",
+    },
+    "left_out_free_answer": {
+        "zh": "用户在 {0} 用自己的话回答，没有选同意或不同意。不做的部分仍是提议、未生效。请指挥按回答用 ens scope 改写这一条。",
+        "en": "The user answered {0} in their own words instead of agreeing or declining. The Left out line stays proposed and not in force. The conductor should rewrite it with ens scope to match the answer.",
+    },
     "scope_required": {"zh": "请同时填写 --request、--done-when 和 --left-out，三项都不能为空。",
                        "en": "Provide --request, --done-when and --left-out together. None can be blank."},
     "scope_missing": {"zh": "尚未记录范围。请指挥先运行 ens scope --request … --done-when … --left-out …",
@@ -228,8 +267,8 @@ MESSAGES = {
         "en": 'Run ens new in an hc terminal. It needs HC_TERMINAL_ID to register the conductor.',
     },
     "new_separate_help": {
-        "zh": "在同一目录另开一场独立合奏",
-        "en": "Start an independent ensemble in the same directory.",
+        "zh": "在同一目录另开一场独立合奏，只用于必须和其他指挥的合奏分开的另一项工作",
+        "en": "Start an independent ensemble in the same directory, only for a different piece of work that must stay apart from another conductor's ensemble.",
     },
     "new_reused": {"zh": "正在复用合奏 {0}。", "en": "Reusing ensemble {0}."},
     "new_takeover": {
@@ -254,8 +293,22 @@ MESSAGES = {
     },
     "reopen_note": {"zh": "这场合奏已重开。", "en": "This ensemble has reopened."},
     "new_active_conductor": {
-        "zh": "合奏 {0} 仍由终端 {1} 指挥。若确实要另开一场，请使用 ens new --separate。",
-        "en": "Ensemble {0} still has a conductor in terminal {1}. Use ens new --separate to start an independent ensemble.",
+        "zh": "合奏 {0} 仍由终端 {1} 指挥。如果这是另一项必须和它分开的工作，请使用 ens new --separate；之后同一用户在本终端的请求用 ens new 接着这场新合奏。",
+        "en": "Ensemble {0} still has a conductor in terminal {1}. If this is a different piece of work that must stay apart from it, use ens new --separate. Later requests from the same user in this terminal then continue that new ensemble with plain ens new.",
+    },
+    "new_separate_with_id": {
+        "zh": "--separate 和 -e 不能同时使用：-e 接着指定的合奏，--separate 另开一场。",
+        "en": "Use either --separate or -e. -e continues the given ensemble; --separate starts a new one.",
+    },
+    "new_target_unusable": {
+        "zh": "无法接着合奏 {0}：它没有可接任的指挥记录。",
+        "en": "Cannot continue ensemble {0}: it has no conductor record to take over.",
+    },
+    "new_earlier_open": {"zh": "仍未结束", "en": "still open"},
+    "new_earlier_ended": {"zh": "最近已结束", "en": "ended recently"},
+    "new_separate_earlier": {
+        "zh": "注意：终端 {0} 已在本目录指挥合奏 {1}（{2}），--separate 又开了第二场 {3}。如果这次请求是同一用户工作的延续，请改为接着 {1}：先运行 ens end -e {3}，再运行 ens new -e {1} 并带上新的三项范围。",
+        "en": "Note: terminal {0} already conducts ensemble {1} in this directory ({2}), and --separate started a second one, {3}. If this request continues the same user's work, continue {1} instead: run ens end -e {3}, then ens new -e {1} with the new scope fields.",
     },
     "new_takeover_member": {
         "zh": "终端 {1} 已是合奏 {0} 的成员。请从新的终端接任指挥，以保留成员的身份和任务。",
@@ -268,6 +321,10 @@ MESSAGES = {
     "new_arguments_ignored": {
         "zh": "本次开场参数未应用，沿用原有标题、范围和设置。后续命令请带 -e {0}。要更新范围，可用 ens scope -e {0}。",
         "en": "The existing title, scope, and settings were kept. The new arguments were not applied. Use -e {0} on follow-up commands. Update the scope with ens scope -e {0}.",
+    },
+    "guide_own_ensemble": {
+        "zh": "终端 {0} 在本目录指挥合奏 {1}。同一用户之后的请求用 ens new 接着这场，不要加 --separate。",
+        "en": "Terminal {0} conducts ensemble {1} in this directory. ens new continues it for later requests from the same user; do not pass --separate.",
     },
     "guide_active_ensembles": {
         "zh": "当前目录已有未结束的合奏：{0}。开始计划前先运行 ens status -e {1} 和 ens read -e {1}。",
@@ -488,8 +545,8 @@ MESSAGES = {
     "mod_install_help": {"zh": '安装合奏看板并运行 herdr-app check', "en": 'Install the board and run herdr-app check'},
     "mod_force_help": {"zh": '先备份再覆盖内容不同的旧目录', "en": 'Back up the old directory before replacing different files'},
     "new_help": {
-        "zh": '在当前目录新建、复用或重开合奏。新建和重开时必须填写 --request、--done-when 和 --left-out。',
-        "en": 'Create, reuse, or reopen an ensemble in this directory. Creating or reopening requires --request, --done-when and --left-out.',
+        "zh": '在当前目录新建、复用或重开合奏。本终端指挥过的合奏优先接着用；-e 指定要接着的合奏。新建和重开时必须填写 --request、--done-when 和 --left-out。',
+        "en": 'Create, reuse, or reopen an ensemble in this directory. An ensemble this terminal conducts comes first; -e names the one to continue. Creating or reopening requires --request, --done-when and --left-out.',
     },
     "check_help": {"zh": '合入前后默认运行的检查命令', "en": 'Default command to run before and after merging'},
     "task_help": {"zh": '往任务清单加一条还没人接的任务', "en": 'Add an unassigned task'},
@@ -1171,6 +1228,13 @@ AGENT_MESSAGES = {
         "Check the batch summary and retry rejected keys. Within two minutes run `{2}` to mark captions ready. "
         "The waiting caller will render and save the export."
     ),
+    "ask_once": (
+        "The user answers {0} on the board. Ask it only there: do not ask it again with your agent's own question "
+        "tool (Codex request_user_input, Claude Code AskUserQuestion) or as a question in chat. That prompt stays "
+        "open after the user answers on the board, so the user would answer twice. End your turn with at most one "
+        "line pointing to {0}, or keep doing work that does not depend on the answer. If the user answers in this "
+        "conversation instead, record it with `ens answer {0} \"<answer>\"` so the board question closes."
+    ),
     "language_en": "Write board posts and talk to the user in English.",
     "language_zh": ("Write board posts and talk to the user in Chinese. Use these terms: conductor = 指挥, member = 成员, "
                     "reviewer = 审阅, scribe = 场记, dismissed or left = 离场."),
@@ -1180,6 +1244,7 @@ Rules
 - {language_rule}
 - Edit only the files assigned to you in the brief.
 - Do not launch GUI apps, open windows, or run binaries that can raise system dialogs on the user’s machine unless the brief explicitly allows it. Prefer headless, simulated, or stubbed runs. If you need a real launch, ask the conductor first.
+- Do not stop, restart, overwrite, or reinstall apps, commands, or services on the user's machine outside the workspace unless the brief quotes the user's approval for that exact action. This includes Applications folders, ~/.local/bin, Homebrew, global package installs, and running apps and services. If the task seems to require it, post `[blocked]` and ask the conductor.
 - Communicate with the conductor and other members only on the board. Use `ens post "<text>"`. For long messages, quotes or line breaks, use `ens post - <<'EOF'`, then the text, then `EOF` on its own line. Never use hc send.
 - Run `ens read` after each step and before posting `[done]`. Repeat until you have read all mentions.
 - Put the `--task` option outside the message quotes, for example `ens post --task {task} "@conductor [done] Finished"`.
@@ -1212,6 +1277,8 @@ Task brief
         "Write only what the next member needs, with no command output or file contents:\n"
         "## Where things stand\n## Files I own\n## Decisions and why\n## Pitfalls hit\n## Still to do\n"
         "End your turn after posting and do not start new work."),
+    "left_out_pending": ("\nThe scope's Left out line is only the conductor's proposal, and the user has not agreed to it: {0} "
+                         "Until the user agrees, do not narrow the work by it. Follow the user's request as written: {1}"),
     "assignment": "You own task {0}. Your brief appears below and in board post #{1}.",
     "accepted_assignment": "Task {0} has already been accepted.",
     "accepted_wait": "Do not redo the accepted task. Wait for the next mention from the conductor.",

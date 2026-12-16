@@ -93,6 +93,8 @@ const STR = {
     headRightEnded: (n, k) => `共 ${n} 位成员参加 · 看板共 ${k} 条`,
     scope: ["用户原话", "完成标准", "不做的部分"],
     scopeAge: (age) => `范围更新 · ${age}`,
+    scopePending: (q) => `不做的部分 · 待你确认 ${q}`,
+    scopePendingTip: (q, v) => `指挥提议不做：${v}\n你同意之前它不生效，成员按你的原话做。在上方回答 ${q}。`,
     headRightNarrow: (k) => `看板共 ${k} 条`,
     staleRead: (n) => `读不到最新的记录，下面是 ${n} 分钟前的`,
     refs: "交付清单", moreRefs: "显示更多", noTask: "未关联任务", visit: "打开网址",
@@ -145,7 +147,7 @@ const STR = {
     board: "看板", boardFiltered: (m, k) => `看板 ${m} / ${k} 条`,
     onlyMember: (name) => `只看和 ${name} 有关的`, onlyTask: (id) => `只看 ${id} 的`, onlyNeeds: "只看等你处理的事",
     everyone: "所有人", you: "你",
-    qTag: (q) => `问你 ${q}`, qAnsweredTag: (q) => `问过你 ${q} · 已回答`, aTag: (q) => `回答 ${q}`,
+    qTag: (q) => `问你 ${q}`, qAnsweredTag: (q) => `问过你 ${q} · 已回答`, qWithdrawnTag: (q) => `问过你 ${q} · 已撤回`, aTag: (q) => `回答 ${q}`,
     options: (list) => `可选：${list.join(" ／ ")}`, viaNote: (v) => `${v} 在对话里记下的`,
     enterEvent: (name, task) => `${name} 入场${task ? `，负责 ${task}` : ""}`,
     passEvent: (label) => `${label} 通过了指挥的检查`, leaveEvent: (name) => `${name} 离场`,
@@ -212,6 +214,8 @@ const STR = {
     headRightEnded: (n, k) => `${plural(n, "member", "members")} took part · ${plural(k, "post", "posts")}`,
     scope: ["User request", "Done when", "Left out"],
     scopeAge: (age) => `Scope set ${age}`,
+    scopePending: (q) => `Left out · proposed (${q})`,
+    scopePendingTip: (q, v) => `The conductor proposes to leave out: ${v}\nUntil you agree it is not in force, and members follow your request. Answer ${q} above.`,
     headRightNarrow: (k) => plural(k, "post", "posts"),
     staleRead: (n) => `Can't read the latest records. Showing what was here ${n} min ago.`,
     refs: "References", moreRefs: "Show more", noTask: "No task", visit: "Open URL",
@@ -264,7 +268,7 @@ const STR = {
     board: "Board", boardFiltered: (m, k) => `Board · ${m} of ${plural(k, "post", "posts")}`,
     onlyMember: (name) => `Only ${name}`, onlyTask: (id) => `Only ${id}`, onlyNeeds: "Only what's waiting for you",
     everyone: "everyone", you: "you",
-    qTag: (q) => `Question ${q}`, qAnsweredTag: (q) => `Question ${q} · answered`, aTag: (q) => `Answer ${q}`,
+    qTag: (q) => `Question ${q}`, qAnsweredTag: (q) => `Question ${q} · answered`, qWithdrawnTag: (q) => `Question ${q} · withdrawn`, aTag: (q) => `Answer ${q}`,
     options: (list) => `Options: ${list.join(" / ")}`, viaNote: (v) => `Recorded from chat by ${v}`,
     enterEvent: (name, task) => `${name} joined${task ? ` to work on ${task}` : ""}`,
     passEvent: (label) => `${label} passed the conductor's check`, leaveEvent: (name) => `${name} left`,
@@ -490,6 +494,7 @@ class BoardHistory {
       }
       if (p.kind === "question") this.questions.set(p.q, { p, last: null });
       if (p.kind === "answer" && this.questions.has(p.q)) this.questions.get(p.q).last = p;
+      if (p.kind === "withdraw") this.questions.delete(p.q); // 「不做的部分」改了，ens 撤回原来的问题
       if (["done", "checkpoint", "handoff"].includes(tagOf(p))) {
         const targets = deliveredTargets(p.text);
         if (targets.length) this.references.push({ seq, task: p.task, agent: p.agent, mentions: p.mentions, targets });
@@ -2338,6 +2343,9 @@ export default class EnsembleBoard extends View {
       const icon = svg(`${ASSETS}event-enter.svg`).size(16).text_color(t.muted);
       return this.eventRow(t, `p-${p.seq}`, icon, p.text, p);
     }
+    if (p.kind === "withdraw") {
+      return this.eventRow(t, `p-${p.seq}`, null, p.text, p);
+    }
     if (p.kind === "conductor_back") {
       return this.eventRow(t, `p-${p.seq}`, null, W.conductorBack, p);
     }
@@ -2395,7 +2403,8 @@ export default class EnsembleBoard extends View {
     const scribe = isScribe(p.agent);
     const tag = tagOf(p);
     const answeredQ = asking && this.posts.some((a) => a.kind === "answer" && a.q === p.q && a.seq > p.seq);
-    const info = asking ? (answeredQ ? [W.qAnsweredTag(p.q), "muted"] : [W.qTag(p.q), "blocked"]) : answering ? [W.aTag(p.q), "accent"] : tag && TAGS[tag] ? [W.tags[tag], TAGS[tag]] : null;
+    const withdrawnQ = asking && this.posts.some((a) => a.kind === "withdraw" && a.q === p.q && a.seq > p.seq);
+    const info = asking ? (withdrawnQ ? [W.qWithdrawnTag(p.q), "muted"] : answeredQ ? [W.qAnsweredTag(p.q), "muted"] : [W.qTag(p.q), "blocked"]) : answering ? [W.aTag(p.q), "accent"] : tag && TAGS[tag] ? [W.tags[tag], TAGS[tag]] : null;
     const body = stripLead(p.text);
     const hit = this.highlight === p.seq;
     const mentions = asking ? [W.you] : p.mentions ?? [];
@@ -2752,11 +2761,15 @@ export default class EnsembleBoard extends View {
     if (!scope) return div();
     const age = ago(scope.updated_at);
     const box = v_flex().flex_none().px(14).py(4).bg(t.chrome).border_b(1).border_color(t.border);
+    // 指挥提的「不做的部分」在用户同意前不生效：标签写明待你确认哪个问题，用红色（还在等你）
+    const proposed = scope.left_out_state === "proposed" && !this.meta?.ended;
     [scope.request, scope.done_when, scope.left_out].forEach((value, i) => {
-      const omitted = i === 2 && !/^(nothing|无)[.。]?$/i.test(value.trim());
-      box.child(h_flex().id(`scope-${i}`).gap(8).items_center().text_size(12).tooltip(value)
-        .child(div().flex_none().text_color(omitted ? t.ansi3 : t.muted).child(W.scope[i]))
-        .child(div().flex_1().min_w(0).truncate().text_color(omitted ? t.ansi3 : t.foreground).child(value.replace(/\s+/g, " ")))
+      const omitted = i === 2 && !/^(nothing|none|无)[.。]?$/i.test(value.trim());
+      const pending = i === 2 && proposed;
+      const label = pending ? W.scopePending(scope.left_out_q) : W.scope[i];
+      box.child(h_flex().id(`scope-${i}`).gap(8).items_center().text_size(12).tooltip(pending ? W.scopePendingTip(scope.left_out_q, value) : value)
+        .child(div().flex_none().text_color(pending ? t.blocked : omitted ? t.ansi3 : t.muted).child(label))
+        .child(div().flex_1().min_w(0).truncate().text_color(pending ? t.muted : omitted ? t.ansi3 : t.foreground).child(value.replace(/\s+/g, " ")))
         .children(i === 0 && age ? [
           div().id("scope-age").flex_none().text_size(11).text_color(t.dim).tooltip(scope.updated_at).child(W.scopeAge(age)),
         ] : []));

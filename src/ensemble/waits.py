@@ -19,7 +19,7 @@ def _backwards(e: Ensemble, missing: set[str]):
         with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as board:
             end = len(board)
             while end > 0:
-                # 找齐最后发帖后，只有提问和回答还会影响 status。两者都有 q 字段。
+                # 找齐最后发帖后，只有提问、回答和撤回还会影响 status。它们都有 q 字段。
                 marker = end if missing else board.rfind(b'"q"', 0, end)
                 if marker < 0:
                     break
@@ -39,7 +39,7 @@ def summary(e: Ensemble, members: dict, show_all: bool):
     pending = {}
     questions = []
     for post in _backwards(e, missing):
-        if post.get("kind") in ("question", "answer"):
+        if post.get("kind") in ("question", "answer", "withdraw"):
             questions.append(post)
         author = post["agent"]
         if author in missing:

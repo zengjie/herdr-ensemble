@@ -100,7 +100,9 @@ def test_most_recent_board_activity_wins_and_lists_others(w):
     out = w.ok("new", "测试排序")
     assert out.startswith(f"正在复用合奏 {first.id}。")
     assert "其他未结束的合奏" in out and second.id in out
-    code, _, err = w.ens("new", "测试冲突", term="t2")
+    assert f"正在复用合奏 {second.id}" in w.ok("new", "自己那场", term="t2")
+    add_terminal(w, "t3")
+    code, _, err = w.ens("new", "测试冲突", term="t3")
     assert code and first.id in err and "其他未结束的合奏" in err and second.id in err
     guide = w.ok("guide")
     assert f"open ensembles: {first.id}, {second.id}" in guide
@@ -122,7 +124,8 @@ def test_same_git_root_and_resolved_paths_for_reuse_and_reopen(w, monkeypatch):
     assert f"正在复用合奏 {first}" in w.ok("new", "同一个 Git 工作区")
     assert first in w.ok("guide")
     w.ok("end")
-    assert first not in w.ok("guide")
+    guide = w.ok("guide")
+    assert "open ensembles" not in guide and f"Terminal t1 conducts ensemble {first}" in guide
     assert f"已重开结束的合奏 {first}" in w.ok("new", "继续同一场")
     assert len(store.all_ensembles()) == 1
     assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == first
@@ -159,7 +162,7 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     monkeypatch.delenv("ENSEMBLE_NO_DELIVERY")
     monkeypatch.setattr(cli, "spawn_delivery", spawn)
     out = w.ok("new", "Different", "--request", "-", "--done-when", "New tests pass",
-               "--left-out", "Deployment", term="t2", stdin="Another request\nSecond line")
+               "--left-out", "Deployment", "--left-out-user-said", term="t2", stdin="Another request\nSecond line")
     assert out.startswith(f"Reopened ended ensemble {e.id} with terminal t2 as conductor.")
     assert "Kept the original title “Original”." in out
     assert all(text in out for text in ("E-1 accepted", f"ens tasks -e {e.id}", f"ens recap -e {e.id}"))
@@ -175,6 +178,7 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     reopened, scope = e.posts()[-2:]
     assert meta["scope"] == {
         "request": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Deployment",
+        "left_out_state": "user_said",
         "updated_at": scope["scope"]["updated_at"], "updated_seq": scope["seq"],
     }
     assert (reopened["agent"], reopened["kind"], reopened["mentions"]) == ("Scribe", "reopen", [])
@@ -230,7 +234,8 @@ def test_most_recent_end_wins_and_open_reuse_takes_priority(w):
     second.save_meta(dict(second.meta(), ended_at=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 30))))
     assert f"正在复用合奏 {first.id}" in w.ok("new", "继续")
     w.ok("end", "-e", first.id)
-    assert f"已重开结束的合奏 {first.id}" in w.ok("new", "继续", term="t2")
+    add_terminal(w, "t3")
+    assert f"已重开结束的合奏 {first.id}" in w.ok("new", "继续", term="t3")
     assert second.meta()["ended"]
 
 
@@ -277,3 +282,61 @@ def test_active_member_terminal_cannot_take_over_its_own_ensemble(w):
     code, _, err = w.ens("new", "兼任", term=member)
     assert code and "已是合奏" in err
     assert e.members() == before
+
+
+def test_own_ended_ensemble_reopens_despite_another_live_conductor(w):
+    """指挥终端每轮都 ens end 时，下一次 ens new 接着自己那场，不被别人的合奏挡住。"""
+    w.start()
+    other = store.Ensemble(w.dir)
+    add_terminal(w)
+    w.ok("new", "--separate", "我的一场", term="t2")
+    mine = next(e for e in store.all_ensembles() if e.id != other.id)
+    w.ok("end", "-e", mine.id, term="t2")
+    out = w.ok("new", "第二个请求", "--request", "再改一下", "--done-when", "改完", "--left-out", "无", term="t2")
+    assert f"已重开结束的合奏 {mine.id}" in out
+    assert not mine.meta()["ended"] and mine.meta()["scope"]["request"] == "再改一下"
+    assert len(store.all_ensembles()) == 2
+    assert w.hc()["terminals"]["t1"]["labels"]["ensemble.conductor"] == other.id
+
+
+def test_own_open_ensemble_is_reused_before_others(w):
+    w.start()
+    other = store.Ensemble(w.dir)
+    add_terminal(w)
+    w.ok("new", "--separate", "我的一场", term="t2")
+    mine = next(e for e in store.all_ensembles() if e.id != other.id)
+    w.ok("post", "让别人那场更新", "-e", other.id)
+    assert f"正在复用合奏 {mine.id}" in w.ok("new", "继续", term="t2")
+    assert len(store.all_ensembles()) == 2
+
+
+def test_separate_names_earlier_own_ensemble_and_new_e_continues_it(w):
+    w.ok("new", "Original", "--lang", "en")
+    first = store.Ensemble(w.dir)
+    w.ok("end")
+    out = w.ok("new", "Second", "--lang", "en", "--separate")
+    second = next(e for e in store.all_ensembles() if e.id != first.id)
+    assert f"terminal t1 already conducts ensemble {first.id}" in out and "(ended recently)" in out
+    assert f"ens end -e {second.id}" in out and f"ens new -e {first.id}" in out
+
+    code, _, err = w.ens("new", "x", "--separate", "-e", first.id)
+    assert code and "--separate" in err and "-e" in err
+    w.ok("end", "-e", second.id)
+    out = w.ok("new", "Third", "-e", first.id, "--request", "r", "--done-when", "d", "--left-out", "n")
+    assert out.startswith(f"Reopened ended ensemble {first.id}")
+    assert not first.meta()["ended"] and second.meta()["ended"]
+
+
+def test_separate_without_earlier_own_ensemble_prints_no_note(w):
+    w.start()
+    add_terminal(w)
+    out = w.ok("new", "--separate", "另一场", term="t2")
+    assert "--separate 又开了第二场" not in out
+
+
+def test_guide_names_own_ensemble(w):
+    w.start()
+    e = store.Ensemble(w.dir)
+    w.ok("end")
+    out = w.ok("guide")
+    assert f"Terminal t1 conducts ensemble {e.id} in this directory" in out and "do not pass --separate" in out

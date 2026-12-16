@@ -9,7 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from ensemble import ops, usage
-from ensemble.store import Ensemble, find
+from ensemble.hc import Hc, HcError
+from ensemble.messages import msg
+from ensemble.store import Ensemble, EnsembleError, find
 
 
 def test_survey_uses_environment_or_explicit_ensemble_language(w, monkeypatch):
@@ -89,6 +91,26 @@ def test_journal_failure_does_not_change_cli_result(w):
     assert w.ens("read", term=None)[0] == 1
 
 
+def test_refused_add_records_its_error_instead_of_the_duration_template(w, monkeypatch):
+    w.ok("new", "Launch test", "--lang", "en")
+
+    def fail_run(*args, **kwargs):
+        raise HcError("spawn_failed", "private details", 1)
+
+    monkeypatch.setattr(Hc, "run", fail_run)
+    code, _, err = w.ens("add", "maker", "--agent", "claude", "test brief")
+    assert code == 1 and "Could not start maker: private details" in err
+    failure, = [entry for entry in usage.entries(w.dir) if entry["command"] == "add"]
+    assert (failure["error"], failure["error_line"]) == ("launch_failed", "Could not start …: …")
+
+
+def test_keyless_error_matches_only_error_templates():
+    assert usage.error_details(EnsembleError("5 秒"), None) == ("EnsembleError", "EnsembleError")
+    assert usage.error_details(EnsembleError("现在开不了场：\n- private"), None) == (
+        "preflight_blocked", "现在开不了场：",
+    )
+
+
 def test_wait_timeouts_stay_out_of_failure_sections(w):
     w.start()
     member = w.add("maker")
@@ -109,7 +131,7 @@ def test_wait_timeouts_stay_out_of_failure_sections(w):
     assert all("error" not in entry for entry in waits[:2])
     legacy = dict(waits[0], error="NonzeroExit", error_line="NonzeroExit")
     del legacy["outcome"]
-    usage._append(w.dir, (json.dumps(legacy) + "\n").encode())
+    usage._append(w.dir, legacy)
 
     report = json.loads(w.ok("survey", "--json"))
     assert {(row["command"], row["error"]): row["count"] for row in report["failures"]} == {
@@ -142,7 +164,7 @@ def test_signaled_follow_wait_stays_out_of_failure_sections(w):
     entry, = [entry for entry in usage.entries(w.dir) if entry["command"] == "wait"]
     assert entry.pop("outcome") == "wait_signal" and "error" not in entry
     entry.update(error="NonzeroExit", error_line="NonzeroExit")
-    usage._append(w.dir, (json.dumps(entry) + "\n").encode())
+    usage._append(w.dir, entry)
     report = json.loads(w.ok("survey", "--json"))
     assert report["failures"] == report["repeated_failures"] == []
 
@@ -193,6 +215,7 @@ def test_concurrent_cli_writers_and_rotation(w, monkeypatch):
     entries = list(usage.entries(w.dir))
     assert len(results) == 24 and len(entries) == 25
     assert sum(entry["command"] == "tasks" and entry["exit_code"] == 0 for entry in entries) == 24
+    assert [entry["time"] for entry in entries] == sorted(entry["time"] for entry in entries)
 
     # Make each subsequent record rotate the journal, leaving only two records.
     monkeypatch.setattr(usage, "MAX_BYTES", 300)
@@ -202,6 +225,29 @@ def test_concurrent_cli_writers_and_rotation(w, monkeypatch):
     assert len(list(usage.entries(w.dir))) == 2
     assert (w.dir / usage.FILE).stat().st_size <= 300
     assert (w.dir / (usage.FILE + ".1")).stat().st_size <= 300
+
+
+def test_survey_counts_both_files_after_a_long_invocation_crosses_rotation(w, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(usage.time, "time", lambda: now)
+    w.start()
+    monkeypatch.setattr(usage, "MAX_BYTES", 512)
+    slow = usage.Invocation("t1")
+    slow.identify(Ensemble(w.dir))
+    slow.command = "accept"
+    now += 120
+    assert w.ens("accept", "E-999")[0] == 1
+    now += 1
+    slow.finish(1, EnsembleError(msg("no_task", "E-999")))
+
+    rotated = [json.loads(line) for line in (w.dir / (usage.FILE + ".1")).read_text().splitlines()]
+    active = [json.loads(line) for line in (w.dir / usage.FILE).read_text().splitlines()]
+    assert [entry["command"] for entry in rotated] == ["new", "accept"]
+    assert [entry["command"] for entry in active] == ["accept"]
+    assert max(entry["time"] for entry in rotated) < active[0]["time"]
+    report = json.loads(w.ok("survey", "-e", w.dir.name, "--json", "--since", "1m"))
+    failure, = report["failures"]
+    assert (failure["command"], failure["error"], failure["count"]) == ("accept", "no_task", 2)
 
 
 def test_survey_signals_and_time_filter(w, monkeypatch):

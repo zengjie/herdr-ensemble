@@ -105,14 +105,15 @@ def test_recap_in_english(w):
 
 
 def test_recap_uses_reopened_scope_verbatim(w):
-    w.ok("new", "原来的标题", "--request", "原来的请求", "--done-when", "旧标准", "--left-out", "旧省略")
+    w.ok("new", "原来的标题", "--request", "原来的请求", "--done-when", "旧标准", "--left-out", "旧省略", "--left-out-user-said")
     w.ok("end")
     request = "　用户原文含空格：  " + "详细请求" * 2000 + "\n\n还有第二段。\n"
-    w.ok("new", "重开的标题", "--request", "-", "--done-when", "新标准", "--left-out", "新省略", stdin=request)
+    w.ok("new", "重开的标题", "--request", "-", "--done-when", "新标准", "--left-out", "新省略", "--left-out-user-said",
+         stdin=request)
     scope = w.board()[-1]
     assert scope["kind"] == "scope"
     out = w.ok("recap")
-    assert f"当前范围（看板 #{scope['seq']}）\n用户原话：{request}\n完成标准：新标准\n不做的部分：新省略" in out
+    assert f"当前范围（看板 #{scope['seq']}）\n用户原话：{request}\n完成标准：新标准\n不做的部分：新省略（用户亲口说的）" in out
     assert "原来的请求" not in out and "旧标准" not in out and "旧省略" not in out
 
 

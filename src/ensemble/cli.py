@@ -115,6 +115,12 @@ def _preflight(terminal: str | None, *, stop: bool) -> None:
         if existing:
             ids = msg("separator").join(e.id for e in existing)
             found.append((False, msg("guide_active_ensembles", ids, existing[0].id)))
+        try:
+            own = ops.own_in_directory(os.path.realpath(os.getcwd()), terminal)
+        except EnsembleError:
+            own = None
+        if own is not None:
+            found.append((False, msg("guide_own_ensemble", terminal, own.id)))
     fatal = [text for blocks, text in found if blocks]
     # ens guide 把问题接在说明后面，写到同一个输出流：分两个流写，agent 看到的先后顺序就不一定了
     out = sys.stderr if stop else sys.stdout
@@ -140,11 +146,13 @@ def _scope(args) -> dict:
 def cmd_scope(args) -> int:
     e = _ensemble(args)
     has_fields = any(value is not None for value in (args.request, args.done_when, args.left_out))
+    if args.left_out_user_said and not has_fields:
+        raise EnsembleError(msg("scope_required"))
     if args.confirm and has_fields:
         raise EnsembleError(msg("scope_confirm_conflict"))
     if args.confirm or has_fields:
         ops.require_conductor(e, _terminal(), msg("scope_action"))
-        ops.update_scope(e, None if args.confirm else _scope(args))
+        ops.update_scope(e, None if args.confirm else _scope(args), left_out_user_said=args.left_out_user_said)
     print(ops.scope_text(e.meta().get("scope")))
     return 0
 
@@ -166,8 +174,10 @@ def _resume_conductor(e: store.Ensemble, terminal: str, old: str | None) -> int 
     return pid
 
 
-def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
-    candidates = ops.active_in_directory(cwd)
+def _reuse_ensemble(terminal: str, cwd: str, target: store.Ensemble | None = None) -> int | None:
+    # 本终端自己指挥的合奏排在前面：其他终端还在指挥的合奏不挡住它
+    candidates = [target] if target else sorted(ops.active_in_directory(cwd),
+                                                key=lambda e: not ops.conducted_by(e, terminal))
     hc = Hc()
     for index, e in enumerate(candidates):
         with using_language(e.meta().get("lang", "zh")):
@@ -194,10 +204,10 @@ def _reuse_ensemble(terminal: str, cwd: str) -> int | None:
     return None
 
 
-def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict) -> int | None:
+def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict, user_said: bool) -> int | None:
     meta = e.meta()
     with using_language(meta.get("lang", "zh")):
-        result = ops.reuse_conductor(e, Hc(), terminal, scope=scope)
+        result = ops.reuse_conductor(e, Hc(), terminal, scope=scope, left_out_user_said=user_said)
         if result is None:
             return None
         action, old = result
@@ -210,24 +220,47 @@ def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict) 
         return _print_status(e, False, spawned_pid=pid)
 
 
+def _continue_target(args, term: str, cwd: str) -> store.Ensemble | None:
+    """`ens new -e <编号>` 指定的合奏；否则是本终端在本目录指挥的合奏。"""
+    if args.ensemble:
+        return store.find(args.ensemble, term)
+    return ops.own_in_directory(cwd, term)
+
+
 def cmd_new(args) -> int:
     term = _terminal()
     if not term:
         raise EnsembleError(msg("new_terminal"))
+    if args.separate and args.ensemble:
+        raise EnsembleError(msg("new_separate_with_id"))
     cwd = os.path.realpath(os.getcwd())
+    target = store.find(args.ensemble, term) if args.ensemble else None
     if not args.separate and store.state_root().is_dir():
         with store.creation_lock():
-            if (result := _reuse_ensemble(term, cwd)) is not None:
-                return result
+            own = _continue_target(args, term, cwd)
+            if own is None or not own.meta().get("ended"):
+                if (result := _reuse_ensemble(term, cwd, target)) is not None:
+                    return result
     _preflight(term, stop=True)  # 先查完再建目录、起投递进程，查不过就什么都不留下
     scope = _scope(args)
+    earlier = None
     with store.creation_lock():
-        if not args.separate and (result := _reuse_ensemble(term, cwd)) is not None:
-            return result
-        if not args.separate and (ended := ops.recent_ended_in_directory(cwd)) is not None:
-            if (result := _reopen_ensemble(ended, term, args.title, scope)) is not None:
+        if not args.separate:
+            own = _continue_target(args, term, cwd)
+            if own is not None and own.meta().get("ended"):
+                if (result := _reopen_ensemble(own, term, args.title, scope, args.left_out_user_said)) is not None:
+                    return result
+            elif (result := _reuse_ensemble(term, cwd, target)) is not None:
                 return result
-        e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace)
+            if target is not None:
+                raise EnsembleError(msg("new_target_unusable", target.id))
+            if (ended := ops.recent_ended_in_directory(cwd)) is not None:
+                if (result := _reopen_ensemble(ended, term, args.title, scope, args.left_out_user_said)) is not None:
+                    return result
+        elif store.state_root().is_dir():
+            earlier = ops.own_in_directory(cwd, term)
+        e = ops.create(args.title, term, cwd, args.check, scope=scope, trust_workspace=args.trust_workspace,
+                       left_out_user_said=args.left_out_user_said)
         _conductor_label(e)
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
     print(msg("created", args.title, e.id))
@@ -235,6 +268,9 @@ def cmd_new(args) -> int:
     print(msg("conductor_terminal", term, e.meta()['cwd']))
     print(msg("state_dir", e.path))
     print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
+    if earlier is not None:
+        state = msg("new_earlier_ended") if earlier.meta().get("ended") else msg("new_earlier_open")
+        print(msg("new_separate_earlier", term, earlier.id, state, e.id))
     return 0
 
 
@@ -476,6 +512,7 @@ def cmd_ask(args) -> int:
     ops.require_conductor(e, _terminal(), msg("ask_action"))
     p = ops.ask(e, args.text, args.option, args.task)
     print(msg("asked", p['q'], p['seq']))
+    print(agent_msg("ask_once", p['q']))
     return 0
 
 
@@ -890,6 +927,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--request", help=msg("request_help"))
         parser.add_argument("--done-when", help=msg("done_when_help"))
         parser.add_argument("--left-out", help=msg("left_out_help"))
+        parser.add_argument("--left-out-user-said", action="store_true", help=msg("left_out_user_said_help"))
 
     s = command("task", cmd_task, msg("task_help"))
     s.add_argument("title")

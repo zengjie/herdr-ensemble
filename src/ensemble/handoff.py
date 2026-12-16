@@ -264,7 +264,7 @@ def recap(e: Ensemble) -> str:
         if legacy_land:
             out.append(msg("recap_land_legacy", legacy_land["seq"]))
 
-    answered = {q: p for q, p in asked.items() if "answer" in p}
+    answered = {q: p for q, p in asked.items() if "answer" in p and not p.get("withdrawn")}
     out += ["", msg("recap_answered", len(answered))]
     for q, p in answered.items():
         out.append(f"  {q} {_evidence(p)}")

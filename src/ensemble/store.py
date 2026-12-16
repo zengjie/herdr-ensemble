@@ -18,7 +18,7 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-from .messages import msg
+from .messages import LocalizedMessage, msg
 
 CONDUCTOR = "conductor"
 RESERVED_NAMES = {CONDUCTOR, "all"}
@@ -26,6 +26,11 @@ RESERVED_NAMES = {CONDUCTOR, "all"}
 
 class EnsembleError(Exception):
     """要原样告诉使用者的错误。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.key = message.key if isinstance(message, LocalizedMessage) else None
+        self.lang = message.lang if isinstance(message, LocalizedMessage) else None
 
 
 def state_root() -> Path:

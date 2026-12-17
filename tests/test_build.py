@@ -205,6 +205,25 @@ def test_scribe_tells_the_conductor_once_per_build_when_the_guide_changed(w, mon
     assert len(_guide_notices(w)) == 1
 
 
+def test_a_changed_ticket_section_alone_triggers_the_notice_and_carries_the_rules(w, monkeypatch):
+    from ensemble import tickets
+
+    w.start()
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc())
+    build.remember_guide("t1", build.guide_text())  # the conductor read the shared text, no ticket section yet
+    d.check_guide({"build": "aaaaaaaaaaaa"}, "bbbbbbbbbbbb")
+    assert not _guide_notices(w)  # nothing changed, no ticket system
+    monkeypatch.setattr(tickets, "guidance_for", lambda e: "## Ticket system\n\nOnly you write ticket state.\n")
+    d.check_guide({"build": "aaaaaaaaaaaa"}, "cccccccccccc")
+    notice, = _guide_notices(w)
+    assert "ens guide --changes" in notice["text"] and "只有你写" in notice["text"] and "ens ask" in notice["text"]
+    monkeypatch.setattr(tickets, "guidance_for", lambda e: "")
+    build.remember_guide("t1", build.guide_text() + "\n## Ticket system\n\nOnly you write ticket state.\n")
+    monkeypatch.setattr(tickets, "guidance_for", lambda e: "## Ticket system\n\nOnly you write ticket state.\n")
+    d.check_guide({"build": "cccccccccccc"}, "dddddddddddd")  # read since: no new notice
+    assert len(_guide_notices(w)) == 1
+
+
 def test_no_guide_notice_for_a_new_ensemble_without_a_build_record(w, monkeypatch):
     w.start()
     d = delivery.Delivery(store.Ensemble(w.dir), Hc())

@@ -41,7 +41,8 @@ function board(lang = "en", agent = "codex") {
     inputs: { [lang]: { set_value: text => b.value = text, value: () => b.value } },
   });
   b.useLang();
-  b.draw = narrow => { clicks.clear(); labels.length = 0; b.attentionView({}, narrow); };
+  // 「全部合奏」在顶栏，不在「等你处理的事」里：两样都画
+  b.draw = narrow => { clicks.clear(); labels.length = 0; b.attentionView({}, narrow); b.allButton({}); };
   return b;
 }
 async function test() {

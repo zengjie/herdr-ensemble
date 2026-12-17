@@ -97,7 +97,7 @@ def test_agy_in_status_with_a_recorded_conversation(w, home):
     set_session(w, "a", sid)
     assert status_rows(w)["a"].rstrip().endswith("-")
     agy_db(home, sid, [agy_row(33228)])
-    assert status_rows(w)["a"].rstrip().endswith("33k 1次")
+    assert status_rows(w)["a"].rstrip().endswith("33k 6% 1次")
     assert context.snapshot(w_ensemble(w), w.members(), {})["members"]["a"]["window"] == 512000
 
 
@@ -135,6 +135,13 @@ def test_pi_uses_the_last_assistant_totals_and_ignores_other_lines(home):
                                                  pi_line("assistant", 6020), pi_line("user")])
     got = context.scan("pi", path, None)
     assert got["tokens"] == 6020 and got["calls"] == 2 and got["model"] == "fake-1"
+
+
+def test_pi_error_reply_with_zero_total_is_not_a_measurement(home):
+    path = pi_session(home, str(uuid.uuid4()), [pi_line("assistant", 8000), pi_line("assistant", 0)])
+    assert context.scan("pi", path, None)["tokens"] == 8000
+    only = pi_session(home, str(uuid.uuid4()), [pi_line("assistant", 0)])
+    assert context.scan("pi", only, None)["tokens"] is None
 
 
 def test_pi_reads_only_new_lines_and_waits_for_a_half_written_one(home):
@@ -201,7 +208,7 @@ def test_grok_in_status_and_its_lines_follow_the_window_that_was_read(w, home):
     w.add("g", agent="grok")
     sid = w.members()["g"]["session_id"]
     grok_signals(home, sid, used=150000)
-    assert status_rows(w)["g"].rstrip().endswith("150k 7次 !")
+    assert status_rows(w)["g"].rstrip().endswith("150k 59% 7次 !")
     entry = context.snapshot(w_ensemble(w), w.members(), {})["members"]["g"]
     # 窗口取读到的 256000，不是写死的数：50% 和 80%
     assert entry["window"] == 256000 and entry["limit"] == 128000 and entry["limit2"] == 204800

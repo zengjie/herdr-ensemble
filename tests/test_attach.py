@@ -48,13 +48,15 @@ def test_two_attachments_get_numbered_names_and_a_post_without_task_uses_post(w,
     assert names == [f"post-conductor-{seq}-2.txt", f"post-conductor-{seq}.md"]
 
 
-def test_attach_refuses_big_missing_and_outside_files_and_posts_nothing(w, no_temp, tmp_path):
+def test_attach_refuses_big_missing_and_outside_files_and_posts_nothing(w, no_temp, tmp_path, monkeypatch):
     w.start()
     before = len(w.board())
+    monkeypatch.setattr(notes, "MAX_BYTES", 2048)
     big = w.workdir / "big.bin"
-    big.write_bytes(b"x" * (notes.MAX_BYTES + 1))
+    big.write_bytes(b"x" * 2049)
     code, _, err = w.ens("post", "--attach", str(big), "x")
-    assert code == 1 and "超过附件上限 1.0 MB" in err
+    assert code == 1 and "超过单个附件上限 2.0 KB" in err and "缩小文件" in err
+    monkeypatch.setattr(notes, "MAX_BYTES", 40 * 1024 * 1024)
     code, _, err = w.ens("post", "--attach", str(w.workdir / "nope.md"), "x")
     assert code == 1 and "不存在" in err
     outside = tmp_path / "elsewhere.md"
@@ -162,3 +164,34 @@ def test_usage_records_posts_and_attachment_reads_and_survey_reports_them(w, no_
     out = w.ok("survey", "-e", w.dir.name)
     assert "帖子长度和附件" in out
     assert "交付帖 2 条，长度中位 23、90% 在 1324 以内，超过 1200 的占 50%，提醒了 1 次；附件写了 2 个，其中 1 个被别人用 ens show --attach 读过（50%）" in out
+
+
+def test_all_attachments_of_one_ensemble_are_capped_in_total(w, no_temp, monkeypatch):
+    w.start()
+    monkeypatch.setattr(notes, "MAX_TOTAL_BYTES", 3000)
+    first = w.workdir / "first.bin"
+    first.write_bytes(b"x" * 2000)
+    w.ok("post", "--attach", str(first), "@conductor first")
+    before = len(w.board())
+    second = w.workdir / "second.bin"
+    second.write_bytes(b"x" * 1500)
+    code, _, err = w.ens("post", "--attach", str(second), "x")
+    assert code == 1 and "notes/" in err and "不会自动删除" in err
+    assert len(w.board()) == before
+    assert len(list((w.dir / "notes").iterdir())) == 1
+
+
+def test_show_reads_a_big_zip_only_as_a_path_and_prints_no_text_of_a_big_file(w, no_temp, monkeypatch):
+    w.start()
+    zipped = w.workdir / "evidence.zip"
+    zipped.write_bytes(b"PK\x03\x04\x14\x00" + b"\x00" * 4000 + b"x" * 200000)
+    w.ok("post", "--attach", str(zipped), "bundle")
+    seq = w.board()[-1]["seq"]
+    out = w.ok("show", str(seq), "--attach")
+    assert "二进制文件" in out and "PK" not in out
+    text = w.workdir / "log.txt"
+    text.write_text("Q" * 50000)
+    w.ok("post", "--attach", str(text), "log")
+    seq = w.board()[-1]["seq"]
+    out = w.ok("show", str(seq), "--attach")
+    assert out.count("Q") == 12000

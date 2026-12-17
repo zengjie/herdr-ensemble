@@ -915,6 +915,10 @@ MESSAGES = {
         "zh": '@conductor ens 已更新（{0} → {1}），指挥说明也改了。下一次写任务说明或验收之前，先运行 ens guide --changes，读改过的部分。',
         "en": '@conductor ens was updated (build {0} to {1}) and the conductor guidance changed. Before your next brief or acceptance, run ens guide --changes to read the sections that changed.',
     },
+    "guide_changed_tickets": {
+        "zh": '这个项目有工单系统，说明里「Ticket system」一节是新的或改过了，要点：1. 工单状态只有你写：用 ens add/assign 的 --ticket 关联工单（开工时 ens 写状态），成员不改工单文件；别的时候用 ens ticket 工单=状态 "原因"（可以几张一起，也可以是没关联任务的票），它直接写在你的目录里，项目的看板立刻看到。2. ens accept 要给每张关联的票一个决定（--ticket-state 或 --ticket-keep）。3. 要问用户的事一律 ens ask，它放进工单系统里等用户回答的地方，不要在对话里问。4. 用独立工作区的成员改的工单文件，看板要合入后才看得到：不要让这样的成员去改工单状态或记录文档。',
+        "en": 'This project has a ticket system and the "Ticket system" section of the guide is new or changed. What matters: 1. Only you write ticket state: link tickets with --ticket on ens add/assign (ens writes the state when work starts); members do not edit ticket files; at any other time use ens ticket TICKET=STATE "reason" (several tickets at once, or tickets no task is linked to, are fine): it writes in your directory and the project\'s board shows it at once. 2. ens accept needs a decision for every linked ticket (--ticket-state or --ticket-keep). 3. Every question for the user goes through ens ask, which puts it where the ticket system keeps questions for the user; do not ask in the conversation. 4. A member in its own worktree changes ticket files the board shows only after a merge: do not ask such a member to change ticket states or record documents.',
+    },
     "guide_notice_log": {"zh": '指挥说明和指挥上次读的不同，已提醒指挥（版本 {0}）',
                          "en": 'Conductor guidance differs from what the conductor last read; notified the conductor (build {0}).'},
     "guide_changes_help": {
@@ -1067,6 +1071,30 @@ MESSAGES = {
     "heredoc_residue": {
         "zh": '文字的最后一行是 {0}，像是 heredoc 的结束词后面接了别的命令，没有发布。结束词必须单独占一行，下一条命令另起一行。',
         "en": 'The last line is "{0}", a heredoc terminator followed by something else, or alone because the heredoc did not close. Nothing was published or saved. The terminator must stand alone on its own line; put the next command on a new line.'},
+    "stdin_tty_brief": {
+        "zh": '没有收到任务说明：它要写成位置参数（`ens add 名字 --role 角色 "任务说明"`，`ens assign 名字 "任务说明"`），或用 `-` 加 heredoc 从标准输入读；现在标准输入是终端，没有东西可读。注意 --task 后面只能跟已有任务的编号 E-n。',
+        "en": 'No brief arrived. Pass it as the positional argument (`ens add NAME --role ROLE "the brief"`, `ens assign NAME "the brief"`), or as `-` with a heredoc on stdin. Stdin is a terminal here, so there is nothing to read. --task takes only the ID of an existing task, E-n.'},
+    "stdin_tty_text": {
+        "zh": '没有收到文字：把它写在命令行上，或用 `-` 加 heredoc 从标准输入读（`ens post - <<\'EOF\'`、正文、单独一行的 `EOF`）。现在标准输入是终端，没有东西可读。',
+        "en": 'No text arrived. Put it on the command line, or pass `-` and a heredoc on stdin (`ens post - <<\'EOF\'`, the text, then `EOF` alone on a line). Stdin is a terminal here, so there is nothing to read.'},
+    "stdin_none_brief": {
+        "zh": '等了 {0} 秒，标准输入没有任何内容，所以没有收到任务说明，什么都没有创建。把说明写成位置参数（`ens add 名字 --role 角色 "任务说明"`），或用 `-` 加 heredoc。注意 --task 后面只能跟已有任务的编号 E-n。',
+        "en": 'Waited {0} s and nothing arrived on stdin, so no brief was received and nothing was created. Pass the brief as the positional argument (`ens add NAME --role ROLE "the brief"`), or as `-` with a heredoc. --task takes only the ID of an existing task, E-n.'},
+    "stdin_none_text": {
+        "zh": '等了 {0} 秒，标准输入没有任何内容，所以没有收到文字，什么都没有发布或保存。把文字写在命令行上，或用 `-` 加 heredoc 从标准输入读。',
+        "en": 'Waited {0} s and nothing arrived on stdin, so no text was received and nothing was published or saved. Put the text on the command line, or pass `-` and a heredoc.'},
+    "stdin_open": {
+        "zh": '标准输入读到一部分内容后，{0} 秒没有新数据，也没有结束，所以没有使用它（可能不完整）。管道的写入方写完后要关闭管道（heredoc 会自动关闭）。',
+        "en": 'Stdin delivered some data and then stayed open and silent for {0} s without ending, so it was not used (it may be incomplete). The writer must close the pipe when it is done; a heredoc does this itself.'},
+    "task_arg_bad": {
+        "zh": '--task 要的是已有任务的编号，形如 E-12，不是 "{0}"。任务说明写成位置参数：`ens {1} 名字 "任务说明"`；要交出已有的 open 任务才用 `--task E-12`。',
+        "en": '--task takes the ID of an existing task, like E-12, not "{0}". Pass the brief as the positional argument: `ens {1} NAME "the brief"`. Use `--task E-12` only to hand out an existing open task.'},
+    "task_arg_brief": {
+        "zh": '--task 后面的 "{0}" 像是任务说明，不是任务编号（E-12 这样的）。任务说明是位置参数，不用 --task：`ens {1} 名字 "任务说明"`。要交出已有的 open 任务才用 `--task E-12`。',
+        "en": 'The value after --task, "{0}", looks like a brief, not a task ID (like E-12). The brief is the positional argument and needs no option: `ens {1} NAME "the brief"`. Use `--task E-12` only to hand out an existing open task.'},
+    "brief_not_option": {
+        "zh": '任务说明不是选项，没有 --brief：把它写成位置参数，`ens {0} 名字 "任务说明"`，长说明用 `-` 加 heredoc。--task 只收已有任务的编号 E-n。',
+        "en": 'The brief is not an option; there is no --brief. Pass it as the positional argument, `ens {0} NAME "the brief"`, or `-` with a heredoc for a long one. --task takes only the ID of an existing task, E-n.'},
     "empty_post": {"zh": '帖子是空的', "en": 'A post cannot be empty.'},
     "not_owner": {"zh": '{0} 的负责人是 {1}，不是你', "en": 'You do not own {0}. Current owner: {1}.'},
     "nobody": {"zh": '（没人）', "en": '(unassigned)'},
@@ -1092,8 +1120,12 @@ MESSAGES = {
     "attached_line": {"zh": '附件：{0}（{1}）', "en": 'Attachment: {0} ({1})'},
     "attach_missing": {"zh": '要附上的文件 {0} 不存在或不是普通文件', "en": 'The file to attach, {0}, does not exist or is not a regular file.'},
     "attach_too_big": {
-        "zh": '{0} 有 {1}，超过附件上限 {2}。把要点写进一个小一些的文件再附上',
-        "en": '{0} is {1}, over the attachment limit of {2}. Put the relevant part in a smaller file and attach that.',
+        "zh": '{0} 有 {1}，超过单个附件上限 {2}，帖子没有发出。缩小文件（只留能说明结果的文件，或拆成几份）后再附上，每份都不超过 {2}',
+        "en": '{0} is {1}, over the limit of {2} for one attachment, so nothing was posted. Cut the file down (keep the files that show the result, or split it into parts) and attach each part, none over {2}.',
+    },
+    "attach_total_too_big": {
+        "zh": '本场合奏的 notes/ 里已有 {0}，再附 {1} 会超过全部附件的上限 {2}，帖子没有发出。附件不会自动删除；请先让指挥人工清理 notes/ 里不再需要的文件，或附更小的文件',
+        "en": 'The notes folder of this ensemble already holds {0}; attaching {1} more would pass the limit of {2} for all attachments, so nothing was posted. Attachments are never deleted automatically: ask the conductor to clear files in notes/ that are no longer needed by hand, or attach smaller files.',
     },
     "attach_outside": {
         "zh": '{0} 不在可以附上的位置。只能附上这些目录里的文件：{1}',
@@ -1103,8 +1135,8 @@ MESSAGES = {
     "attach_show_missing": {"zh": '这个附件文件已经不在了：{0}', "en": 'This attachment file is gone: {0}'},
     "attach_show_binary": {"zh": '这是二进制文件，不打印。用别的程序打开：{0}', "en": 'This is a binary file and is not printed. Open it with another program: {0}'},
     "attach_help": {
-        "zh": '附上一个文件（可以写多次）：复制到状态目录的 notes/ 里，帖子末尾加一行写明存放位置和大小；不超过 1 MB，只能来自你的工作区、状态目录或系统临时目录',
-        "en": 'Attach a file (repeatable): it is copied into notes/ in the state directory, and the post gets a line naming the stored path and size. Up to 1 MB, from your workspace, the state directory or a system temporary directory.',
+        "zh": '附上一个文件（可以写多次）：复制到状态目录的 notes/ 里，帖子末尾加一行写明存放位置和大小；每个文件不超过 40 MB，notes/ 全部附件合计不超过 500 MB，只能来自你的工作区、状态目录或系统临时目录',
+        "en": 'Attach a file (repeatable): it is copied into notes/ in the state directory, and the post gets a line naming the stored path and size. Each file up to 40 MB; all attachments of the ensemble together up to 500 MB. Files come from your workspace, the state directory or a system temporary directory.',
     },
     "show_attach_help": {
         "zh": '同时打印这些帖子附件的内容（超过 12000 字时只打印开头，并说明怎么读剩下的）',
@@ -1239,8 +1271,12 @@ MESSAGES = {
     "workspace_failure": {"zh": '操作工作区失败：{0}', "en": 'Worktree operation failed: {0}'},
     "wrong_branch": {"zh": '{0} 没有检出 {1}，请先切回该分支', "en": '{0} is not on {1}. Check out that branch first.'},
     "protected": {
-        "zh": '{0} 有未提交或未合入 {1} 的改动。请先提交并用 ens land 合入；确定要丢弃才用 --force',
-        "en": '{0} has uncommitted changes or changes not merged into {1}. Commit and run ens land first. Use --force only to discard the changes.',
+        "zh": '{0} 有未提交的改动。请先提交，再用 ens land 合入；确定要丢弃才用 --force',
+        "en": '{0} has uncommitted changes. Commit them, then run ens land. Use --force only to discard the changes.',
+    },
+    "unmerged_commits": {
+        "zh": '{0} 上有没合入 {1} 的提交：{2}。请先用 ens land 合入；确定要丢弃才用 --force',
+        "en": '{0} has commits not merged into {1}: {2}. Run ens land first. Use --force only to discard them.',
     },
     "check_failed": {"zh": '检查失败（退出码 {0}）：{1}', "en": 'Check exited with code {0}: {1}'},
     "git_state": {"zh": '{0}（{1} {2}，{3}）', "en": '{0} ({1} {2}, {3})'},
@@ -1354,6 +1390,7 @@ MESSAGES = {
     # 上下文用量、换人、摘要（context.py、handoff.py）
     "context": {"zh": '上下文', "en": 'Context'},
     "ctx_cell": {"zh": '{0} {1}次', "en": '{0} {1} calls'},
+    "ctx_cell_pct": {"zh": '{0} {1}% {2}次', "en": '{0} {1}% {2} calls'},
     "ctx_compacted": {"zh": ' 压缩{0}次', "en": ' {0} compactions'},
     "tokens_arg": {"zh": 'TOKEN数', "en": 'TOKENS'},
     "stats_help": {
@@ -1723,7 +1760,7 @@ Rules
 - To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
 - For work ready to merge, put `[checkpoint]` after the mention. Use `[done]` when finished. Write both in this order: can it be merged; commit IDs; the checks you ran and their results; what was not done or needs attention; what changed, one line each. Put what needs attention before the description of changes.
 - Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours. To read post 12 in full, run `ens show 12`; `ens show E-n` gives a task's state, owner, brief and later post numbers.
-- Put long output (test logs, diffs, search results, reports) in a file, attach it with `ens post --attach <file>`, and post only the conclusion. Do not cite paths in a temporary directory: they disappear when you leave.
+- Put long output (test logs, diffs, search results, reports) in a file, attach it with `ens post --attach <file>`, and post only the conclusion. Large evidence (screenshot bundles, zips) goes in the same way, so it survives your worktree: each file up to 40 MB, all attachments of the ensemble up to 500 MB. Do not cite paths in a temporary directory or your worktree instead: they disappear when you leave.
 - Do not re-read a large file that has not changed; read only the parts that did. The longer a conversation gets, the more old content can interfere with later judgment.
 - Post when finished or blocked, then end your turn. To wait for another mention, use `ens wait`, then `ens read` when notified. Do not poll the board.
 - For a decision only the user can make, post `@conductor [blocked] <question>`. The conductor will ask the user.
@@ -2017,4 +2054,266 @@ MESSAGES.update({
         "zh": '已经打开的 agent 会话要重启后才认得新装的命令。',
         "en": 'Agent sessions that are already open must be restarted to see the new command.',
     },
+})
+
+
+# 项目自己的工单系统（tickets.py）
+MESSAGES.update({
+    "tickets_status": {"zh": '工单系统：{0}', "en": 'Ticket system: {0}'},
+    "tickets_none": {"zh": '没有在 {0} 检测到工单系统。', "en": 'No ticket system was detected in {0}.'},
+    "tickets_unknown": {"zh": '工单系统 {1} 里没有 {0}。', "en": 'There is no {0} in the ticket system {1}.'},
+    "tickets_cannot_start": {
+        "zh": '{0} 的状态是 {1}，不能开始做。要做就先在票里改状态，或者去掉这个 --ticket。',
+        "en": '{0} is {1}, which may not start. Change its state in the ticket first, or drop this --ticket.',
+    },
+    "tickets_blocked": {
+        "zh": '{0} 还有没完成的前置：{1}。前置完成后再派；只为它补证据、不想把它标成进行中，就把 --ticket {0} 换成 --ticket-despite {0}="原因"（只关联，不改票的状态，这一个参数就够）；或者去掉这个 --ticket。',
+        "en": '{0} is blocked by unfinished records: {1}. Assign it when they are finished; to work on it without starting it (for example to gather evidence), use --ticket-despite {0}="REASON" instead of --ticket {0}: it links the ticket and leaves its state alone, and it is the whole option; or drop this --ticket.',
+    },
+    "tickets_blocked_by": {"zh": '前置没完成：{0}', "en": 'blocked by {0}'},
+    "tickets_mentioned": {
+        "zh": '任务说明里写到了工单 {0}，没有关联（只有 --ticket 才关联）。这个任务要做它们，就加上 {1} 重新派。',
+        "en": 'The brief names tickets {0}; they are not linked (only --ticket links a ticket). If this task works on them, dispatch it again with {1}.',
+    },
+    "tickets_despite_note": {
+        "zh": '{0} 只关联、不开工，状态保持原样。原因：{1}',
+        "en": '{0} is linked but not started; its state stays as it is. Reason: {1}',
+    },
+    "tickets_despite_unneeded": {
+        "zh": '{0} 没有被前置挡住，不需要 --ticket-despite 的原因：照常关联并开工。',
+        "en": '{0} is not blocked, so the --ticket-despite reason was not needed: it is linked and started as usual.',
+    },
+    "tickets_undecided": {
+        "zh": '任务和票的状态不一致，但 ens 里没有记下这张票的决定；{0} 保持现状就写 ens ticket {0}={1} "原因" 记一条，要改就写成别的状态。',
+        "en": 'The task and the ticket look different, but ens has no decision recorded for this ticket; to record that {0} is right as it is, run ens ticket {0}={1} "reason" (or name another state).',
+    },
+    "tickets_decided_same": {
+        "zh": '验收时确认 {0} 就是对的',
+        "en": 'confirmed at accept: {0} is right',
+    },
+    "tickets_kept": {"zh": '{0} 保持 {1}。', "en": '{0} stays {1}.'},
+    "tickets_moved": {"zh": '{0}：{1} → {2}（{3}）', "en": '{0}: {1} → {2} ({3})'},
+    "tickets_write_failed": {"zh": '{0} 的状态没写成：{1}', "en": 'Could not write the state of {0}: {1}'},
+    "tickets_pair": {"zh": '{0} 要写成「工单=值」：{1}', "en": '{0} takes TICKET=VALUE: {1}'},
+    "tickets_not_linked": {
+        "zh": '{0} 不是 {1} 关联的工单（关联的是：{2}），不能用在 {3} 里。',
+        "en": '{0} is not linked to {1} (linked: {2}), so it cannot be named in {3}.',
+    },
+    "tickets_state_and_keep": {
+        "zh": '{0} 同时给了 --ticket-state 和 --ticket-keep，只能二选一。',
+        "en": '{0} was given both --ticket-state and --ticket-keep; choose one.',
+    },
+    "tickets_user_words_unused": {
+        "zh": '--user-accepted 只在把工单写成要用户验收的状态（例如 done）时用。',
+        "en": '--user-accepted is only for writing a state that needs the user’s acceptance, such as done.',
+    },
+    "tickets_missing": {"zh": '工单系统里找不到 {0} 了。', "en": '{0} is no longer in the ticket system.'},
+    "tickets_keep_note": {"zh": '{0} 保持 {1}，原因：{2}', "en": '{0} stays {1}. Reason: {2}'},
+    "tickets_bad_state": {"zh": '{0} 不能写成 {1}；能用的状态：{2}', "en": '{0} cannot be set to {1}; allowed: {2}'},
+    "tickets_needs_user": {
+        "zh": '{0} 写成 {1} 要有用户明确的验收：加上 --user-accepted "用户的原话"。',
+        "en": 'Setting {0} to {1} needs the user’s explicit acceptance: add --user-accepted "the user’s words".',
+    },
+    "tickets_lost_restored": {
+        "zh": '{0} 的票文件里是 {1}，但 ens 写过 {2}（负责人 {3}）：写入被盖掉了，已按 ens 记下的重新写入（{4}）。',
+        "en": 'The file of {0} said {1}, but ens had written {2} (assignee {3}): the write was lost, so it was written again from what ens recorded ({4}).'},
+    "tickets_lost_left": {
+        "zh": '{0} 的票文件里是 {2}，ens 写过 {1}（{3}）。ens 不替指挥决定，没有重写；请指挥看一下。',
+        "en": 'The file of {0} says {2}, ens had written {1} ({3}). ens does not decide this for the conductor, so it was not rewritten: check it.'},
+    "tickets_lost_how": {
+        "zh": '要按 ens 记下的写回去：{0}',
+        "en": 'To write what ens recorded again: {0}'},
+    "tickets_branch_changes": {
+        "zh": '成员分支 {1} 改了票 {0} 的字段区：{2}。合入会带上这些改动，任务还在做时，ens 会在合入后把它写过的进行中状态写回去；别的状态由指挥决定。',
+        "en": 'Branch {1} changes the field block of ticket {0}: {2}. Merging brings those changes in; while the task is being worked on, ens writes its recorded in-progress state again after the merge; any other state is the conductor\'s decision.'},
+    "tickets_branch_files": {
+        "zh": '成员分支 {0} 改了 {1} 个 {2} 下的文件：{3}。项目的看板和工具读指挥目录里的这些文件，合入前看不到；合入后分支里的版本会盖过 ens 写进去的状态。',
+        "en": 'Branch {0} changes {1} files under {2}: {3}. The project\'s board and tools read those files in the conductor\'s directory, so they show none of this until it is merged; after the merge the branch\'s version overrides a state ens wrote there.'},
+    "tickets_records_warning": {
+        "zh": '提醒：{0} 用独立工作区，任务说明像是要它改工单状态或 {1} 下的记录文件。工作区里的改动，项目的看板（读你目录里的文件）要合入后才看得到，也绕开了 ens 的工单规则。改工单状态用 ens ticket 工单=状态 "原因"（直接写在你的目录里，看板马上显示）；Map、索引这类记录文档，自己改，或者加一位 --workspace inherit 的成员。',
+        "en": 'Warning: {0} works in its own worktree and the brief looks like it asks it to change ticket states or files under {1}. The project\'s board reads those files in your directory, so it shows nothing of the worktree\'s changes until a merge, and it goes around ens\'s ticket rules. Change ticket states with ens ticket TICKET=STATE "reason" (it writes in your directory and the board shows it at once); edit record documents such as the Map and indexes yourself, or add a member with --workspace inherit.'},
+    "tickets_unchanged": {"zh": '{0} 保持 {1}。', "en": '{0} stays {1}.'},
+    "tickets_refuse_deliver": {
+        "zh": '{0} 的状态 {1} 读不出含义，验收前先在票里改对。',
+        "en": '{0} has the state {1}, which has no known meaning. Correct it in the ticket before accepting.',
+    },
+    "tickets_refuse_return": {
+        "zh": '{0} 已经是 {1}，任务却被打回：票不该还停在完成状态。',
+        "en": '{0} is already {1}, but the task is being returned: the ticket should not stay finished.',
+    },
+    "tickets_refuse_drop": {
+        "zh": '{0} 还是 {1}，作废这个任务后就没有任务在做它了。',
+        "en": '{0} is still {1}, and no task will work on it once this task is dropped.',
+    },
+    "tickets_decide_head": {
+        "zh": '{0} 关联了工单 {1}。任务验收不等于工单交付：ens 不替你决定，验收前给每张票写明新状态或保持原状的原因。',
+        "en": '{0} is linked to tickets {1}. Accepting a task does not say its tickets are delivered: ens does not decide this for you. Before accepting, give each ticket a new state or a reason to keep it.',
+    },
+    "tickets_decide_row": {
+        "zh": '- {0}（{1}，现在是 {2}{3}）可用的状态：{4}',
+        "en": '- {0} ({1}, now {2}{3}) allowed states: {4}',
+    },
+    "tickets_decide_wrote": {"zh": '；ens 之前写过 {0}', "en": '; ens had written {0}'},
+    "tickets_decide_user": {
+        "zh": '写 {0} 还要加 --user-accepted "用户的原话"',
+        "en": 'writing {0} also needs --user-accepted "the user’s words"',
+    },
+    "tickets_decide_tail": {
+        "zh": '每张票选一行，加在 ens accept {0} 后面再运行。',
+        "en": 'Pick one line for each ticket, add it to ens accept {0} and run it again.',
+    },
+    "tickets_reason_placeholder": {"zh": '原因', "en": 'reason'},
+    "tickets_set_no_task": {"zh": '没有任务关联', "en": 'no task linked'},
+    "tickets_set_line": {
+        "zh": '{0}：{1} → {2}（指挥决定；关联任务 {3}）原因：{4}',
+        "en": '{0}: {1} → {2} (the conductor’s decision; linked tasks {3}) Reason: {4}',
+    },
+    "tickets_set_same": {
+        "zh": '{0}：保持 {1}（指挥决定；关联任务 {2}）原因：{3}',
+        "en": '{0}: stays {1} (the conductor’s decision; linked tasks {2}) Reason: {3}',
+    },
+    "tickets_set_assignee": {"zh": '{0} 的 Assignee：{1} → {2}', "en": 'Assignee of {0}: {1} → {2}'},
+    "tickets_no_assignee": {"zh": '{0} 这类记录没有 Assignee 字段，不能用 --assignee。',
+                            "en": 'The record type of {0} has no Assignee field, so --assignee cannot be used.'},
+    "ticket_assignee_help": {"zh": '同时设这张票的 Assignee；给空字符串 "" 清掉它',
+                             "en": 'Also set the ticket\'s Assignee; "" clears it'},
+    "tickets_set_reason": {"zh": 'ens ticket 要写原因。', "en": 'ens ticket needs a reason.'},
+    "ticket_set_action": {"zh": '改工单状态', "en": 'set a ticket’s state'},
+    "ticket_set_help": {"zh": '改一张或几张工单的状态并说明原因（只有指挥能用）',
+                        "en": 'Set the state of one or more tickets, with one reason (conductor only)'},
+    "ticket_set_words_help": {"zh": '工单=状态（可以几个），最后一个是原因（写进看板）',
+                              "en": 'TICKET=STATE (one or more), then the reason (posted on the board)'},
+    "ticket_words_arg": {"zh": '工单=状态 … 原因', "en": 'TICKET=STATE ... REASON'},
+    "tickets_how_deliver": {
+        "zh": '写明新状态（--ticket-state 工单=状态），或者保持原状并说明原因（--ticket-keep 工单="原因"），再运行 ens accept {0}。',
+        "en": 'Give the new state (--ticket-state TICKET=STATE), or keep it with a reason (--ticket-keep TICKET="reason"), and run ens accept {0} again.',
+    },
+    "tickets_how_return": {
+        "zh": '写明新状态（--ticket-state 工单=状态），或者保持原状并说明原因（--ticket-keep 工单="原因"），再运行 ens return {0}。',
+        "en": 'Give the new state (--ticket-state TICKET=STATE), or keep it with a reason (--ticket-keep TICKET="reason"), and run ens return {0} again.',
+    },
+    "tickets_how_drop": {
+        "zh": '写明新状态（--ticket-state 工单=状态，例如退回待做或暂缓），或者保持原状并说明原因（--ticket-keep 工单="原因"），再运行 ens drop {0}。',
+        "en": 'Give the new state (--ticket-state TICKET=STATE, such as back to open or deferred), or keep it with a reason (--ticket-keep TICKET="reason"), and run ens drop {0} again.',
+    },
+    "tickets_user_note": {
+        "zh": '{0} 用户验收（合奏 {1} 的 {2}）：「{3}」',
+        "en": '{0} accepted by the user (ensemble {1}, {2}): “{3}”',
+    },
+    "tickets_parent_counts": {
+        "zh": '上级记录 {0} 的子项：推进中 {1}，已完成 {2}，暂缓 {3}，取消或被替代 {4}，状态不明 {5}',
+        "en": 'Children of the parent record {0}: {1} advancing, {2} finished, {3} deferred, {4} cancelled or superseded, {5} unknown',
+    },
+    "tickets_missing_title": {"zh": '（找不到这张票）', "en": '(ticket not found)'},
+    "tickets_kept_reason": {"zh": '保持原状', "en": 'kept'},
+    "tickets_set_by_conductor": {"zh": '指挥改过', "en": 'set by the conductor'},
+    "tickets_linked": {"zh": '关联工单：{0}', "en": 'Tickets: {0}'},
+    "tickets_column": {"zh": '工单', "en": 'tickets'},
+    "tickets_title": {"zh": '标题', "en": 'title'},
+    "tickets_tasks": {"zh": '任务', "en": 'tasks'},
+    "tickets_notes": {"zh": '说明', "en": 'notes'},
+    "tickets_empty": {"zh": '还没有任务关联工单。用 ens add/assign --ticket 关联；--all 列出系统里全部未结的票。',
+                      "en": 'No task is linked to a ticket yet. Link one with ens add/assign --ticket; --all lists every unfinished ticket.'},
+    "tickets_help": {"zh": '列出任务关联的工单、它们的状态、在做它们的任务和两边不一致的地方（只读）',
+                     "en": 'List linked tickets, their states, the tasks on them and where the two disagree (read-only)'},
+    "tickets_all_help": {"zh": '也列出没有关联任务、还没结的票', "en": 'Also list unfinished tickets no task is linked to'},
+    "ticket_option_help": {"zh": '这个任务做的工单（工单号或路径，可重复）；只有写了它才关联，任务说明里写到的工单号不关联',
+                           "en": 'A ticket this task works on (id or path; repeatable); only this links a ticket, ids written in the brief are not linked'},
+    "ticket_state_help": {"zh": '把关联工单写成这个状态：工单=状态（可重复）',
+                          "en": 'Write this state into a linked ticket: TICKET=STATE (repeatable)'},
+    "ticket_despite_help": {"zh": '关联一张被前置挡住的工单，但不开工、不改它的状态：工单=原因（可重复；不用再加 --ticket；没被挡住的工单照常关联并开工）',
+                            "en": 'Link a ticket that unfinished prerequisites block, without starting it: TICKET=REASON (repeatable; no --ticket needed beside it; an unblocked ticket is linked and started as usual)'},
+    "ticket_keep_help": {"zh": '关联工单保持原状，并说明原因：工单=原因（可重复）',
+                         "en": 'Leave a linked ticket as it is, with the reason: TICKET=REASON (repeatable)'},
+    "user_accepted_help": {"zh": '用户验收工单时说的原话；写 done 这类要用户验收的状态时必须给',
+                           "en": 'The user’s words accepting the ticket; required for states such as done that need the user’s acceptance'},
+    "ask_ticket_help": {"zh": '问题关于哪张工单：在工单系统的提问里把这张票记为出处',
+                        "en": 'The ticket the question is about: the ticket system’s question names it as its source'},
+    "tickets_ask_where": {"zh": '这个问题在 {0} 等用户回答；用户答了，看板自动记下。',
+                          "en": 'The question waits for the user in {0}; when the user answers, the board records it.'},
+    "tickets_ask_failed": {"zh": '没能把问题放进工单系统：{0}。问题只在看板上。',
+                           "en": 'Could not put the question into the ticket system: {0}. It is on the board only.'},
+    "tickets_answer_elsewhere": {"zh": '{0} 要在 {1} 回答，回答后看板自动记下。',
+                                 "en": '{0} is answered in {1}; the board records the answer automatically.'},
+    "tickets_answered_via": {"zh": '工单系统', "en": 'ticket system'},
+    "tickets_clarify": {
+        "zh": '用户在 {1} 对 {0} 要求澄清：「{2}」。问题仍开着：用 ens ask 换个问法再问。',
+        "en": 'In {1} the user asked to clarify {0}: “{2}”. The question stays open: ask again with ens ask.',
+    },
+    "ticket_arg": {"zh": '工单', "en": 'TICKET'},
+    "ticket_pair_arg": {"zh": '工单=状态', "en": 'TICKET=STATE'},
+    "ticket_keep_arg": {"zh": '工单=原因', "en": 'TICKET=REASON'},
+    "user_words_arg": {"zh": '用户原话', "en": 'WORDS'},
+    "tickets_user_words_line": {"zh": '用户验收原话：「{0}」', "en": 'The user accepted with: “{0}”'},
+    "tickets_ack_failed": {"zh": '{0} 的回答已记到看板，但没能在工单系统里声明已读：{1}',
+                           "en": 'The answer to {0} is on the board, but its receipt could not be declared in the ticket system: {1}'},
+})
+
+AGENT_MESSAGES.update({
+    "tickets_guide_head": (
+        "## Ticket system\n\n"
+        "This project keeps its work in a ticket system: {0}. Keeping its tickets current is the conductor's job: "
+        "ens writes a ticket's state only when you link the ticket with `--ticket` or decide its state yourself."
+    ),
+    "tickets_guide_tools": (
+        "- `ens tickets` lists linked tickets, the tasks on them and where the two disagree. The scribe reminds "
+        "you when a ticket contradicts a decision ens has on record (what it wrote, or what you kept or set) "
+        "for more than 10 minutes. Where nothing is on record (for example a task accepted before accept asked "
+        "for a decision), `ens tickets` shows a neutral note and the scribe stays quiet. `ens ticket T=STATE "
+        "\"reason\" [--assignee NAME]` corrects or reopens a ticket outside accept, or records that its "
+        "current state is right (nothing is written then), sets the Assignee where the record has one "
+        "(`--assignee \"\"` removes it), keeps ens's record in step and posts one board line. It takes several "
+        "`T=STATE` pairs with one reason and one `--user-accepted`, and works on tickets no task is linked to "
+        "(tickets the user approved closing): do that yourself with `ens ticket`, in one call, instead of "
+        "adding a member for it.\n"
+        "- The ticket files and record documents (Map, Spec, indexes) the project's board reads are the ones in "
+        "your directory. A member in its own worktree edits a copy the board shows only after a merge, and "
+        "goes around the rules above: do not ask such a member to change ticket states or record documents. "
+        "Ticket states: `ens ticket`. Record documents: write them yourself, or add a member with "
+        "`--workspace inherit`. `ens add` and `ens assign` warn when a brief looks like that; `ens accept` and "
+        "`ens land` name the record files a branch changes."
+    ),
+    "tickets_parent_settled": (
+        "No other child of the parent is still advancing: ask the user what the parent's state should be "
+        "(`ens ask --ticket …`). Do not change it yourself."
+    ),
+    "tickets_parent_advancing": "Other children of the parent are still advancing or unverifiable: leave the parent as it is.",
+    "tickets_remind_head": "[tickets] Linked tickets and their tasks have disagreed for more than 10 minutes:",
+    "tickets_remind_row": "- {0} is {1} while {2} is {3}: {4}",
+    "tickets_remind_more": "- {0} more: run `ens tickets`.",
+    "tickets_why_working": "the task is being worked on, so the ticket should be in progress (a decision ticket: claimed)",
+    "tickets_why_reported": "the task reported done, so the ticket should be in progress or in review",
+    "tickets_why_accepted": "the task was accepted, so the ticket should be in review or done",
+    "tickets_why_dropped": "the task was dropped and no other task works on the ticket",
+    "tickets_why_unknown": "the ticket's state cannot be read",
+    "tickets_member_head": (
+        "Tickets this task works on. The ticket file is the truth: read it, its parent and the evidence of its "
+        "prerequisites before you start. The conductor keeps each ticket's state (ens writes it into the "
+        "project's directory without committing). Do not edit the ticket file's field block (the Status, "
+        "Assignee and other field lines under the title), and do not commit changes to a ticket file: a merge "
+        "would overwrite what ens wrote. Even if the brief lists a ticket file among your files, leave the "
+        "ticket file alone. Put your evidence and results in your own files and in your [done] post, and say "
+        "there what you would have recorded in each ticket (the state you think it should have, and why); the "
+        "conductor writes it."
+    ),
+    "tickets_member_unlinked": (
+        "This project keeps its work in a ticket system: {0}. The conductor keeps the tickets' states and the "
+        "record files under `{1}`: ens writes them in the conductor's directory, where the project's board reads "
+        "them. If you work in your own worktree, do not edit or commit files under `{1}` (ticket states, Map, "
+        "Spec, indexes): the board would show nothing until a merge, and the merge would overwrite what ens "
+        "wrote. Say in your [done] post what you would have recorded, and the conductor writes it."
+    ),
+    "tickets_member_rule": (
+        "- Tickets: if your task lists tickets, the conductor keeps their state and ens writes it. Do not edit a "
+        "ticket file's field block (Status, Assignee and the other field lines under the title) or commit "
+        "changes to a ticket file. In your [done] post, say what you would have recorded in each ticket. "
+        "A ticket id that only appears in your brief, without being listed as a ticket this task works on, is "
+        "context: your task does not move it."
+    ),
+    "tickets_why_lost": ("ens wrote {0} here, but the file now says {1} (a merge or an edit put an earlier state "
+                         "back)"),
+    "tickets_why_lost_assignee": ("ens wrote Assignee {2} here, but the file now says {3} (a merge or an edit "
+                                  "changed it)"),
+    "tickets_member_row": "- {0} ({1}, {2}): {3}",
+    "tickets_member_blocked": "  unfinished prerequisites: {0}",
 })

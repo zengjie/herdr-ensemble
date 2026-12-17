@@ -27,10 +27,13 @@ RESERVED_NAMES = {CONDUCTOR, "all"}
 class EnsembleError(Exception):
     """要原样告诉使用者的错误。"""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, kind: LocalizedMessage | None = None):
+        """KIND: for a text assembled from several lines, the message whose key names the error in the usage log
+        (a text assembled from plain strings has no key of its own and would be logged as 'EnsembleError')."""
         super().__init__(message)
-        self.key = message.key if isinstance(message, LocalizedMessage) else None
-        self.lang = message.lang if isinstance(message, LocalizedMessage) else None
+        named = message if isinstance(message, LocalizedMessage) else kind
+        self.key = named.key if named is not None else None
+        self.lang = named.lang if named is not None else None
 
 
 def state_root() -> Path:

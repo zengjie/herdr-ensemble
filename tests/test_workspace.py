@@ -203,6 +203,47 @@ def test_dirty_and_unlanded_are_protected(w, repo):
     assert not path.exists() and not git(repo, "branch", "--list", "ens/*")
 
 
+def test_dismiss_after_a_rebased_landing_at_a_commit(w, repo):
+    """ens land --at 在临时工作区变基，基准分支里是新提交号；成员分支还指着旧提交号，补丁却等价，离场不能被拦。"""
+    w.start()
+    path = add(w)
+    original = commit(path, "a", "author")
+    commit(repo, "b", "base")
+    w.ok("land", "author", "--at", original)
+    landed = git(repo, "rev-parse", "HEAD")
+    assert landed != original and git(path, "rev-parse", "HEAD") == original
+    assert git(repo, "cherry", "HEAD", original) == f"- {original}"
+    w.ok("dismiss", "author")
+    assert not path.exists() and not git(repo, "branch", "--list", "ens/*")
+    assert (repo / "a").exists()
+
+
+def test_dismiss_refuses_only_the_commits_without_an_equivalent_in_main(w, repo):
+    w.start()
+    path = add(w)
+    original = commit(path, "a", "author")
+    commit(repo, "b", "base")
+    w.ok("land", "author", "--at", original)
+    extra = commit(path, "c", "extra")
+    err = fails(w, "dismiss", "author")
+    assert "--force" in err and extra[:12] in err and original[:12] not in err
+    assert not w.calls("kill") and path.exists()
+    w.ok("dismiss", "author", "--force")
+    assert not path.exists() and not git(repo, "branch", "--list", "ens/*")
+
+
+def test_dismiss_refuses_uncommitted_changes_even_when_commits_are_merged(w, repo):
+    w.start()
+    path = add(w)
+    original = commit(path, "a", "author")
+    commit(repo, "b", "base")
+    w.ok("land", "author", "--at", original)
+    (path / "dirty").touch()
+    err = fails(w, "dismiss", "author")
+    assert "未提交" in err and original[:12] not in err
+    assert not w.calls("kill") and path.exists()
+
+
 def test_rebase_conflict_aborts_and_keeps_both_heads(w, repo):
     w.start()
     path = add(w)
@@ -370,6 +411,28 @@ def test_guard_tracks_dirty_and_committed_across_land(w, repo):
     assert len(notes) == 2
     assert "direct" in notes[-1] and "after" in notes[-1]
     assert all(x not in notes[-1] for x in ("member", "old", "新 @all"))
+
+
+def test_guard_ignores_merges_and_fast_forwards_but_not_commits(w, repo):
+    from ensemble import guard
+    from ensemble.store import Ensemble
+    w.start()
+    w.add("author", role="build", workspace="worktree")
+    path = Path(w.members()["author"]["workspace"])
+    e = Ensemble(w.dir)
+    guard.check(e)
+    commit(path, "ff", "member work")
+    git(repo, "merge", "--ff-only", git(path, "rev-parse", "HEAD"))  # a plain merge, not ens land
+    guard.check(e)
+    commit(path, "joined", "more member work")
+    commit(repo, "side", "conductor side")
+    git(repo, "merge", "--no-edit", git(path, "rev-parse", "HEAD"))  # a merge commit
+    guard.check(e)
+    commit(repo, "typed", "someone committed")
+    guard.check(e)
+    notes = [p["text"] for p in w.board() if p.get("kind") == "guard"]
+    # the plain commits are still reported; what the two merges brought is not
+    assert len(notes) == 2 and notes[0].endswith('"side"') and notes[1].endswith('"typed"')
 
 
 def test_guard_skips_shared_and_busy_worktree(w, repo):

@@ -20,7 +20,7 @@ def test_conduct_starts_the_ensemble_in_this_terminals_space(w):
     assert meta["scope"]["goal"] == meta["scope"]["request"] == "让冰面滑行更好控制\n第二行细节"
     assert meta["scope"]["done_when"] == "待指挥和用户商定"
     conductor = w.members()["conductor"]
-    assert conductor["terminal"] == "t1" and conductor["conductor_program"] == "codex"
+    assert conductor["terminal"] == "t1" and conductor["conductor_program"] == "codex" and conductor["model"] == "gpt-5.5"
     argv = json.loads(out.strip().splitlines()[-1])
     assert argv[:2] == ["sh", "-c"] and argv[2].startswith("codex --no-daemon") and "--model gpt-5.5" in argv[2]
     assert argv[3] == "sh" and f"conductor of ensemble {e.id}" in argv[4] and "第二行细节" in argv[4]

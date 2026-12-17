@@ -9,7 +9,7 @@
 
     agy     conversations/<编号>.db（SQLite）里 gen_metadata 表最后一行的 protobuf：
             字段 1 里的字段 9 里的字段 10，它的字段 1 是已用 token 数，字段 4 是窗口大小
-    pi      会话 jsonl 里最后一条带 usage 的 assistant 消息的 usage.totalTokens
+    pi      会话 jsonl 里最后一条带 usage 的 assistant 消息的 usage.totalTokens（总数为 0 的出错回复不算）
     grok    会话目录里 signals.json 的 contextTokensUsed
 
 claude 刚压缩完、还没有新的 assistant 消息时，用压缩记录里的 postTokens。
@@ -322,7 +322,7 @@ def scan(agent: str, path: Path, prev: dict | None) -> dict:
                         total = message["usage"]["totalTokens"]
                     except (ValueError, KeyError, TypeError):
                         continue
-                    if isinstance(total, int):
+                    if isinstance(total, int) and total > 0:  # 出错的回复（stopReason 为 error）没有用量，总数是 0，不是测量值
                         calls += 1
                         newest = ("post", total)
                         model, provider = message.get("model"), message.get("provider")
@@ -386,8 +386,12 @@ def snapshot(e: Ensemble, members: dict, infos: dict, *, deep: bool = False) -> 
     old = load(e)["members"]
     catalog = claude_windows()
     out = {}
+    conductor = None
     for name, m in members.items():
-        if name == CONDUCTOR or m["dismissed"]:
+        if m["dismissed"]:
+            continue
+        if name == CONDUCTOR:
+            conductor = _conductor_entry(e, m, infos.get(CONDUCTOR), catalog, deep=deep)
             continue
         before = old.get(name) or {}
         path = None
@@ -415,7 +419,51 @@ def snapshot(e: Ensemble, members: dict, infos: dict, *, deep: bool = False) -> 
         entry["limit_source"], entry["limit_specs"] = got["source"], got["specs"]
         out[name] = entry
     firsts = [x["limit"] for x in out.values() if x.get("limit")]
-    return {"limit": min(firsts, default=0), "measured_at": _now(), "members": out}
+    result = {"limit": min(firsts, default=0), "measured_at": _now(), "members": out}
+    if conductor:
+        result["conductor"] = conductor
+    return result
+
+
+def conductor_program(info: dict | None) -> str | None:
+    """指挥终端里跑的是哪种程序（claude、codex……）；认不出来返回 None。指挥不是 ens 启动的，成员记录里没写程序。"""
+    from .hc import _PRESET_APPS
+
+    info = info or {}
+    fg = info.get("foreground") or {}
+    argv = fg.get("argv") or []
+    for app in ((info.get("status") or {}).get("app"), os.path.basename(argv[0]) if argv else None, fg.get("name")):
+        if app in _PRESET_APPS:
+            return _PRESET_APPS[app]
+    return None
+
+
+def _conductor_entry(e: Ensemble, m: dict, info: dict | None, catalog: dict, *, deep: bool) -> dict | None:
+    """指挥这一刻的对话长度，读法和成员一样；读不到返回 None。
+
+    结果放在 context.json 顶层的 conductor 下，不放进 members：场记的越线提醒是提醒指挥的，不提醒指挥自己。
+    """
+    before = load(e).get("conductor") or {}
+    if before.get("terminal") != m["terminal"]:  # 换过指挥或换过终端：上次的记录不是这位的
+        before = {}
+    agent = conductor_program(info)
+    if agent is None:
+        return before or None
+    path = Path(before["path"]) if before.get("path") and before.get("agent") == agent and os.path.isfile(before["path"]) \
+        else session_file({**m, "agent": agent, "session_id": None}, info, deep=deep)
+    if path is None:
+        return before or None
+    try:
+        entry = {"tokens": None, "calls": None, "compactions": None, "measured_at": _now(),
+                 **scan(agent, path, before if before.get("path") == str(path) else None)}
+    except OSError:
+        return before or None
+    entry.update(path=str(path), terminal=m["terminal"], agent=agent)
+    entry["window"] = catalog.get(entry.get("model") or "") if agent == "claude" else entry.get("window")
+    got = lines.resolve(agent, [entry.get("model")], entry["window"])
+    entry["limit"], entry["limit2"] = got["first"], got["second"]
+    entry["limit_source"], entry["limit_specs"] = got["source"], got["specs"]
+    return entry
 
 
 def measure(e: Ensemble, name: str, m: dict) -> dict | None:
@@ -468,11 +516,20 @@ def kilo(n: int) -> str:
     return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
 
+def percent(tokens: int, window: int) -> int:
+    """对话占窗口的百分比，四舍五入。看板（main.js）按同样的算法算。"""
+    return round(tokens * 100 / window)
+
+
 def cell(entry: dict | None) -> str:
     """ens status 里「上下文」一列的内容。越过第一道线加 !，越过第二道线加 !!。"""
     if not entry or entry.get("tokens") is None:
         return "-"
-    text = msg("ctx_cell", kilo(entry["tokens"]), entry.get("calls") or 0)
+    window = entry.get("window")
+    if window:  # 窗口读不到就不写百分比，不猜
+        text = msg("ctx_cell_pct", kilo(entry["tokens"]), percent(entry["tokens"], window), entry.get("calls") or 0)
+    else:
+        text = msg("ctx_cell", kilo(entry["tokens"]), entry.get("calls") or 0)
     if entry.get("compactions"):
         text += msg("ctx_compacted", entry["compactions"])
     if entry.get("limit2") and entry["tokens"] > entry["limit2"]:

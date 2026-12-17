@@ -91,10 +91,26 @@ def _pending(member):
     return _git(member["workspace"], "rev-list", "-1", f"refs/heads/{member['base_branch']}..HEAD")
 
 
+def _unmerged(member):
+    """成员分支上，基准分支里没有等价补丁的提交（git cherry 标 + 的那些），从旧到新。
+
+    ens land 变基后，基准分支里是同一补丁的新提交号，旧提交号不在基准分支上，但补丁是等价的，这里不算未合入。
+    基准分支的祖先本来就不在 cherry 的输出里。
+    """
+    out = _git(member["workspace"], "cherry", f"refs/heads/{member['base_branch']}", f"refs/heads/{member['branch']}")
+    return [line.split()[1] for line in out.splitlines() if line.startswith("+ ")]
+
+
 def protect(member, force):
+    """离场或删除前检查：工作区不能有未提交的改动，分支上也不能有还没合入基准分支的提交。force 跳过检查。"""
     _verify(member)
-    if not force and (_dirty(member["workspace"]) or _pending(member)):
-        raise EnsembleError(msg("protected", member['workspace'], member['base_branch']))
+    if force:
+        return
+    if _dirty(member["workspace"]):
+        raise EnsembleError(msg("protected", member["workspace"], member["base_branch"]))
+    commits = _unmerged(member)
+    if commits:
+        raise EnsembleError(msg("unmerged_commits", member["workspace"], member["base_branch"], " ".join(c[:12] for c in commits)))
 
 
 def remove(cwd, member, force=False):

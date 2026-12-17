@@ -67,6 +67,61 @@ def _committed(cwd, before, after):
     return set(names.split("\0")) - {""}
 
 
+# HEAD 日志里这几种动作是把别处的提交并进来：成员分支合入、快进、拉取，不是有人在这个目录里改文件。
+_JOINED = ("merge ", "commit (merge)", "pull")
+
+
+def _arrived(cwd, head, current):
+    """HEAD 从 head 走到 current 带来的文件，不含用 merge、快进、pull 并进来的那些。
+
+    逐条看 HEAD 日志：普通提交、amend、reset 照常算改动；并进来的不算。
+    日志里找不到 head（被清掉了）就退回按提交列表算，全部算改动。"""
+    if head == current:
+        return set()
+    rows = [r.split("\t", 1) for r in _git(cwd, "reflog", "show", "--format=%H%x09%gs", "HEAD").splitlines()]
+    rows = [r for r in rows if len(r) == 2]
+    for i, (sha, _) in enumerate(rows):
+        if sha == head:
+            break
+    else:
+        return _committed(cwd, head, current)
+    changed, before = set(), head
+    for sha, action in reversed(rows[:i]):
+        if sha != before and not action.startswith(_JOINED):
+            names = _git(cwd, "diff", "--name-only", "--no-renames", "-z", before, sha, "--", ".")
+            changed |= set(names.split("\0")) - {""}
+        before = sha
+    return changed
+
+
+def _ens_wrote(e, state, cwd):
+    """ens 自己写进工单文件、文件里还是 ens 写的那个状态的工单，返回它们相对仓库根的路径。
+
+    ens 写工单时已经记在任务上（ticket_wrote）。文件里的状态或 Assignee 和记的一致才算 ens 写的；
+    被改成别的，说明有人又动过，这条仍然报。"""
+    from . import tickets
+    current = tickets.system(e)
+    if not current:
+        return set()
+    adapter, found = current
+    root = Path(cwd).resolve()
+    if state["prefix"]:
+        root = root.parents[len(state["prefix"].strip("/").split("/")) - 1]
+    paths = set()
+    for task in e.tasks()["tasks"]:
+        for tid, wrote in (task.get("ticket_wrote") or {}).items():
+            try:
+                t = adapter.find(found, tid)
+                if not t or t.get("missing") or t["state"] != wrote["state"]:
+                    continue
+                if wrote.get("assignee") and "assignee" in t and (t["assignee"] or "") != wrote["assignee"]:
+                    continue
+                paths.add(Path(t["path"]).resolve().relative_to(root).as_posix())
+            except (OSError, ValueError, UnicodeError):
+                continue
+    return paths
+
+
 def check(e):
     meta = e.meta()
     if meta.get("ended") or not e.tasks()["tasks"]:
@@ -89,7 +144,7 @@ def check(e):
             for before, after in state.pop("lands", []):
                 changed.update(_committed(cwd, head, before))
                 head = after
-            changed.update(_committed(cwd, head, current["head"]))
+            changed.update(_arrived(cwd, head, current["head"]))
             changed.difference_update(state["dirty"])
             with e.lock(), using_language(meta.get("lang", "zh")):
                 members = e.members()
@@ -97,6 +152,10 @@ def check(e):
                              for n, m in members.items())
                 grant = e._read("allow-edit.json", {})
                 path = state["prefix"] + grant.get("file", "")
+                wrote = _ens_wrote(e, state, cwd)
+                changed -= wrote
+                # ens 写的工单不记进「已有改动」：之后有人把它改成别的，那次改动还要报
+                current["dirty"] = [p for p in current["dirty"] if p not in wrote]
                 if path in changed and grant.get("until", 0) >= time.time():
                     changed.remove(path)
                     e._write("allow-edit.json", {})

@@ -190,6 +190,27 @@ def test_member_without_recorded_session_id_is_found_through_the_process(w, home
     assert status_rows(w)["old"].rstrip().endswith("50k 1次")
 
 
+def test_conductor_context_is_measured_from_its_terminal_and_shown_with_a_percentage(w, home, monkeypatch):
+    """指挥不是 ens 启动的，名册里没写程序：从终端里跑的程序认出来，读法和成员一样。"""
+    w.start()
+    w.add("dev")
+    cterm = w.members()["conductor"]["terminal"]
+    sid = str(uuid.uuid4())
+    catalog(home, {"claude-test": 1_000_000})
+    w.hc_edit(lambda st: st["terminals"][cterm].update(foreground={"pid": 777, "argv": ["claude"]}))
+    claude_session(home, sid, [assistant("m1", (1, 250000, 0))])
+    assert status_rows(w)["conductor"].rstrip().endswith("-")  # 找不到会话编号：不写，不猜
+    write(home / ".claude" / "sessions" / "777.json", [json.dumps({"pid": 777, "sessionId": sid})])
+    assert status_rows(w)["conductor"].rstrip().endswith("250k 25% 1次")
+    # 看板读 context.json：投递进程把指挥写在顶层 conductor 下，members 里没有它，所以也不会被提醒
+    d = delivery.Delivery(store.Ensemble(w.dir), Hc())
+    d.check_context(0)
+    data = json.loads((w.dir / "context.json").read_text())
+    assert "conductor" not in data["members"]
+    assert (data["conductor"]["tokens"], data["conductor"]["window"], data["conductor"]["limit"]) == (250001, 1_000_000, 400_000)
+    assert not scribe(w)
+
+
 def test_codex_session_found_by_recorded_id_resume_argument_or_open_file(w, home, monkeypatch):
     w.start()
     term = w.add("cx", agent="codex")
@@ -215,7 +236,7 @@ def test_codex_session_found_by_recorded_id_resume_argument_or_open_file(w, home
     members = json.loads((w.dir / "members.json").read_text())
     members["members"]["cx"]["session_id"] = sid
     (w.dir / "members.json").write_text(json.dumps(members))
-    assert status_rows(w)["cx"].rstrip().endswith("40k 2次")
+    assert status_rows(w)["cx"].rstrip().endswith("40k 8% 2次")
 
 
 def test_status_stays_fast_with_five_members_and_a_50mb_session(w, home, monkeypatch):

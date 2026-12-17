@@ -5,7 +5,7 @@
 //   点它去那一场的看板 tab（已经有就切过去，没有就新开）。
 //
 // 数据：状态目录里的 ensemble.json、members.json、tasks.json、board.jsonl（格式见 src/ensemble/store.py），
-// 以及投递进程写的 context.json（每位成员的对话有多长，格式见 src/ensemble/context.py；只读 limit 和 tokens、calls、compactions、measured_at）。
+// 以及投递进程写的 context.json（每位成员的对话有多长，格式见 src/ensemble/context.py；读 limit、tokens、window、calls、compactions、measured_at；指挥在顶层的 conductor 下，格式和成员一样）。
 // 成员状态和此刻在做什么：Herdr 自己的实时数据 agents() / terminals()，不调 hc，不用定时器轮询。
 // 文件变化：watchFolder。board.jsonl 只读新增的那一段（见 readBoard），不整份重读。
 
@@ -113,6 +113,9 @@ const STR = {
     saidAnswerTip: (q, time) => `你在看板上回答 ${q}（${time}）`,
     saidMore: (n) => `还有 ${n} 条更早的，运行 ens said 查看全部`,
     deliverable: "成果", deliverableTip: (open, time) => `打开方式：${open}\n${time} 记录`,
+    ticketSystem: "工单系统", ticketSystemTip: "任务关联的工单在这个系统里。运行 ens tickets 查看工单状态和不一致的地方",
+    answerElsewhere: (where) => `这个问题在 ${where}回答，答完这里自动记下`,
+    taskTicketsTip: (ids) => `关联工单：${ids.join("、")}`,
     headRightNarrow: (k) => `看板共 ${k} 条`,
     staleRead: (n) => `读不到最新的记录，下面是 ${n} 分钟前的`,
     refs: "交付清单", moreRefs: "显示更多", noTask: "未关联任务", visit: "打开网址",
@@ -147,7 +150,7 @@ const STR = {
     recoverConductor: (cwd) => `接任：在 ${cwd} 启动一个 agent，运行合奏命令（ens new）。`,
     endWithoutConductor: (id) => `用户可运行 ens end --user --dismiss-all -e ${id} 结束这场合奏。`,
     conductorBack: "场记：已有指挥接任",
-    unreadForIt: (n) => `有 ${n} 条点名它的帖子还没看`, readAll: "看板上的帖子都看过了", noTask: "还没有任务",
+    unreadForIt: (n) => `有 ${n} 条点名它的帖子还没看`, readAll: "看板上的帖子都看过了",
     trustTitle: (n) => `${n} 还没开始干活：它在问要不要信任这个目录`,
     trustYes: "信任并继续", trustNo: "不信任", trustNoAgain: (n) => `再点一次：${n} 会退出`, trustTerm: "也可以去它的终端自己选",
     trustWsCwd: "这场合奏的工作目录", trustWsTree: "ens 为它建的独立工作区", trustOther: "其他目录",
@@ -159,14 +162,13 @@ const STR = {
     lastPost: (n) => `最后一次发言在 #${n}`, neverPosted: "没有发过言",
     unreadChip: (n) => `${n} 条没看`, leftFold: (n) => `已离场 ${n}`,
     leftRow: (n) => `已离场，最后一次发言在 #${n}`, left: "已离场",
-    noMembers: "还没有成员入场。指挥请人加入后，他们会出现在这里。",
     cardTip: (name) => `点一下，在这里弹出 ${name} 的终端`,
     hoverFind: () => "只看和它有关的帖子", hoverTerm: "到它所在的 tab",
     board: "看板", boardFiltered: (m, k) => `看板 ${m} / ${k} 条`,
     onlyMember: (name) => `只看和 ${name} 有关的`, onlyTask: (id) => `只看 ${id} 的`, onlyNeeds: "只看等你处理的事",
     everyone: "所有人", you: "你",
     qTag: (q) => `问你 ${q}`, qAnsweredTag: (q) => `问过你 ${q} · 已回答`, qWithdrawnTag: (q) => `问过你 ${q} · 已撤回`, aTag: (q) => `回答 ${q}`,
-    options: (list) => `可选：${list.join(" ／ ")}`, viaNote: (v) => `${v} 在对话里记下的`,
+    options: (list) => `可选：${list.join(" ／ ")}`, optionsHead: "可选：", viaNote: (v) => `${v} 在对话里记下的`,
     enterEvent: (name, task) => `${name} 入场${task ? `，负责 ${task}` : ""}`,
     passEvent: (label) => `${label} 通过了指挥的检查`, passOpened: (line, opened) => `${line} · 看过：${opened.replace(/\s+/g, " ")}`, openedTip: (opened) => `指挥验收时写明看过的内容：${opened}`, leaveEvent: (name) => `${name} 离场`,
     fine: "曲终 · 合奏已结束",
@@ -221,8 +223,11 @@ const STR = {
     statusNormal: (n, m) => `合奏：${n} 位成员，${m} 位在工作`, statusUnread: (k) => `指挥有 ${k} 条没看`,
     statusMore: (n) => `另有 ${n} 场`, statusTip: "打开合奏看板", tabName: (title) => `合奏 · ${title}`, spaceTab: "合奏",
     // 运行中的 tab：概览和动态
-    pageOverview: "概览", pageActivity: "动态", goal: "目标", latestAsk: (text) => `最近的要求：${text}`, goalTip: (done, out) => `完成标准：${done}\n不做的部分：${out}`,
-    whoWorks: "谁在干活", conductorRow: "指挥", shiftSince: (n, since) => `第 ${n} 班 · 从 ${since} 起`, shiftJust: (n) => `第 ${n} 班，刚接班`, since: (when) => `从 ${when} 起`,
+    pageOverview: "概览", pageActivity: "动态", goal: "目标", goalLine: (g) => `目标：${g}`, latestAsk: (text) => `最近的要求：${text}`, goalTip: (done, out) => `完成标准：${done}\n不做的部分：${out}`,
+    whoWorks: "谁在干活", conductorRow: "指挥",
+    who: { conductor: "指挥", user: "你", Scribe: "场记", 场记: "场记" },
+    condState: { working: "工作中", blocked: "在等你", done: "这一回合做完了", idle: "空闲", gone: "终端不在了" },
+    saidAgree: (line) => `同意不做：${line}`, saidDecline: (line) => `不同意不做：${line}`, shiftSince: (n, since) => `第 ${n} 班 · 从 ${since} 起`, shiftJust: (n) => `第 ${n} 班，刚接班`,
     shiftBtn: "换班", goTerm: "去终端", shiftHead: (n) => `换班：第 ${n} 班写交接摘要，第 ${n + 1} 班开新对话接着做`, nextUses: "下一班用", sameAsNow: (p) => `和现在一样${p ? `（${p}）` : ""}`,
     otherLater: "换成别的 agent：ens 还不支持，这一版只能换成同一个程序的新对话", cancel: "取消", startShift: "开始换班", shiftSending: "正在安排换班……",
     shiftQueued: "已安排：指挥这一回合结束后换新对话", shiftFailed: (why) => `没换成：${why}`, noConductorProg: "不知道指挥用的是什么程序",
@@ -232,12 +237,12 @@ const STR = {
     feedFocus: "要看的", feedAll: (n) => `全部 ${n}`, feedFocusTip: "只完整显示要你决定的、指挥给你的报告、需要人决定的、退回修改；别的折成一行",
     foldMembers: (n) => `成员之间 ${n} 条帖子`, foldAccepted: (n) => `验收了 ${n} 个任务`, foldScribe: (n) => `场记提醒 ${n} 条`, foldLeft: (n) => `离场 ${n} 位`,
     foldShift: (n) => `指挥换班 ${n} 次`, foldOther: (n) => `其他 ${n} 条`, foldSpan: (a, b) => a === b ? a : `${a} 到 ${b}`, openOriginal: "看原文",
-    dAgent: "agent", dContext: "对话长度", dTurns: "轮数", dWorkspace: "工作区", dShared: "和指挥共用目录", dOwnTree: (b) => `独立工作区 · 分支 ${b}`,
-    dGoTerm: "去它的终端", dBrief: "任务说明", dHistory: "经过", dClose: "关闭", dNoTask: "现在没有任务",
+    dAgent: "程序", dContext: "对话长度", ctxOfWindow: (a, b, p) => `${a} / ${b} token，窗口的 ${p}%`, ctxTokens: (a) => `${a} token`, dTurns: "轮数", dWorkspace: "工作区", dShared: "和指挥共用目录", dOwnTree: (b) => `独立工作区 · 分支 ${b}`,
+    dGoTerm: "去它的终端", termGone: (n) => `${n} 的终端已经不在了，没法打开`, chipTip: (x) => `${x}\n点一下去它的终端`, openDetail: "打开成员详情", detailBtn: "详情 ›", sideBack: "‹ 返回", dBrief: "任务说明", dHistory: "经过", dClose: "关闭", dNoTask: "现在没有任务",
     dDiffers: (now, role, setting) => `这位成员用的是 ${now}；本场 ${role} 角色的设置是 ${setting}。是指挥加它时另选的。`, dTurnsText: (n) => `${n} 轮`,
     // 设置面板
     settings: "设置", setThis: (id) => `这一场 ${id}`, setDefault: "以后新开的合奏", team: "团队", teamSub: "每个角色默认用哪个 agent 和模型",
-    roleNames: { conductor: "指挥", hard: "hard 难活", build: "build 实现", chore: "chore 杂活", review: "review 审阅", look: "look 看样子" },
+    roleNames: { conductor: "指挥", hard: "难活", build: "实现", chore: "杂活", review: "审阅", look: "看样子" },
     roleDesc: { conductor: "带队：拆任务、派人、验收、向你报告", hard: "要想清楚的改动，跨好几个文件", build: "照说明写代码、跑测试",
       chore: "改文案、挪文件、补小测试", review: "读别人的改动，挑问题，不改代码", look: "截图、看界面、对照设计" },
     unsetRole: "未设置：用指挥的程序", isDefault: "（默认）", defaultIs: (x) => `默认 ${x}`, defaultUnset: "默认未设置",
@@ -297,6 +302,9 @@ const STR = {
     saidAnswerTip: (q, time) => `Your answer to ${q} on the board (${time})`,
     saidMore: (n) => `${n} older entries: run ens said to see all`,
     deliverable: "Result", deliverableTip: (open, time) => `How to open it: ${open}\nRecorded ${time}`,
+    ticketSystem: "Ticket system", ticketSystemTip: "Tasks are linked to tickets in this system. Run ens tickets to see their states and disagreements",
+    answerElsewhere: (where) => `Answer this in ${where}; the answer is recorded here automatically`,
+    taskTicketsTip: (ids) => `Tickets: ${ids.join(", ")}`,
     headRightNarrow: (k) => plural(k, "post", "posts"),
     staleRead: (n) => `Can't read the latest records. Showing what was here ${n} min ago.`,
     refs: "References", moreRefs: "Show more", noTask: "No task", visit: "Open URL",
@@ -331,7 +339,7 @@ const STR = {
     recoverConductor: (cwd) => `Take over by starting an agent in ${cwd} and running the Ensemble command (ens new).`,
     endWithoutConductor: (id) => `The user can end it with ens end --user --dismiss-all -e ${id}.`,
     conductorBack: "Scribe: A conductor is back",
-    unreadForIt: (n) => `${plural(n, "post", "posts")} for it ${n === 1 ? "is" : "are"} unread`, readAll: "Has read everything on the board", noTask: "No task yet",
+    unreadForIt: (n) => `${plural(n, "post", "posts")} for it ${n === 1 ? "is" : "are"} unread`, readAll: "Has read everything on the board",
     trustTitle: (n) => `${n} hasn't started yet: it's asking whether to trust this folder`,
     trustYes: "Trust and continue", trustNo: "Don't trust", trustNoAgain: (n) => `Click again: ${n} will quit`, trustTerm: "Or choose in its terminal",
     trustWsCwd: "this ensemble's working folder", trustWsTree: "the separate workspace ens made for it", trustOther: "another folder",
@@ -343,14 +351,13 @@ const STR = {
     lastPost: (n) => `Last post: #${n}`, neverPosted: "Never posted",
     unreadChip: (n) => `${n} unread`, leftFold: (n) => `Left · ${n}`,
     leftRow: (n) => `Left. Last post: #${n}`, left: "Left",
-    noMembers: "No members yet. They'll show up here once the conductor adds them.",
     cardTip: (name) => `Click to open ${name}'s terminal here`,
     hoverFind: (name) => `Show only posts involving ${name}`, hoverTerm: "Go to its tab",
     board: "Board", boardFiltered: (m, k) => `Board · ${m} of ${plural(k, "post", "posts")}`,
     onlyMember: (name) => `Only ${name}`, onlyTask: (id) => `Only ${id}`, onlyNeeds: "Only what's waiting for you",
     everyone: "everyone", you: "you",
     qTag: (q) => `Question ${q}`, qAnsweredTag: (q) => `Question ${q} · answered`, qWithdrawnTag: (q) => `Question ${q} · withdrawn`, aTag: (q) => `Answer ${q}`,
-    options: (list) => `Options: ${list.join(" / ")}`, viaNote: (v) => `Recorded from chat by ${v}`,
+    options: (list) => `Options: ${list.join(" / ")}`, optionsHead: "Options:", viaNote: (v) => `Recorded from chat by ${v}`,
     enterEvent: (name, task) => `${name} joined${task ? ` to work on ${task}` : ""}`,
     passEvent: (label) => `${label} passed the conductor's check`, passOpened: (line, opened) => `${line} · opened: ${opened.replace(/\s+/g, " ")}`, openedTip: (opened) => `What the conductor said it opened when accepting: ${opened}`, leaveEvent: (name) => `${name} left`,
     fine: "Fine · the ensemble has ended",
@@ -405,8 +412,11 @@ const STR = {
     statusQuestions: (n) => plural(n, "question", "questions") + " for you", statusApproval: (n) => `${n} ${n === 1 ? "needs" : "need"} your input`,
     statusNormal: (n, m) => `Ensemble: ${plural(n, "member", "members")}, ${m} working`, statusUnread: (k) => `Conductor has ${k} unread`,
     statusMore: (n) => `${plural(n, "more ensemble", "more ensembles")}`, statusTip: "Open the ensemble board", tabName: (title) => `Ensemble · ${title}`, spaceTab: "Ensemble",
-    pageOverview: "Overview", pageActivity: "Activity", goal: "Goal", latestAsk: (text) => `Latest request: ${text}`, goalTip: (done, out) => `Done when: ${done}\nLeft out: ${out}`,
-    whoWorks: "Who is working", conductorRow: "Conductor", shiftSince: (n, since) => `shift ${n} · since ${since}`, shiftJust: (n) => `shift ${n}, just started`, since: (when) => `since ${when}`,
+    pageOverview: "Overview", pageActivity: "Activity", goal: "Goal", goalLine: (g) => `Goal: ${g}`, latestAsk: (text) => `Latest request: ${text}`, goalTip: (done, out) => `Done when: ${done}\nLeft out: ${out}`,
+    whoWorks: "Who is working", conductorRow: "Conductor",
+    who: { conductor: "Conductor", user: "You", Scribe: "Scribe", 场记: "Scribe" },
+    condState: { working: "working", blocked: "waiting for you", done: "finished its turn", idle: "idle", gone: "terminal gone" },
+    saidAgree: (line) => `Agreed to leave out: ${line}`, saidDecline: (line) => `Did not agree to leave out: ${line}`, shiftSince: (n, since) => `shift ${n} · since ${since}`, shiftJust: (n) => `shift ${n}, just started`,
     shiftBtn: "Shift change", goTerm: "Terminal", shiftHead: (n) => `Shift change: shift ${n} writes a handoff summary, shift ${n + 1} continues in a new conversation`, nextUses: "Next shift uses", sameAsNow: (p) => `Same as now${p ? ` (${p})` : ""}`,
     otherLater: "Another agent: ens cannot do that yet; this version starts a new conversation of the same program", cancel: "Cancel", startShift: "Start shift change", shiftSending: "Arranging the shift change…",
     shiftQueued: "Arranged: the conductor gets a new conversation after this turn", shiftFailed: (why) => `Not changed: ${why}`, noConductorProg: "The conductor's program is unknown",
@@ -416,8 +426,8 @@ const STR = {
     feedFocus: "To read", feedAll: (n) => `All ${n}`, feedFocusTip: "Shows in full only what you must decide, the conductor's reports to you, posts that need a person, and returns; the rest is folded into one line",
     foldMembers: (n) => `${n} ${n === 1 ? "post" : "posts"} between members`, foldAccepted: (n) => `${n} ${n === 1 ? "task" : "tasks"} accepted`, foldScribe: (n) => `${n} scribe ${n === 1 ? "note" : "notes"}`, foldLeft: (n) => `${n} left`,
     foldShift: (n) => `${n} conductor shift ${n === 1 ? "change" : "changes"}`, foldOther: (n) => `${n} more`, foldSpan: (a, b) => a === b ? a : `${a} to ${b}`, openOriginal: "Original",
-    dAgent: "Agent", dContext: "Conversation length", dTurns: "Turns", dWorkspace: "Workspace", dShared: "Shares the conductor's folder", dOwnTree: (b) => `Own worktree · branch ${b}`,
-    dGoTerm: "Go to its terminal", dBrief: "Brief", dHistory: "History", dClose: "Close", dNoTask: "No task now",
+    dAgent: "Program", dContext: "Conversation length", ctxOfWindow: (a, b, p) => `${a} of ${b} tokens, ${p}% of the window`, ctxTokens: (a) => `${a} tokens`, dTurns: "Turns", dWorkspace: "Workspace", dShared: "Shares the conductor's folder", dOwnTree: (b) => `Own worktree · branch ${b}`,
+    dGoTerm: "Go to its terminal", termGone: (n) => `${n}'s terminal is gone; it can't be opened`, chipTip: (x) => `${x}\nClick to go to its terminal`, openDetail: "Open the member's details", detailBtn: "Details ›", sideBack: "‹ Back", dBrief: "Brief", dHistory: "History", dClose: "Close", dNoTask: "No task now",
     dDiffers: (now, role, setting) => `This member uses ${now}; the ${role} role is set to ${setting} in this ensemble. The conductor chose it when adding the member.`, dTurnsText: (n) => `${n} ${n === 1 ? "turn" : "turns"}`,
     settings: "Settings", setThis: (id) => `This ensemble ${id}`, setDefault: "New ensembles", team: "Team", teamSub: "Which agent and model each role uses by default",
     roleNames: { conductor: "Conductor", hard: "hard", build: "build", chore: "chore", review: "review", look: "look" },
@@ -561,6 +571,13 @@ function sizeText(size) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// 一个回答选项分成短名字和说明：在第一个冒号处分开（名字不超过 40 个字时）；没有冒号就整句当名字
+function splitOption(text) {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  const m = /^(.{1,40}?)\s*[：:]\s*(.+)$/.exec(s);
+  return m ? [m[1], m[2]] : [s, ""];
 }
 
 function stripLead(text) {
@@ -827,6 +844,7 @@ export default class EnsembleBoard extends View {
       await this.readEnvLang();
       await this.reload();
       if (props()?.space && !checking()) this.loadStart(cx);
+      if (props()?.space && !checking()) this.nameOwnPane();
       if (this.dir && props()?.role !== "status" && !checking()) this.refreshScoreProvider(cx);
       this.publishView(cx); // 每次读完数据也写一次概况：看板 tab 不在前台时不会重画，入口上的件数只能靠这里更新
       cx.notify();
@@ -841,6 +859,7 @@ export default class EnsembleBoard extends View {
           this.refreshScoreProvider(cx);
         }
         this.publishView(cx);
+        if (props()?.space) this.nameOwnPane(); // 第一次时面板可能还不在 panes() 里；起过名字后它什么都不做
         cx.notify();
       }
     });
@@ -1272,6 +1291,22 @@ export default class EnsembleBoard extends View {
     if (terminal) run("terminal.peek", { terminal });
   }
 
+  // 去一位成员（或指挥）的终端，用户点一下就到：终端在某个面板里时聚焦那个面板；成员大多在后台运行、没有面板，
+  // 这时像信任提示那样用 terminal.peek 浮出来看（pane.focus 对没有面板的终端会报「no such pane」）；
+  // 终端已经不在了，就在看板上写一句，不调 Herdr 的命令。
+  goTerminal(name, terminal, cx) {
+    this.termNote = null;
+    const info = terminal ? this.liveTerminals().find((x) => x.address === terminal) : null;
+    if (!terminal || !info || (info.state && info.state !== "live")) {
+      this.termNote = { name, text: W.termGone(name === "conductor" ? W.conductorRow : name) };
+    } else if (panes().some((p) => p.terminal === terminal)) {
+      run("pane.focus", { terminal });
+    } else {
+      this.peek(terminal);
+    }
+    cx?.notify();
+  }
+
   setFilter(kind, value) {
     this.refLimit = 0;
     this.closeLookup();
@@ -1361,6 +1396,38 @@ export default class EnsembleBoard extends View {
       return;
     }
     run("tab.new", { space: space.id, name: legacy + suffix, mod: "ensemble", props: { ensemble: id, state_dir: this.root }, focus: true });
+  }
+
+  // 面板头默认写 mod 的名字「ensemble」：Space 的合奏 tab 第一次打开时，把自己的面板改名成界面语言的「合奏」。
+  // 有人起过名字的不动。
+  nameOwnPane() {
+    const tab = this.spaceTabOf(props().space);
+    const pane = tab && panes().find((p) => p.mod === "ensemble" && p.tab === tab.id);
+    if (pane && !pane.name) run("pane.rename", { pane: pane.pane, name: W.spaceTab });
+  }
+
+  // 设置面板和成员详情放在哪：面板够宽（900 点起）时放在页面右边、并排，页面照常看得见，
+  // 自己的宽度按读长文合适的 520 到 720 点、页面至少留 440 点；不够宽时占满整个看板，顶上一行「返回」。
+  // 不用绝对定位盖在页面上：真窗口里绝对定位的面板跑到了左边、后面的页面整个不见了（12-17 用户截图）。
+  sideWidth() {
+    const w = this.size.width;
+    return w >= 900 ? Math.max(520, Math.min(720, w - 440)) : null;
+  }
+
+  withSide(t, page, side) {
+    if (!side) return v_flex().flex_1().min_h(0).overflow_hidden().child(page);
+    const w = this.sideWidth();
+    if (w == null) return v_flex().flex_1().min_h(0).overflow_hidden().child(side);
+    return h_flex().flex_1().min_h(0).overflow_hidden().items_start()
+      .child(v_flex().flex_1().min_w(0).h_full().child(page))
+      .child(v_flex().flex_none().w(w).h_full().border_l(1).border_color(t.border).child(side));
+  }
+
+  // 窄的时候面板占满看板：顶上一行「‹ 返回」，点了关掉面板
+  backRow(t, close) {
+    if (this.sideWidth() != null) return div();
+    return div().id("side-back").text_size(12.5).text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((e, cx) => { close(); cx.notify(); }).child(W.sideBack);
   }
 
   // 命令面板入口：去当前 Space 的合奏 tab；没有就在这个 Space 开一个（开始页或这个 Space 进行中的那场由 tab 自己决定）
@@ -1475,9 +1542,7 @@ export default class EnsembleBoard extends View {
     col.child(this.startHistory(t));
     const page = v_flex().id("start-page").flex_1().min_h(0).px(24).pt(narrow ? 24 : 46).pb(24).items_center()
       .overflow_y_scrollbar().mode("always").bg(t.background).child(col);
-    const body = v_flex().flex_1().min_h(0).relative().overflow_hidden().child(page)
-      .child(this.settingsOpen ? this.settingsPanel(t, narrow) : div());
-    return root.child(body);
+    return root.child(this.withSide(t, page, this.settingsOpen ? this.settingsPanel(t, narrow) : null));
   }
 
   startConductorMenu(t) {
@@ -1547,7 +1612,7 @@ export default class EnsembleBoard extends View {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(when));
     };
     const head = (text, n) => h_flex().mt(14).mb(6).gap(8).text_size(11.5).font_medium().text_color(t.dim).child(text).child(String(n));
-    const box = v_flex().id("start-history").w_full().max_w(640).mt(24);
+    const box = v_flex().id("start-history").w_full().max_w(640).mt(8);
     box.child(head(W.startRunning, running.length));
     if (running.length) box.children(running.map(row));
     else box.child(div().px(8).py(4).text_size(11.5).text_color(t.dim).child(W.startNoneRunning));
@@ -1883,14 +1948,25 @@ export default class EnsembleBoard extends View {
     } catch { /* 当没有 */ }
   }
 
+  // 界面里称呼一个发帖人：指挥、场记、你用界面语言的称呼，成员用名字
+  whoName(name) {
+    return W.who?.[name] ?? name;
+  }
+
   // 问题卡片：问题、选项按钮、输入框和发送按钮
   questionCard(t, { p, last }) {
     const dir = this.dir, previous = this.displayedAnswer = last?.seq ?? 0;
     const age_ = ago(p.time);
     const body = TextView.markdown(`q-${p.q}-body`, this.markdownOf(p.text)).raw_html(false).selectable(true).scrollable(false);
-    const options = (p.options ?? []).map((o, i) => div().flex().id(`qo-${p.q}-${i}`).h(26).px(10).rounded(6).items_center().text_size(12)
-      .bg(t.raised).border(1).border_color(t.border).text_color(t.foreground)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((e, cx) => this.sendAnswer(p.q, o, cx, previous, dir)).child(o));
+    // 选项：短名字一行，后面的说明换行写在下面、颜色淡一级；整行都能点，文字一律换行，不在面板边上截断
+    const options = (p.options ?? []).map((o, i) => {
+      const [label, desc] = splitOption(o);
+      return v_flex().id(`qo-${p.q}-${i}`).w_full().px(10).py(6).gap(2).rounded(6)
+        .bg(t.raised).border(1).border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((e, cx) => this.sendAnswer(p.q, o, cx, previous, dir))
+        .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(label))
+        .child(desc ? div().text_size(11.5).text_color(t.muted).child(desc) : div());
+    });
     const empty = !(this.answerInput.value() ?? "").trim();
     const send = div().flex().id(`qs-${p.q}`).h(32).px(12).rounded(8).flex_none().items_center().text_size(12).font_medium()
       .bg(t.solid).text_color(t.solid_foreground)
@@ -1901,11 +1977,20 @@ export default class EnsembleBoard extends View {
       .border_color(this.typing ? t.accent : t.border).bg(t.background).cursor_text()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(Input.new(this.answerInput).h_full().text_size(12).text_color(t.foreground));
-    return v_flex().gap(6).px(10).py(8).max_w(880)
-      .child(div().text_size(11.5).text_color(t.muted).child(W.asked(p.agent, p.q, age_)))
-      .child(div().text_size(12.5).text_color(t.foreground).child(body))
+    // 问在工单系统里的问题：只在那里回答（Q-44），这里不给选项和输入框，只说去哪答
+    const where = p.ticket_question?.where;
+    if (where) {
+      return v_flex().gap(8).w_full()
+        .child(div().text_size(11.5).text_color(t.dim).child(W.asked(this.whoName(p.agent), p.q, age_)))
+        .child(div().text_size(13).text_color(t.foreground).child(body))
+        .child((p.options ?? []).length ? div().text_size(12).text_color(t.muted).child(p.options.map(splitOption).map(([l]) => l).join(" / ")) : div())
+        .child(div().text_size(12).text_color(t.blocked).child(W.answerElsewhere(where[this.lang] ?? where.zh ?? where.en ?? "")));
+    }
+    return v_flex().gap(8).w_full()
+      .child(div().text_size(11.5).text_color(t.dim).child(W.asked(this.whoName(p.agent), p.q, age_)))
+      .child(div().text_size(13).text_color(t.foreground).child(body))
       .child(last ? div().text_size(12).text_color(t.muted).child(W.currentAnswer(last.text)) : div())
-      .child(options.length ? h_flex().gap(6).flex_wrap().children(options) : div())
+      .child(options.length ? v_flex().w_full().gap(6).children(options) : div())
       .child(h_flex().gap(8).items_center().child(box).child(send))
       .child(this.drafts[p.q]?.message ? div().text_size(11.5).text_color(t.blocked).child(this.drafts[p.q].message) : div());
   }
@@ -2055,7 +2140,8 @@ export default class EnsembleBoard extends View {
       if (this.editing === p.q) continue; // 点了「改答案」：它回到上面的提示区
       const first = stripLead(last.text).split("\n")[0].slice(0, 80);
       const text = last.via ? W.answeredChat(p.q, first, last.via, p.agent) : W.answeredLine(p.q, first, p.agent);
-      const edit = () => this.editAnswer(p.q, last);
+      // 工单系统里答的问题不在这里改答案（Q-44）
+      const edit = p.ticket_question ? null : () => this.editAnswer(p.q, last);
       items.push({ key: last.pending ? `answer:${p.q}:pending` : `answer:${p.q}:${last.seq}`, text,
         at: last.pending ? new Date(this.pendingAnswers[p.q]?.at ?? Date.now()) : parseTime(last.time),
         pending: Boolean(last.pending), forceSeen: Boolean(last.pending), edit,
@@ -2227,7 +2313,7 @@ export default class EnsembleBoard extends View {
       if (item === expanded) { qRows.push(this.questionCard(t, item)); continue; }
       const first = stripLead(p.text).split("\n")[0].slice(0, 80);
       const go = () => this.editAnswer(p.q);
-      qRows.push(line(`q-${p.q}`, W.askedLine(p.agent, p.q, first), null, actBtn(`q-${p.q}-b`, W.answerBtn, go), go));
+      qRows.push(line(`q-${p.q}`, W.askedLine(this.whoName(p.agent), p.q, first), null, actBtn(`q-${p.q}-b`, W.answerBtn, go), go));
     }
     const rows = shown.map((it) => line(it.id, it.text, it.at, actBtn(`${it.id}-b`, it.button, it.act), it.act));
     if (items.length > 4) {
@@ -2236,12 +2322,11 @@ export default class EnsembleBoard extends View {
     }
     const total = items.length + trusts.length + cards.length;
     // 没有问题卡片时高度是算得出来的（26 加每行 30），写成明确值并加 transition，出现、消失、多一行少一行时下面的内容滑过去
-    const fixedH = expanded || trusts.length ? null : 26 + 30 * (qRows.length + shown.length) + (items.length > 4 ? 26 : 0) + 2;
-    return v_flex().id("attention").flex_none().mx(10).mt(10).rounded(8).border(1)
+    const fixedH = expanded || trusts.length ? null : 18 + 38 * (qRows.length + shown.length) + (items.length > 4 ? 34 : 0);
+    // 和概览的其他块同一条左边：左边一道红线标出这一块，不加底色和外框，内容最清楚但不是页面上最重的东西
+    return v_flex().id("attention").flex_none().w_full().gap(8).pl(12).border_l(2).border_color(t.blocked)
       .when(fixedH != null, (el) => el.h(fixedH).overflow_hidden().transition("height", 160))
-      .border_color(t.blocked + "55").bg(t.blocked + "14")
-      .child(h_flex().h(26).px(10).items_center().text_size(11.5).font_medium().text_color(t.blocked)
-        .child(div().flex_1().min_w(0).truncate().child(W.waitingTitle(total))).child(this.allButton(t)))
+      .child(div().text_size(12.5).font_semibold().text_color(t.blocked).child(W.waitingTitle(total)))
       .children(qRows).children(trusts.map((x) => this.trustCard(t, x))).children(rows);
   }
 
@@ -2273,12 +2358,15 @@ export default class EnsembleBoard extends View {
   taskRow(t, k) {
     const picked = this.filter?.kind === "task" && this.filter.value === k.id;
     const waiting = k.state === "dropped" ? [] : (k.blocked_by ?? []).filter((id) => !["accepted", "dropped"].includes(this.taskById(id)?.state));
+    const ticketIds = Array.isArray(k.tickets) ? k.tickets.map(String) : [];
+    const tip = ticketIds.length ? `${this.taskTip(k)}\n${W.taskTicketsTip(ticketIds)}` : this.taskTip(k);
     return h_flex().id(`t-${k.id}`).h(28).px(8).gap(7).rounded(7).items_center().flex_none().cursor_pointer()
-      .bg(picked ? t.selected : t.chrome).hover((s) => s.bg(t.hover)).tooltip(this.taskTip(k))
+      .bg(picked ? t.selected : t.chrome).hover((s) => s.bg(t.hover)).tooltip(tip)
       .on_click((e, cx) => { this.setFilter("task", k.id); cx.notify(); })
       .child(this.taskGlyph(t, k.state))
       .child(div().w(36).flex_none().text_size(11).font_medium().text_color(t.dim).child(k.id))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(k.state === "accepted" || k.state === "dropped" ? t.muted : t.foreground).child(k.title))
+      .child(ticketIds.length ? div().text_size(11).text_color(t.dim).flex_none().child(ticketIds.length > 1 ? `${ticketIds[0]} +${ticketIds.length - 1}` : ticketIds[0]) : div())
       .child(waiting.length ? div().text_size(11).text_color(t.dim).flex_none().child(W.waitsFor(waiting)) : div())
       .child(div().text_size(11).text_color(t.dim).flex_none().child(k.owner ?? W.unassigned))
       .child(k.state === "reported" ? this.chip(t, W.rowToCheck, t.accent) : k.state === "returned" ? this.chip(t, W.state.returned, t.ansi3) : div());
@@ -2775,7 +2863,7 @@ export default class EnsembleBoard extends View {
       if (asking) return div().text_size(12).text_color(t.foreground).child(W.you);
       const unread = (this.members[n]?.last_read_seq ?? 0) < p.seq;
       return h_flex().gap(4).items_center().tooltip(unread ? W.unreadTip(n) : "")
-        .child(div().text_size(12).text_color(unread ? t.foreground : t.dim).child(n === "all" ? W.everyone : n))
+        .child(div().text_size(12).text_color(unread ? t.foreground : t.dim).child(n === "all" ? W.everyone : this.whoName(n)))
         .child(unread ? div().size(5).rounded_full().bg(t.accent) : div());
     });
     const face = answering ? div().size(14).flex_none().rounded_full().border(1.5).border_color(t.accent) : null; // 14 像素的乐器头像认不出是什么，不画；只有「你」的回答画一个空心圆
@@ -2784,7 +2872,7 @@ export default class EnsembleBoard extends View {
       .child(div().id(`pa-${p.seq}`).text_size(12).font_semibold().cursor_pointer().hover((s) => s.bg(t.hover)).rounded(3)
         .text_color(mine ? t.accent : scribe ? t.muted : t.foreground)
         .tooltip(scribe ? W.scribeTip : "")
-        .on_click((e, cx) => { this.setFilter("member", p.agent); cx.notify(); }).child(answering ? W.you : p.agent))
+        .on_click((e, cx) => { this.setFilter("member", p.agent); cx.notify(); }).child(answering ? W.you : this.whoName(p.agent)))
       .child(answering && !targets.length ? div().text_size(11).text_color(t.dim).child("→") : div())
       .child(targets.length ? div().text_size(11).text_color(t.dim).child("→") : div())
       .children(targets)
@@ -2800,7 +2888,10 @@ export default class EnsembleBoard extends View {
       .when(hit, (el) => el.bg(t.selected).border_l(3).border_color(t.accent))
       .child(head).child(this.bodyView(t, p, body))
       .children(this.attachmentRows(t, p))
-      .child(asking && (p.options ?? []).length ? div().text_size(11.5).text_color(t.muted).child(W.options(p.options)) : div());
+      // 问题的选项：每个只写短名字，一行一个（说明在「等你处理的事」的卡片里，回答帖里有选中的全文）
+      .child(asking && (p.options ?? []).length ? v_flex().gap(1).text_size(11.5).text_color(t.muted)
+        .child(div().text_color(t.dim).child(W.optionsHead))
+        .children(p.options.map((o) => div().pl(8).child(`· ${splitOption(o)[0]}`))) : div());
   }
 
   // 帖子下面每个附件一行，点了用系统默认程序打开。只打开状态目录 notes/ 里的文件（路径是 ens 写的，但帖子文件谁都能改）。
@@ -3080,6 +3171,9 @@ export default class EnsembleBoard extends View {
     if (hidden && visible[0] === this.selectedPost) page.unshift(this.selectedPost);
     // 折叠：按时间顺序，连着的日常帖子（成员之间、验收、场记、离场、换班）合成一段，一段一行，原地展开
     const folding = plain && !this.feedAll && !this.lookup;
+    // 「要看的」里完整显示的帖子不到三条时，最近 10 条也不折：页面不会几乎是空的
+    const shownFull = folding ? page.filter((p) => !this.foldKind(p)).length : page.length;
+    const openFrom = folding && shownFull < 3 ? Math.max(0, page.length - 10) : page.length;
     let run = [];
     const flush = () => {
       if (!run.length) return;
@@ -3090,7 +3184,7 @@ export default class EnsembleBoard extends View {
     page.forEach((p) => {
       const d = String(p.time ?? "").slice(0, 10);
       if (d !== day) { flush(); day = d; rows.push(this.dateRow(t, dayLabel(d))); }
-      const kind = folding ? this.foldKind(p) : null;
+      const kind = folding && page.indexOf(p) < openFrom ? this.foldKind(p) : null;
       if (kind) { run.push([p, kind]); return; }
       flush();
       const entry = this.entryRow(t, p, first);
@@ -3197,9 +3291,13 @@ export default class EnsembleBoard extends View {
     const lastRequest = kept.filter((x) => x.kind === "request").at(-1);
     const entries = kept.filter((x) => x.kind !== "request" || x === lastRequest)
       .map((x) => ({ key: `#${x.n}`, kind: x.kind, text: x.quote, at: x.at, tip: W.saidTip(x.at, x.by) }));
+    // 用户答过的问题记成决定，只写用户的回答，不写问题原文；「不做的部分」那种问题写成「同意不做：…」
     for (const { p, last } of this.history?.questions.values() ?? []) {
-      if (last) entries.push({ key: p.q, kind: "decision", text: `${p.text.replace(/\s+/g, " ")} → ${last.text}`, at: last.time,
-        tip: W.saidAnswerTip(p.q, last.time) });
+      if (!last) continue;
+      const text = p.left_out != null
+        ? (last.text === p.options?.[0] ? W.saidAgree(p.left_out) : last.text === p.options?.[1] ? W.saidDecline(p.left_out) : last.text)
+        : last.text;
+      entries.push({ key: p.q, kind: "decision", text: String(text).replace(/\s+/g, " "), at: last.time, tip: W.saidAnswerTip(p.q, last.time) });
     }
     return entries.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   }
@@ -3217,14 +3315,15 @@ export default class EnsembleBoard extends View {
           .child(svg(`mods/workspace-chrome/chevron-${this.saidOpen ? "down" : "right"}.svg`).size(12).text_color(t.dim))
           .child(W.said))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(W.saidCount(said.length)))
+        // 收起时就是一行：太长用省略号，全文在悬停提示里和展开后
         .children(this.saidOpen ? [] : [div().flex_1().min_w(0).truncate().text_color(t.foreground).child(line(latest.text))]));
       if (this.saidOpen) {
         const shown = said.slice(-12);
         for (const x of shown) {
-          box.child(h_flex().id(`said-${x.key}`).gap(8).items_center().text_size(12).pl(16).tooltip(`${x.text}\n${x.tip}`)
+          box.child(h_flex().id(`said-${x.key}`).gap(8).items_start().text_size(12).pl(16).tooltip(`${x.text}\n${x.tip}`)
             .child(div().flex_none().text_color(x.kind === "correction" ? t.ansi3 : t.muted)
               .child(`${x.key} ${W.saidKinds[x.kind] ?? x.kind}`))
-            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(line(x.text))));
+            .child(div().flex_1().min_w(0).text_color(t.foreground).child(line(x.text))));
         }
         if (said.length > shown.length) {
           box.child(div().pl(16).text_size(11).text_color(t.dim).child(W.saidMore(said.length - shown.length)));
@@ -3242,6 +3341,17 @@ export default class EnsembleBoard extends View {
         .child(div().flex_none().text_color(t.muted).child(W.deliverable))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${line(d.where)} · ${line(d.state)}`)));
     }
+    const sys = this.ticketsLine(t);
+    if (sys) box.child(sys);
+  }
+
+  // 项目用的工单系统：ens 检测到时 ensemble.json 里有 tickets.system 和一行 label；没有就不画
+  ticketsLine(t) {
+    const sys = this.meta?.tickets;
+    if (!sys?.system || !sys.label) return null;
+    return h_flex().id("tickets-row").gap(8).items_center().text_size(12).tooltip(W.ticketSystemTip)
+      .child(div().flex_none().text_color(t.muted).child(W.ticketSystem))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(String(sys.label)));
   }
 
   conductorLossView(t) {
@@ -3326,14 +3436,13 @@ export default class EnsembleBoard extends View {
       .on_click((e, cx) => { this.tab = key; if (key === "feed" && !this.lookup) this.toBottom = true; cx.notify(); }).child(text);
     return h_flex().h(40).px(14).gap(6).items_center().flex_none().bg(t.chrome).border_b(1).border_color(t.border)
       .child(svg(`${ASSETS}ensemble.svg`).size(16).flex_none().text_color(t.muted))
-      .child(div().text_size(14).font_semibold().truncate().min_w(0).max_w(narrow ? 160 : 420).tooltip(this.meta?.title ?? "").child(this.meta?.title ?? ""))
       .child(ended ? this.chip(t, W.ended, t.dim) : div())
       .child(div().w(10).flex_none())
       .child(page("overview", W.pageOverview))
       .child(page("feed", W.pageActivity))
       .child(div().flex_1())
       .child(stale ? div().text_size(11).text_color(t.ansi3).truncate().min_w(0).tooltip(this.error ?? "").child(stale) : div())
-      .children(this.attentionView(t, true) ? [] : [this.allButton(t)])
+      .child(this.allButton(t))
       .child(div().flex().id("open-settings").h(26).px(8).flex_none().items_center().rounded(5).text_size(12).cursor_pointer()
         .bg(this.settingsOpen ? t.selected : t.chrome).text_color(this.settingsOpen ? t.foreground : t.muted)
         .hover((s) => s.bg(this.settingsOpen ? t.selected : t.hover).text_color(t.foreground))
@@ -3342,13 +3451,12 @@ export default class EnsembleBoard extends View {
   }
 
   overviewPage(t, narrow) {
-    const width = Math.max(200, Math.min(FEED_MAX, this.size.width - 28));
-    const col = v_flex().w_full().max_w(FEED_MAX).gap(16)
-      .child(this.goalBlock(t))
-      .child(this.attentionView(t, narrow) ?? div())
-      .child(this.whoBlock(t))
-      .child(this.taskLine(t, width))
-      .child(this.resultBlock(t) ?? div());
+    // 右边开着设置或成员详情时，页面只有剩下那一块宽
+    const side = (this.settingsOpen || this.detail) ? this.sideWidth() ?? 0 : 0;
+    const width = Math.max(200, Math.min(FEED_MAX, this.size.width - side - 28));
+    // 没有的块不留空位：只放实际要画的
+    const col = v_flex().w_full().max_w(FEED_MAX).gap(22)
+      .children([this.goalBlock(t), this.attentionView(t, narrow), this.whoBlock(t), this.taskLine(t, width), this.resultBlock(t), this.ticketsLine(t)].filter(Boolean));
     if (this.meta?.ended) col.child(this.stageView(t, "", W.endedNote, true));
     if (this.meta?.ended && props()?.space && !this.pinned) {
       col.child(div().id("start-new").text_size(12.5).text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.foreground))
@@ -3359,8 +3467,9 @@ export default class EnsembleBoard extends View {
       .bg(t.background).child(col);
   }
 
+  // 小节标题：比次要文字醒目（正文色、加粗），和下面的内容挨得近
   blockTitle(t, text) {
-    return div().text_size(11.5).font_medium().text_color(t.dim).child(text);
+    return div().text_size(12).font_semibold().text_color(t.foreground).child(text);
   }
 
   // 目标：一行目标；最近的要求和目标不同时多一行；ens new --fresh 开的合奏顶上一行写接着哪一场。
@@ -3375,16 +3484,21 @@ export default class EnsembleBoard extends View {
         .on_click(() => this.openBoardTab(previous, previous))
         .child(div().flex_none().child(W.previous)).child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(previous)));
     }
+    // 这一场的标题是页面的大标题（顶栏不再写，窄的时候在这里换行，不截断）；目标和标题不同时下面再写目标
+    const title = String(this.meta?.title ?? "").replace(/\s+/g, " ").trim();
+    const tip = scope ? W.goalTip(scope.done_when, scope.left_out) : title;
+    if (title) box.child(div().id("ens-title").text_size(15).font_semibold().text_color(t.foreground).tooltip(tip).child(title));
     if (!scope) {
       this.saidRows(t, box);
       return box;
     }
-    const goal = (scope.goal || scope.request || "").replace(/\s+/g, " ");
-    box.child(this.blockTitle(t, W.goal))
-      .child(div().id("goal-text").text_size(13.5).text_color(t.foreground).tooltip(W.goalTip(scope.done_when, scope.left_out)).child(goal));
+    const goal = (scope.goal || scope.request || "").replace(/\s+/g, " ").trim();
+    if (goal && goal !== title) {
+      box.child(div().id("goal-text").text_size(12.5).text_color(t.muted).tooltip(tip).child(W.goalLine(goal)));
+    }
     if (scope.request && scope.request.trim() !== (scope.goal || scope.request).trim()) {
       const when = scope.updated_at ? ` · ${clock(scope.updated_at)}` : "";
-      box.child(div().text_size(12).text_color(t.muted).truncate().tooltip(scope.request).child(W.latestAsk(scope.request.replace(/\s+/g, " ")) + when));
+      box.child(div().text_size(12).text_color(t.muted).tooltip(scope.request).child(W.latestAsk(scope.request.replace(/\s+/g, " ")) + when));
     }
     this.saidRows(t, box);
     return box;
@@ -3392,7 +3506,7 @@ export default class EnsembleBoard extends View {
 
   // 谁在干活：指挥一行，下面成员一行小块（状态点、名字、当前任务）；离场的折成「离场 N」
   whoBlock(t) {
-    const box = v_flex().gap(8).child(this.blockTitle(t, W.whoWorks)).child(this.conductorLine(t));
+    const box = v_flex().gap(6).child(this.blockTitle(t, W.whoWorks)).child(this.conductorLine(t));
     if (this.shiftMenu) box.child(this.shiftMenuView(t));
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
     const left = Object.entries(this.members).filter(([n, m]) => n !== "conductor" && m.dismissed);
@@ -3405,7 +3519,9 @@ export default class EnsembleBoard extends View {
         .child(W.leftN(left.length)));
     }
     if (!present.length && !left.length) chips.child(div().text_size(12).text_color(t.dim).child(W.noMembers));
-    return box.child(chips);
+    box.child(chips);
+    if (this.termNote) box.child(div().text_size(12).text_color(t.ansi3).child(this.termNote.text));
+    return box;
   }
 
   stateDot(t, st) {
@@ -3422,23 +3538,27 @@ export default class EnsembleBoard extends View {
     const age = since ? Date.now() - (parseTime(since)?.getTime() ?? 0) : -1;
     const fresh = n > 1 && age >= 0 && age < 5 * 60000; // 换班后 5 分钟内写「刚接班」
     const prog = String(m.conductor_program ?? "").replace(/-code$/, "");
-    const what = [prog, m.model].filter(Boolean).join(" · ");
-    const shift = fresh ? W.shiftJust(n) : n > 1 ? W.shiftSince(n, clock(since)) : since ? W.since(clock(since)) : "";
+    const what = [prog, m.model, m.effort].filter(Boolean).join(" · ");
+    const shift = fresh ? W.shiftJust(n) : since ? W.shiftSince(n, clock(since)) : "";
     const ended = Boolean(this.meta?.ended);
     const button = (id, text, act, enabled = true) => div().flex().id(id).h(24).px(8).flex_none().items_center().rounded(5).text_size(11.5)
       .text_color(enabled ? t.muted : t.dim).bg(this.shiftMenu && id === "shift-btn" ? t.selected : t.chrome)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((e, cx) => { act(cx); cx.notify(); }))
       .child(text);
-    return h_flex().id("conductor-line").h(32).px(10).gap(8).items_center().rounded(7).bg(t.surface).border(1).border_color(t.border)
-      .child(this.stateDot(t, st))
-      .child(div().flex_none().font_semibold().text_size(12.5).child(W.conductorRow))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted)
-        .child(h_flex().gap(4).child(what || "").child(what && shift ? "·" : "")
-          .child(div().text_color(fresh ? t.done : t.muted).child(shift))))
-      .children(ended ? [] : [
-        button("shift-btn", `${W.shiftBtn} ▾`, () => { this.shiftMenu = !this.shiftMenu; this.shiftNote = null; }, Boolean(m.terminal)),
-        button("conductor-term", `${W.goTerm} ›`, () => run("pane.focus", { terminal: m.terminal }), Boolean(m.terminal) && st !== "gone"),
-      ]);
+    // 两行：上面是谁、什么状态和两个按钮；下面是程序、模型、第几班，窄的时候换行，不截断
+    return v_flex().id("conductor-line").px(10).py(7).gap(3).rounded(7).bg(t.surface).border(1).border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(this.stateDot(t, st))
+        .child(div().flex_none().font_semibold().text_size(12.5).child(W.conductorRow))
+        .child(div().flex_none().text_size(11.5).text_color(st === "blocked" ? t.blocked : st === "working" ? t.working : t.dim).child(W.condState[st] ?? ""))
+        .child(div().flex_1())
+        .children(!ended && st !== "gone" && this.ctxInfo("conductor") ? [this.ctxBadge(t, "conductor")] : [])
+        .children(ended ? [] : [
+          button("shift-btn", `${W.shiftBtn} ▾`, () => { this.shiftMenu = !this.shiftMenu; this.shiftNote = null; }, Boolean(m.terminal)),
+          button("conductor-term", `${W.goTerm} ›`, (cx) => this.goTerminal("conductor", m.terminal, cx), Boolean(m.terminal) && st !== "gone"),
+        ]))
+      .child(div().pl(15).text_size(12).text_color(t.muted)
+        .child([what, shift].filter(Boolean).join(" · ")));
   }
 
   // 换班：下一班用哪个 agent。ens refresh 只能在同一个程序里开新对话，所以别的 agent 这一版只写明还不能选。
@@ -3481,21 +3601,56 @@ export default class EnsembleBoard extends View {
     });
   }
 
+  // 对话占窗口的百分比（context.json；指挥在顶层 conductor 下）。窗口大小或 token 数读不到、测量太久以前时返回 null，什么都不画，不猜。
+  // 颜色跟这位自己的两道提醒线（limit、limit2）走，和场记提醒的时机一致；线没有就不变色。
+  ctxInfo(name) {
+    const e = name === "conductor" ? this.context?.conductor : this.context?.members?.[name];
+    const tokens = e?.tokens, win = Number(e?.window);
+    if (typeof tokens !== "number" || !(win > 0)) return null;
+    const at = e.measured_at ? parseTime(e.measured_at) : null;
+    if (at && Date.now() - at.getTime() > 30 * 60000) return null;
+    const tone = e.limit2 && tokens > e.limit2 ? "hard" : e.limit && tokens > e.limit ? "warn" : null;
+    return { pct: Math.round(tokens / win * 100), tokens, win, tone };
+  }
+
+  // 进度条加数字：条是固定宽度的轨道，里面的填充按百分比；数字在右边，也是固定宽度（右对齐，「5%」「100%」都不挪条）。
+  // 悬停只出提示（token 数和窗口），不挪东西。宽度 wide 时用在成员详情里。
+  ctxBadge(t, name, wide = 0) {
+    const c = this.ctxInfo(name);
+    if (!c) return null;
+    const color = c.tone === "hard" ? t.blocked : c.tone === "warn" ? t.ansi3 : t.dim;
+    const track = wide || 34;
+    const fill = Math.min(track, Math.max(c.pct > 0 ? 2 : 0, Math.round(track * Math.min(c.pct, 100) / 100)));
+    const bar = div().w(track).h(wide ? 6 : 4).flex_none().rounded_full().bg(t.border)
+      .child(div().w(fill).h(wide ? 6 : 4).rounded_full().bg(color));
+    return h_flex().id(`ctx-${name}`).flex_none().gap(5).items_center()
+      .tooltip(`${W.dContext}: ${W.ctxOfWindow(W.num(c.tokens), W.num(c.win), c.pct)}`)
+      .child(bar)
+      .children(wide ? [] : [div().w(28).flex_none().text_size(11).text_color(color).when(c.tone, (el) => el.font_semibold()).child(`${c.pct}%`)]);
+  }
+
   memberChip(t, { name, m, st }) {
     const task = m.task ? this.taskById(m.task) : null;
     const gone = st === "gone";
     const doing = gone ? "" : task ? `${task.id} ${task.title}` : W.restingMember;
     const differs = Array.isArray(m.differs_from_setting) && m.differs_from_setting.length > 0;
     const open = this.detail === name;
-    return h_flex().id(`chip-${name}`).h(28).px(8).gap(6).items_center().rounded(6).max_w(300).cursor_pointer()
+    // 点小块去它的终端（最常用，一下就到）；右端「详情」打开成员详情，位置一直留着、平时淡色
+    return h_flex().id(`chip-${name}`).h(28).pl(8).pr(2).gap(6).items_center().rounded(6).max_w(320).cursor_pointer()
       .bg(open ? t.selected : st === "blocked" ? t.blocked + "26" : t.surface).border(1).border_color(open ? t.accent : t.border)
       .hover((s) => s.bg(open ? t.selected : t.hover))
-      .tooltip(task ? this.taskSentence(task) : name)
-      .on_click((e, cx) => { this.detail = open ? null : name; this.detailPage = "brief"; cx.notify(); })
+      .tooltip(gone ? W.termGone(name) : W.chipTip(task ? this.taskSentence(task) : name))
+      .on_click((e, cx) => this.goTerminal(name, m.terminal, cx))
       .child(this.stateDot(t, st))
       .child(div().flex_none().text_size(12).font_medium().text_color(gone ? t.dim : t.foreground).child(name))
       .child(differs ? div().flex_none().text_size(10).text_color(t.ansi3).tooltip(W.differs).child("◆") : div())
-      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(doing));
+      .children(gone || !this.ctxInfo(name) ? [] : [this.ctxBadge(t, name)])
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(doing))
+      .child(div().flex().id(`chip-detail-${name}`).flex_none().h(22).px(6).items_center().rounded(4).text_size(11)
+        .text_color(open ? t.foreground : t.dim).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+        .tooltip(W.openDetail)
+        .on_click((e, cx) => { cx.stop_propagation(); this.detail = open ? null : name; this.detailPage = "brief"; cx.notify(); })
+        .child(W.detailBtn));
   }
 
   // 任务行：一行小谱。演奏、分享两个按钮在右端、计数旁边，位置一直留着，平时透明，悬停时显现；谱号、音符、计数都不动。点行展开任务清单。
@@ -3553,12 +3708,12 @@ export default class EnsembleBoard extends View {
     const what = [m.agent, m.model, m.effort].filter(Boolean).join(" · ");
     const row = (label, value) => h_flex().gap(10).items_center().text_size(12)
       .child(div().w(76).flex_none().text_color(t.dim).child(label)).child(div().min_w(0).truncate().child(value));
-    const box = v_flex().id("detail").absolute().top(0).right(0).bottom(0).w(Math.min(380, Math.max(260, this.size.width * 0.45)))
-      .bg(t.chrome).border_l(1).border_color(t.border).p(12).gap(10).overflow_y_scrollbar().mode("always")
+    const box = v_flex().id("detail").size_full().bg(t.chrome).p(14).gap(10).overflow_y_scrollbar().mode("always")
+      .child(this.backRow(t, () => { this.detail = null; }))
       .child(h_flex().gap(8).items_center()
         .child(this.stateDot(t, st))
         .child(div().font_semibold().text_size(13.5).child(name))
-        .child(div().text_size(11.5).text_color(t.dim).child(m.member_role ?? ""))
+        .child(div().text_size(11.5).text_color(t.dim).child(W.roleNames[m.member_role] ?? m.member_role ?? ""))
         .child(div().flex_1())
         .child(div().flex().id("detail-close").size(22).items_center().justify_center().rounded(5).cursor_pointer().tooltip(W.dClose)
           .hover((s) => s.bg(t.hover)).on_click((e, cx) => { this.detail = null; cx.notify(); })
@@ -3572,17 +3727,22 @@ export default class EnsembleBoard extends View {
     }
     box.child(row(W.dAgent, what || "-"));
     const ctx = this.context?.members?.[name];
+    // 对话长度对照的是模型的窗口大小（context.json 的 window），不是场记的提醒线；窗口不知道时只写 token 数
     if (typeof ctx?.tokens === "number") {
-      const limit = Number("limit" in ctx ? ctx.limit : this.context?.limit) || 0;
-      box.child(row(W.dContext, limit > 0 ? `${Math.round(ctx.tokens / limit * 100)}%` : W.num(ctx.tokens)));
+      const win = Number(ctx.window) || 0;
+      box.child(row(W.dContext, win > 0 ? W.ctxOfWindow(W.num(ctx.tokens), W.num(win), Math.round(ctx.tokens / win * 100)) : W.ctxTokens(W.num(ctx.tokens))));
+      // 窗口读得到、测量不太旧时，文字行下面画一条宽的进度条（同样的颜色规则）；读不到就只有上面的文字
+      const bar = this.ctxInfo(name);
+      if (bar && st !== "gone") box.child(h_flex().gap(10).items_center().child(div().w(76).flex_none()).child(this.ctxBadge(t, name, 150)));
     }
     const a = this.agentOf(m);
     if (a?.turn != null) box.child(row(W.dTurns, W.dTurnsText(a.turn)));
     box.child(row(W.dWorkspace, m.branch ? W.dOwnTree(m.branch) : W.dShared));
     if (m.terminal && st !== "gone") {
       box.child(div().id("detail-term").text_size(12).text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click(() => run("pane.focus", { terminal: m.terminal })).child(`${W.dGoTerm} ›`));
+        .on_click((e, cx) => this.goTerminal(name, m.terminal, cx)).child(`${W.dGoTerm} ›`));
     }
+    if (this.termNote?.name === name) box.child(div().text_size(12).text_color(t.ansi3).child(this.termNote.text));
     const page = this.detailPage ?? "brief";
     const tab = (key, text) => div().flex().id(`dpage-${key}`).h(26).px(8).items_center().text_size(12).cursor_pointer()
       .text_color(page === key ? t.foreground : t.muted).border_b(2).border_color(page === key ? t.accent : t.chrome)
@@ -3591,8 +3751,12 @@ export default class EnsembleBoard extends View {
     if (!task) return box.child(div().text_size(12).text_color(t.dim).child(W.dNoTask));
     if (page === "brief") {
       const brief = task.brief_seq ? this.posts.find((p) => p.seq === task.brief_seq) : null;
-      box.child(div().text_size(12).font_medium().child(`${task.id} ${task.title}`));
-      if (brief) box.child(this.bodyView(t, brief, stripLead(brief.text), true));
+      // 任务说明第一段常常就是标题那句话：这时不再单写标题行，只在说明前面写任务号
+      const text = brief ? stripLead(brief.text) : "";
+      const flat = (x) => String(x ?? "").replace(/\[(E-\d+)\]\([^)]*\)/g, "$1").replace(/^E-\d+\s*[:：]?\s*/, "").replace(/\s+/g, "").replace(/[。.]$/, "");
+      const repeats = brief && flat(text.split(/\n\s*\n/)[0]).startsWith(flat(task.title));
+      box.child(div().text_size(12).font_medium().child(repeats ? task.id : `${task.id} ${task.title}`));
+      if (brief) box.child(this.bodyView(t, brief, text, true));
     } else {
       const related = this.posts.filter((p) => p.task === task.id);
       for (const p of related) {
@@ -3676,9 +3840,8 @@ export default class EnsembleBoard extends View {
   }
 
   settingsPanel(t, narrow) {
-    const width = narrow ? this.size.width : Math.min(440, Math.max(320, this.size.width * 0.5));
-    const box = v_flex().id("settings").absolute().top(0).right(0).bottom(0).w(width).bg(t.chrome).border_l(1).border_color(t.border)
-      .p(14).gap(14).overflow_y_scrollbar().mode("always");
+    const box = v_flex().id("settings").size_full().bg(t.chrome).p(14).gap(14).overflow_y_scrollbar().mode("always")
+      .child(this.backRow(t, () => { this.settingsOpen = false; }));
     const layer = this.settingsLayer ?? (this.dir ? "ensemble" : "default");
     const seg = (key, text) => div().flex().id(`layer-${key}`).h(26).px(10).items_center().rounded(5).text_size(12).cursor_pointer()
       .bg(layer === key ? t.selected : t.chrome).text_color(layer === key ? t.foreground : t.muted).hover((s) => s.bg(layer === key ? t.selected : t.hover))
@@ -3924,9 +4087,8 @@ export default class EnsembleBoard extends View {
     const narrow = this.size.width < NARROW;
     // 一栏：顶栏（标题、概览 / 动态），下面是选中的那一页；成员详情盖在看板右半边
     const page = this.tab === "feed" ? this.feedView(t, narrow) : this.overviewPage(t, narrow);
-    const body = v_flex().flex_1().min_h(0).relative().overflow_hidden().child(page)
-      .child(this.detail ? this.detailPanel(t) ?? div() : div())
-      .child(this.settingsOpen ? this.settingsPanel(t, narrow) : div());
+    const side = this.settingsOpen ? this.settingsPanel(t, narrow) : this.detail ? this.detailPanel(t) : null;
+    const body = this.withSide(t, page, side);
     return root.child(this.pinnedBar(t) ?? div()).child(this.topBar(t, narrow)).child(this.conductorLossView(t) ?? div()).child(body);
   }
 }

@@ -39,7 +39,7 @@ def _original_brief(name: str, task: dict, posts: list[dict]) -> str:
 
 def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None, effort: str | None = None,
            agent: str | None = None, note: bool = True, task_id: str | None = None,
-           brief: str | None = None, role: str | None = None) -> tuple[str, dict | None]:
+           brief: "str | Callable[[], str] | None" = None, role: str | None = None) -> tuple[str, dict | None]:
     """返回 (要打印的话, 新成员的名册记录)。第一次运行只请求交接说明，记录是 None。"""
     if name == CONDUCTOR:
         raise EnsembleError(msg("rotate_conductor"))
@@ -56,7 +56,7 @@ def rotate(e: Ensemble, who: str, hc: Hc, name: str, *, model: str | None = None
         raise EnsembleError(msg("brief_needs_task"))
     if task_id:
         task = ops._open_task(e.tasks(), task_id)
-        brief = task["title"] if brief is None else brief.strip()
+        brief = task["title"] if brief is None else (brief() if callable(brief) else brief).strip()
         if not brief:
             raise EnsembleError(msg("empty_brief"))
     posts = e.posts()

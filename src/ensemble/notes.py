@@ -16,7 +16,12 @@ from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError
 
 FOLDER = "notes"
-MAX_BYTES = 1024 * 1024
+# One attachment may be this big: the evidence bundles of a game ensemble reached 38 MB.
+MAX_BYTES = 40 * 1024 * 1024
+# All attachments of one ensemble together, so they cannot fill the disk. Nothing removes them.
+MAX_TOTAL_BYTES = 500 * 1024 * 1024
+# Bytes read from the start of a file to tell whether it is binary.
+HEAD_BYTES = 4096
 # Characters of attachment text `ens show --attach` prints in one call.
 SHOW_CHARS = 12000
 
@@ -82,7 +87,8 @@ def _roots(e: Ensemble, who: str) -> list[Path]:
 
 
 def check(e: Ensemble, who: str, files: list[str] | None) -> list[Path]:
-    """Resolve and check the files to attach before anything is posted."""
+    """Resolve and check the files to attach before anything is posted. Refuses a file over
+    MAX_BYTES, and a set of files that would take the notes folder past MAX_TOTAL_BYTES."""
     sources = []
     for raw in files or []:
         path = Path(os.path.realpath(os.path.expanduser(raw)))
@@ -95,7 +101,21 @@ def check(e: Ensemble, who: str, files: list[str] | None) -> list[Path]:
         if not any(path.is_relative_to(root) for root in roots):
             raise EnsembleError(msg("attach_outside", raw, msg("separator").join(str(r) for r in roots)))
         sources.append(path)
+    if sources:
+        held = _held(e)
+        incoming = sum(path.stat().st_size for path in sources)
+        if held + incoming > MAX_TOTAL_BYTES:
+            raise EnsembleError(msg("attach_total_too_big", size_text(held), size_text(incoming),
+                                    size_text(MAX_TOTAL_BYTES)))
     return sources
+
+
+def _held(e: Ensemble) -> int:
+    """Bytes already stored in this ensemble's notes folder (files directly inside it)."""
+    folder = e.path / FOLDER
+    if not folder.is_dir():
+        return 0
+    return sum(item.stat().st_size for item in folder.iterdir() if item.is_file())
 
 
 def store(e: Ensemble, sources: list[Path], seq: int, task: str | None, who: str) -> list[dict]:
@@ -143,13 +163,15 @@ def show(posts: list[dict], budget: int | None = None) -> list[int]:
             path = Path(item["path"])
             print(msg("attach_show_head", p["seq"], path, size_text(item.get("size", 0))))
             try:
-                data = path.read_bytes()
+                with open(path, "rb") as f:
+                    head = f.read(HEAD_BYTES)
+                    if b"\0" in head:
+                        print(msg("attach_show_binary", path))
+                        print()
+                        continue
+                    data = head + f.read()
             except OSError:
                 print(msg("attach_show_missing", path))
-                print()
-                continue
-            if b"\0" in data[:4096]:
-                print(msg("attach_show_binary", path))
                 print()
                 continue
             text = data.decode("utf-8", errors="replace")

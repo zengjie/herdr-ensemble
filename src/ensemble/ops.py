@@ -5,7 +5,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from datetime import datetime
 
@@ -40,6 +40,9 @@ def next_shift(e: Ensemble, members: dict, meta: dict, why: str) -> None:
     The shift number and its start are what the board's conductor row shows. Ensembles from before
     shifts were counted start at 1. The caller holds the lock and saves meta afterwards."""
     old = int(meta.get("conductor_shift") or 1)
+    from . import tickets
+
+    tickets.record(meta)
     meta["conductor_shift"] = old + 1
     meta["conductor_since"] = now()
     _append(e, members, msg("scribe"), msg("shift_note", old, old + 1, msg(why)), kind="conductor_shift",
@@ -84,6 +87,11 @@ def create(title: str, terminal: str, cwd: str, check: str | None = None, *, sco
         e.save_meta({"id": ens_id, "title": title, "scope": scope, "created": created, "cwd": cwd, "check": check,
                      "trust_workspace": trust_workspace, "lang": language.get() or environment_language(), "ended": False,
                      "conductor_shift": 1, "conductor_since": created, **({"space": space} if space else {})})
+        from . import tickets
+
+        meta = e.meta()
+        if tickets.record(meta, cwd):
+            e.save_meta(meta)
         conductor = _member_record(role="conductor", terminal=terminal, agent=None, model=None,
                                    workspace=cwd, task=None, seq=0, launched=False)
         conductor["conductor_program"] = program
@@ -244,6 +252,9 @@ def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = 
             _append_scope(e, members, meta, scope, user_said=left_out_user_said)
             meta["ended"] = False
             meta.pop("ended_at", None)
+            from . import tickets
+
+            tickets.record(meta)
             e.save_meta(meta)
             return "reopened", old if info is not None else None
         loss = conductor_loss(e.posts(), old)
@@ -352,20 +363,22 @@ def _open_task(tasks: dict, task_id: str) -> dict:
     return task
 
 
-def _new_task(tasks: dict, title: str, blocked_by: list[str]) -> dict:
+def _new_task(tasks: dict, title: str, blocked_by: list[str], tickets: list[str] | None = None) -> dict:
     for b in blocked_by:
         _find_task(tasks, b)
     task = {"id": f"E-{tasks['next']}", "title": title, "owner": None, "state": "open",
             "brief_seq": None, "result_seq": None, "blocked_by": list(blocked_by)}
+    if tickets:
+        task["tickets"] = list(tickets)
     tasks["next"] += 1
     tasks["tasks"].append(task)
     return task
 
 
-def add_task(e: Ensemble, title: str, blocked_by: list[str]) -> dict:
+def add_task(e: Ensemble, title: str, blocked_by: list[str], tickets: list[str] | None = None) -> dict:
     with e.lock():
         tasks = e.tasks()
-        task = _new_task(tasks, title, blocked_by)
+        task = _new_task(tasks, title, blocked_by, tickets)
         if task["id"] == "E-1":
             from . import guard
             guard.start(e)
@@ -373,13 +386,30 @@ def add_task(e: Ensemble, title: str, blocked_by: list[str]) -> dict:
         return task
 
 
-def assign(e: Ensemble, who: str, name: str, brief: str, task_id: str | None = None) -> dict:
-    """把一个新任务（或一个 open 任务）交给在场的成员：发任务说明帖并点它的名，它的终端和对话都保留。"""
+def assign(e: Ensemble, who: str, name: str, brief: "str | Callable[[], str]", task_id: str | None = None,
+           ticket_refs: list[str] | None = None, ticket_despite: dict[str, str] | None = None) -> dict:
+    """把一个新任务（或一个 open 任务）交给在场的成员：发任务说明帖并点它的名，它的终端和对话都保留。
+
+    ticket_refs：这个任务做的工单；不给时从任务说明里认（见 tickets.choose）。"""
     if who != CONDUCTOR:
         raise EnsembleError(msg("only_conductor", msg("assign_action")))
-    brief = brief.strip()
+    if e.meta().get("ended"):  # 不需要任务说明的检查先做，免得白等标准输入
+        raise EnsembleError(msg("ensemble_ended", e.id))
+    early = e.members().get(name)
+    if name == CONDUCTOR or early is None or early["dismissed"]:
+        raise EnsembleError(msg("assign_not_present", name, _present(e.members())))
+    early_task = next((t for t in e.tasks()["tasks"] if t["id"] == early.get("task")), None)
+    if early_task and early_task["owner"] == name and early_task["state"] in UNFINISHED:
+        raise EnsembleError(msg("assign_busy", name, early_task["id"], early_task["state"]))
+    if task_id:
+        _open_task(e.tasks(), task_id)
+    brief = (brief() if callable(brief) else brief).strip()
     if not brief:
         raise EnsembleError(msg("empty_brief"))
+    from . import tickets
+
+    existing = next((t for t in e.tasks()["tasks"] if t["id"] == task_id), None) if task_id else None
+    linked, ticket_notes, keeps = tickets.choose(e, ticket_refs, brief, existing, ticket_despite)
     with e.lock():
         if e.meta().get("ended"):
             raise EnsembleError(msg("ensemble_ended", e.id))
@@ -395,6 +425,10 @@ def assign(e: Ensemble, who: str, name: str, brief: str, task_id: str | None = N
 
         # 成员的对话还在，但入场后记下的偏好和决定没有通知过它：随任务说明再带一次
         carried = memory.member_lines(e)
+        if linked:
+            task["tickets"] = [t["id"] for t in linked]
+            tickets.store_keeps(task, keeps)
+        carried = "\n\n".join(x for x in (carried, tickets.member_text(e, linked)) if x)
         text = f"@{name} {brief}"
         # 点名只看任务说明本身，带上的原话里有 @ 也不算
         p = _append(e, members, who, text + (f"\n\n{carried}" if carried else ""), task=task["id"], kind="brief",
@@ -406,7 +440,9 @@ def assign(e: Ensemble, who: str, name: str, brief: str, task_id: str | None = N
             guard.start(e)
         e.save_tasks(tasks)
         e.save_members(members)
-        return dict(task, seq=p["seq"])
+    lines = ticket_notes + tickets.start(e, linked, name, keeps, task["id"]) \
+        + tickets.records_warning(e, brief, dict(member, name=name))
+    return dict(task, seq=p["seq"], ticket_lines=lines)
 
 
 MIN_OPENED = 12
@@ -421,16 +457,19 @@ def check_opened(task_id: str, opened: str) -> str:
     return text
 
 
-def accept(e: Ensemble, task_id: str, opened: str | None = None) -> dict:
-    from . import stats
+def accept(e: Ensemble, task_id: str, opened: str | None = None, *, ticket_lines: list[str] | None = None,
+           keeps: dict | None = None) -> dict:
+    from . import stats, tickets
 
     with e.lock():
         tasks, members = e.tasks(), e.members()
         task = _find_task(tasks, task_id)
         _require_reported(task)
         task["state"] = "accepted"
+        tickets.store_keeps(task, keeps or {})
         stats.record(task, "accepted")
-        text = f"[accepted] {task_id}" + (f"\nOpened: {opened}" if opened else "")
+        text = f"[accepted] {task_id}" + (f"\nOpened: {opened}" if opened else "") + \
+            "".join(f"\n{line}" for line in ticket_lines or [])
         _append(e, members, CONDUCTOR, text, task=task_id, kind="accept", **({"opened": opened} if opened else {}))
         e.save_tasks(tasks)
         return task
@@ -449,8 +488,44 @@ def check_heredoc_residue(text: str) -> str:
     return text
 
 
-def read_piped() -> str:
-    return check_heredoc_residue(sys.stdin.read())
+def stdin_wait_seconds() -> float:
+    """How long a command waits for stdin data (seconds); ENSEMBLE_STDIN_WAIT overrides, for tests."""
+    try:
+        return float(os.environ.get("ENSEMBLE_STDIN_WAIT", "5"))
+    except ValueError:
+        return 5.0
+
+
+def read_stdin(what: str = "text") -> str:
+    """Read all of stdin, but never wait forever.
+
+    A terminal is refused at once. A pipe or file must deliver its first data within stdin_wait_seconds(),
+    and must not then go quiet for that long before it ends. what is "brief" or "text" and picks the usage line.
+    """
+    import select
+
+    stdin = sys.stdin
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, ValueError, OSError):  # not backed by a descriptor (tests, embedded use)
+        return stdin.read()
+    if os.isatty(fd):
+        raise EnsembleError(msg(f"stdin_tty_{what}"))
+    wait = stdin_wait_seconds()
+    chunks: list[bytes] = []
+    while True:
+        ready, _, _ = select.select([fd], [], [], wait)
+        if not ready:
+            raise EnsembleError(msg(f"stdin_none_{what}" if not chunks else "stdin_open", f"{wait:g}"))
+        data = os.read(fd, 65536)
+        if not data:
+            break
+        chunks.append(data)
+    return b"".join(chunks).decode(getattr(stdin, "encoding", None) or "utf-8", errors="replace")
+
+
+def read_piped(what: str = "text") -> str:
+    return check_heredoc_residue(read_stdin(what))
 
 
 def fast_accept_seconds(e: Ensemble, task_id: str) -> int | None:
@@ -494,9 +569,10 @@ def recently_told(e: Ensemble, task_id: str, seconds: int = 60) -> int | None:
     return None
 
 
-def return_task(e: Ensemble, task_id: str, reason: str, attach: list[str] | None = None) -> dict:
+def return_task(e: Ensemble, task_id: str, reason: str, attach: list[str] | None = None, *,
+                ticket_lines: list[str] | None = None, keeps: dict | None = None) -> dict:
     """打回一个已报告完成的任务，并在看板上点负责人的名，让它知道原因。attach 是要附上的文件。"""
-    from . import notes, stats
+    from . import notes, stats, tickets
 
     sources = notes.check(e, CONDUCTOR, attach)
     with e.lock():
@@ -505,7 +581,8 @@ def return_task(e: Ensemble, task_id: str, reason: str, attach: list[str] | None
         _require_reported(task)
         owner = members.get(task["owner"] or "")
         mention = f"@{task['owner']} " if owner and not owner["dismissed"] else ""
-        text = f"{mention}[returned] {task_id} {reason}"
+        text = f"{mention}[returned] {task_id} {reason}" + "".join(f"\n{line}" for line in ticket_lines or [])
+        tickets.store_keeps(task, keeps or {})
         stored = notes.store(e, sources, e.last_seq() + 1, task_id, CONDUCTOR)
         try:
             post = _append(e, members, CONDUCTOR, _with_attachments(text, stored), task=task_id, kind="return",
@@ -525,8 +602,11 @@ def _with_attachments(text: str, stored: list[dict]) -> str:
     return text + "\n\n" + notes.lines(stored) if stored else text
 
 
-def drop_task(e: Ensemble, task_id: str, reason: str) -> dict:
+def drop_task(e: Ensemble, task_id: str, reason: str, *, ticket_lines: list[str] | None = None,
+              keeps: dict | None = None) -> dict:
     """作废一个任务（状态记为 dropped）。已验收的不能作废；有负责人时在看板上点它的名，让它停手。"""
+    from . import tickets
+
     with e.lock():
         tasks, members = e.tasks(), e.members()
         task = _find_task(tasks, task_id)
@@ -536,7 +616,9 @@ def drop_task(e: Ensemble, task_id: str, reason: str) -> dict:
             raise EnsembleError(msg("drop_again", task_id))
         owner = members.get(task["owner"] or "")
         present = bool(owner) and not owner["dismissed"]
-        text = (f"@{task['owner']} " if present else "") + f"[dropped] {task_id}" + (f" {reason}" if reason else "")
+        text = (f"@{task['owner']} " if present else "") + f"[dropped] {task_id}" + (f" {reason}" if reason else "") + \
+            "".join(f"\n{line}" for line in ticket_lines or [])
+        tickets.store_keeps(task, keeps or {})
         task["state"] = "dropped"
         post = _append(e, members, CONDUCTOR, text, task=task_id, kind="drop")
         if present and owner["task"] == task_id:
@@ -821,13 +903,13 @@ def questions(posts: list[dict], *, include_answered: bool = False) -> dict[str,
     return result
 
 
-def ask(e: Ensemble, text: str, options: list[str], task: str | None) -> dict:
+def ask(e: Ensemble, text: str, options: list[str], task: str | None, **fields) -> dict:
     if not text.strip() or any(not option.strip() for option in options):
         raise EnsembleError(msg("empty_question"))
     with e.lock():
         if task:
             _find_task(e.tasks(), task)
-        return _ask(e, e.members(), text, options, task)
+        return _ask(e, e.members(), text, options, task, **fields)
 
 
 def _ask(e: Ensemble, members: dict, text: str, options: list[str], task: str | None, **fields) -> dict:
@@ -848,7 +930,9 @@ def _verdict(text: str, options: list[str]) -> str | None:
     return "agree" if word in agree else "decline" if word in decline else None
 
 
-def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | None = None) -> dict:
+def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | None = None,
+           from_tickets: bool = False) -> dict:
+    """from_tickets: the answer comes from the ticket system where the question was asked (tickets.check)."""
     if not text.strip():
         raise EnsembleError(msg("empty_answer"))
     with e.lock():
@@ -860,6 +944,10 @@ def answer(e: Ensemble, q: str, text: str, via: str | None, *, previous: int | N
             raise EnsembleError(msg("question_withdrawn", q))
         if "left_out" in question and via is not None:
             raise EnsembleError(msg("left_out_answer_refused", q))
+        if question.get("ticket_question") and not from_tickets:
+            where = question["ticket_question"].get("where") or {}
+            raise EnsembleError(msg("tickets_answer_elsewhere", q, where.get(language.get() or environment_language()) or
+                                    next(iter(where.values()), "")))
         latest = next((p for p in reversed(posts) if p.get("kind") == "answer" and p["q"] == q), None)
         if latest and latest["text"] == text:
             return latest
@@ -962,9 +1050,10 @@ def free_name(name: str, members: dict) -> str:
         n += 1
 
 
-def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: str, model: str | None = None,
+def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: "str | Callable[[], str]", model: str | None = None,
                effort: str | None = None, workspace: str | None = None, task_id: str | None = None,
-               role: str | None = None, exact_name: bool = False, differs: list[str] | None = None) -> dict:
+               role: str | None = None, exact_name: bool = False, differs: list[str] | None = None,
+               ticket_refs: list[str] | None = None, ticket_despite: dict[str, str] | None = None) -> dict:
     """把任务说明写上看板，再用 hc run 请一位成员入场。返回它的名册记录。
 
     名字在这场合奏里用过时（在场或已离场），改用第一个空闲变体（name2、name3……），
@@ -977,9 +1066,15 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         raise EnsembleError(msg("reserved", name))
     if not NAME_RE.match(name):
         raise EnsembleError(msg("invalid_name", name))
-    brief = brief.strip()
+    if not e.meta().get("scope"):  # 不需要任务说明的检查先做，免得白等标准输入
+        raise EnsembleError(msg("scope_missing"))
+    brief = (brief() if callable(brief) else brief).strip()
     if not brief:
         raise EnsembleError(msg("empty_brief"))
+    from . import tickets
+
+    existing = next((t for t in e.tasks()["tasks"] if t["id"] == task_id), None) if task_id else None
+    linked, ticket_notes, keeps = tickets.choose(e, ticket_refs, brief, existing, ticket_despite)
     defaults = {}
     from_role = False
     if role:
@@ -1017,6 +1112,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
             task = _open_task(tasks, task_id)
         else:
             task = _new_task(tasks, brief.splitlines()[0][:80], [])
+        if linked:
+            task["tickets"] = [t["id"] for t in linked]
+            tickets.store_keeps(task, keeps)
         # 名册里先记下这位成员（终端还没有），任务说明才能点它的名
         members[name] = _member_record(role="member", terminal=None, agent=agent, model=model,
                                        workspace=meta["cwd"], task=task["id"], seq=0, launched=True, effort=effort)
@@ -1059,9 +1157,10 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
 
     from . import memory
 
+    carried = "\n\n".join(x for x in (memory.member_lines(e), tickets.member_text(e, linked)) if x)
     message = rules.first_message(title=meta["title"], name=name, task=task["id"], seq=p["seq"], brief=brief,
                                   branch=member.get("branch"), scope=meta["scope"], shared_editor=shared_editor,
-                                  carried=memory.member_lines(e))
+                                  carried=carried)
     if agent == "codex":
         message = _marker(e, name) + message
     try:
@@ -1083,6 +1182,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: s
         members[name]["terminal"] = terminal
         e.save_members(members)
         result = dict(members[name], name=name)
+    # 成员起来了才改票的状态：起不来时票不该显示有人在做
+    result["ticket_lines"] = ticket_notes + tickets.start(e, linked, name, keeps, task["id"]) \
+        + tickets.records_warning(e, brief, dict(members[name], name=name))
     if name != requested:
         result["renamed_from"] = requested
     if role and not defaults and model is None:
@@ -1495,8 +1597,14 @@ def land(e: Ensemble, name: str, check: str | None, at: str | None = None, *, tw
                 elif evidence["merged"] and current and current.pop("landed_at", None):
                     e.save_members(members)
 
-        return worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record,
-                              at=commit if temporary else None, temporary=temporary, twice=twice)
+        from . import tickets
+
+        task = next((t for t in e.tasks()["tasks"] if t["id"] == member.get("task")), None)
+        warn = tickets.branch_changes(e, task) if task else []
+        summary = worktrees.land(meta["cwd"], member, check if check is not None else meta.get("check"), record,
+                                 at=commit if temporary else None, temporary=temporary, twice=twice)
+        extra = warn + (tickets.restore(e, task) if task else [])
+        return summary + "".join(f"\n{line}" for line in extra)
 
 
 def land_queue(e: Ensemble, names: list[str], check: str | None, *, twice: bool = False) -> tuple[str, bool]:

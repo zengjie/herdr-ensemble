@@ -122,7 +122,11 @@ def summary(e: Ensemble) -> str:
         out += [msg("carry_note", path), *(f"  {ln}" for ln in lines)]
     if len(out) > MAX_LINES:
         out = out[:MAX_LINES - 1] + [msg("carry_more", len(out) - MAX_LINES + 1)]
-    return "\n".join(out)
+    from . import tickets
+
+    # 工单系统的做法说明不算在行数上限里：截掉一半的说明比没有更糟
+    section = tickets.guidance_for(e)
+    return "\n".join(out) + ("\n\n" + section.rstrip("\n") if section else "")
 
 
 def post(new: Ensemble, old: Ensemble) -> dict:

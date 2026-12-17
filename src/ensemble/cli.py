@@ -29,9 +29,20 @@ def _ensemble(args) -> store.Ensemble:
     return e
 
 
-def _text(value: str | None) -> str:
-    """命令行上的文字；省略或写成 - 时从标准输入读。"""
-    return ops.read_piped() if value in (None, "-") else value
+def _text(value: str | None, what: str = "text") -> str:
+    """命令行上的文字；省略或写成 - 时从标准输入读（终端立刻拒绝，管道和文件有时限，见 ops.read_stdin）。"""
+    return ops.read_piped(what) if value in (None, "-") else value
+
+
+def _task_arg(command: str):
+    """argparse 的 type：--task 只收任务号 E-n；把任务说明误写在 --task 后面时，在读 stdin 之前就报错。"""
+    def check(value: str) -> str:
+        if re.fullmatch(r"E-\d+", value):
+            return value
+        shown = value if len(value) <= 40 else value[:37] + "..."
+        key = "task_arg_brief" if len(value) > 24 or re.search(r"\s", value) else "task_arg_bad"
+        raise argparse.ArgumentTypeError(msg(key, shown, command))
+    return check
 
 
 # 各个命令 -------------------------------------------------------------------
@@ -100,10 +111,12 @@ def cmd_guide(args) -> int:
     if args.role == "member":
         print(agent_msg("guide_member_note"))
         print(agent_msg("member_rules"))
+        if _member_has_tickets():
+            print(agent_msg("tickets_member_rule"))
     else:
-        from . import build
+        from . import build, tickets
 
-        text = build.guide_text()
+        text = build.guide_text() + _tickets_guide(tickets)
         if args.changes:
             changed, removed = build.guide_changes(build.seen_guide(_terminal()), text)
             if changed is text:
@@ -120,6 +133,31 @@ def cmd_guide(args) -> int:
         with using_language("en"):  # 说明是给 agent 看的，只有英文；接在后面的问题清单也用英文
             _preflight(_terminal(), stop=False)  # 放在最后：指挥读完说明，最后看到的就是这台机器上要先解决的事
     return 0
+
+
+def _member_has_tickets() -> bool:
+    """Whether the ensemble the caller belongs to works in a project with a ticket system."""
+    from . import tickets
+
+    try:
+        e = store.find(os.environ.get("ENSEMBLE_ID"), _terminal())
+        return tickets.system(e) is not None
+    except EnsembleError:
+        return False
+
+
+def _tickets_guide(tickets) -> str:
+    """The guide's ticket-system section for the current directory, recorded in the caller's ensemble there."""
+    cwd = os.path.realpath(os.getcwd())
+    try:
+        own = ops.own_in_directory(cwd, _terminal()) if store.state_root().is_dir() else None
+    except EnsembleError:
+        own = None
+    if own is not None and not own.meta().get("ended"):
+        found = tickets.refresh(own)
+        return "\n" + tickets.guidance(found) if found else ""
+    result = tickets.detect(cwd)
+    return "\n" + tickets.guidance(result[1], result[0]) if result else ""
 
 
 def _preflight(terminal: str | None, *, stop: bool) -> None:
@@ -449,7 +487,7 @@ def cmd_refresh(args) -> int:
     conductor = e.members()[CONDUCTOR]["terminal"]
     if e.meta().get("ended") or not conductor:
         raise EnsembleError(msg("refresh_no_conductor", e.id))
-    note = sys.stdin.read() if args.note == "-" else args.note
+    note = ops.read_stdin() if args.note == "-" else args.note
     if note and note.strip():
         carryover.record_note(e, note)
     _schedule_refresh(e, conductor, keep=False)
@@ -484,7 +522,7 @@ def cmd_new(args) -> int:
         reset_app = app if refresh.reset_command(app) else None
         if reset_app and args.note is None and not args.no_note:
             raise EnsembleError(msg("refresh_note_needed") + "\n" + refresh.NOTE_TEMPLATE)
-    note = sys.stdin.read() if args.note == "-" else args.note
+    note = ops.read_stdin() if args.note == "-" else args.note
     _warn_shell_conductor(term)
     cwd = os.path.realpath(os.getcwd())
     target = store.find(args.ensemble, term) if args.ensemble else None
@@ -602,6 +640,8 @@ def cmd_conduct(args) -> int:
         with e.lock():
             members = e.members()
             members[CONDUCTOR]["conductor_program"] = agent  # 这个终端马上换成这个程序
+            members[CONDUCTOR]["model"] = model  # 看板的指挥一行写出模型和思考强度
+            members[CONDUCTOR]["effort"] = effort
             e.save_members(members)
         _conductor_label(e)
     if choice["team"] == "conductor":
@@ -612,7 +652,11 @@ def cmd_conduct(args) -> int:
     print(msg("conductor_terminal", term, cwd))
     print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
     command = agents.command_line(agent, model=model, effort=effort, state_dir=str(e.path))
+    from . import tickets
+
     first = agent_msg("conduct_first_message", e.id, goal)
+    if section := tickets.guidance_for(e):
+        first += "\n\n" + section
     sys.stdout.flush()
     argv = ["sh", "-c", command, "sh", first]
     if os.environ.get("ENSEMBLE_CONDUCT_DRY_RUN"):  # 测试用：打印要换成的命令（一行 JSON），不真的启动 agent
@@ -655,16 +699,29 @@ def cmd_deliver(args) -> int:
 def cmd_task(args) -> int:
     e = _ensemble(args)
     ops.require_member(e, _terminal())
-    t = ops.add_task(e, args.title, args.blocked_by or [])
+    from . import tickets
+
+    linked = tickets.resolve(e, args.ticket or [])
+    t = ops.add_task(e, args.title, args.blocked_by or [], [x["id"] for x in linked])
     print(msg("task_added", t['id'], t['title']))
+    if linked:
+        print(msg("tickets_linked", ", ".join(x["id"] for x in linked)))
     return 0
+
+
+def _despite(args) -> dict[str, str]:
+    from . import tickets
+
+    return tickets.parse_pairs(args.ticket_despite, "--ticket-despite")
 
 
 def cmd_assign(args) -> int:
     e = _ensemble(args)
     who = ops.require_member(e, _terminal())
-    t = ops.assign(e, who, args.name, _text(args.brief), args.task)
+    t = ops.assign(e, who, args.name, lambda: _text(args.brief, "brief"), args.task, args.ticket, _despite(args))
     print(msg("assigned", t["id"], args.name, t["seq"]))
+    for line in t.get("ticket_lines") or []:
+        print(line)
     return 0
 
 
@@ -715,9 +772,11 @@ def cmd_add(args) -> int:
     before = pace.numbers(e)
     hc = Hc()
     choice = settings.member_choice(e, args.role, args.agent, args.model, args.effort)
-    m = ops.add_member(e, who, hc, name=args.name, agent=choice["agent"], brief=_text(args.brief),
+    m = ops.add_member(e, who, hc, name=args.name, agent=choice["agent"], brief=lambda: _text(args.brief, "brief"),
                        model=choice["model"], effort=choice["effort"], workspace=args.workspace, task_id=args.task,
-                       role=args.role, exact_name=args.exact_name, differs=choice["differs"])
+                       role=args.role, exact_name=args.exact_name, differs=choice["differs"],
+                       ticket_refs=args.ticket,
+                       ticket_despite=_despite(args))
     if m.get("renamed_from"):
         print(msg("name_renamed", m["renamed_from"], m["name"]))
     if m.get("role_notice"):
@@ -728,6 +787,8 @@ def cmd_add(args) -> int:
         print(msg("workspace", m['workspace'], m['branch'], m['base_branch']))
     if m.get("workspace_notice"):
         print(m["workspace_notice"])
+    for line in m.get("ticket_lines") or []:
+        print(line)
     if notice:
         print(notice)
     _print_trust_hint(e, e.members(), hc.get, "trust_prompt")
@@ -807,7 +868,7 @@ def cmd_rotate(args) -> int:
     hc = Hc()
     text, m = handoff.rotate(e, CONDUCTOR, hc, args.name, model=args.model, effort=args.effort, agent=args.agent,
                              note=not args.no_note, task_id=args.task, role=args.role,
-                             brief=_text(args.brief) if args.brief is not None else None)
+                             brief=(lambda: _text(args.brief, "brief")) if args.brief is not None else None)
     print(text)
     if m:
         notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
@@ -1057,8 +1118,18 @@ def _after_post(p: dict, text: str) -> None:
 def cmd_ask(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("ask_action"))
-    p = ops.ask(e, _text(args.text) if args.text == "-" else args.text, args.option, args.task)
+    from . import tickets
+
+    text = _text(args.text) if args.text == "-" else args.text
+    if args.task:
+        ops._find_task(e.tasks(), args.task)
+    if not text.strip() or any(not option.strip() for option in args.option):
+        raise EnsembleError(msg("empty_question"))
+    fields, line = tickets.publish_question(e, args.ticket, args.task, text, args.option)
+    p = ops.ask(e, text, args.option, args.task, **fields)
     print(msg("asked", p['q'], p['seq']))
+    if line:
+        print(line)
     print(agent_msg("ask_once", p['q']))
     return 0
 
@@ -1173,6 +1244,10 @@ def cmd_show(args) -> int:
             attached.append(item)
             continue
         print(msg("show_task_head", item["id"], item["state"], item["owner"] or "-", item["title"]))
+        if item.get("tickets"):
+            from . import tickets
+
+            print(msg("tickets_linked", ", ".join(f"{t['id']} {t['state']}" for t in tickets.linked(e, item))))
         brief = item.get("brief_seq") or 0
         if brief:
             _print_posts([p for p in e.posts(brief - 1) if p["seq"] == brief])
@@ -1272,6 +1347,10 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
 
     if line := refresh.status_line(e):
         print(line)
+    from . import tickets
+
+    if line := tickets.status_line(e):
+        print(line)
     print(msg("questions_pending", questions))
     print(msg("trust_enabled" if meta.get("trust_workspace") else "trust_disabled"))
     if not meta.get("ended") and ops.shared_editors(members, meta["cwd"]) > 1:
@@ -1314,7 +1393,8 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     if (not meta.get("ended") and conductor_info.get("state") == "live"
             and not (conductor_info.get("labels") or {}).get(CONDUCTOR_LABEL)):
         print(msg("status_conductor_label_missing", members[CONDUCTOR]["terminal"], CONDUCTOR_LABEL))
-    used = context.snapshot(e, members, infos)["members"]
+    snap = context.snapshot(e, members, infos)
+    used = {**snap["members"], **({CONDUCTOR: snap["conductor"]} if snap.get("conductor") else {})}
     for name, state in states.items():
         m = members[name]
         program = m["agent"] or "-"
@@ -1376,12 +1456,35 @@ def cmd_tasks(args) -> int:
         print(msg("no_tasks"))
         _remind(e, ops.who_is(e, _terminal()))
         return 0
-    rows = [(msg("id"), msg("state"), msg("owner"), msg("brief"), msg("result"), msg("dependencies"), msg("title"))]
+    from . import tickets
+
+    linked = any(t.get("tickets") for t in tasks)
+    rows = [(msg("id"), msg("state"), msg("owner"), msg("brief"), msg("result"), msg("dependencies"),
+             *((msg("tickets_column"),) if linked else ()), msg("title"))]
     for t in tasks:
         rows.append((t["id"], t["state"], t["owner"] or "-", f"#{t['brief_seq']}" if t["brief_seq"] else "-",
-                     f"#{t['result_seq']}" if t["result_seq"] else "-", ",".join(t["blocked_by"]) or "-", t["title"]))
+                     f"#{t['result_seq']}" if t["result_seq"] else "-", ",".join(t["blocked_by"]) or "-",
+                     *((tickets.task_label(t),) if linked else ()), t["title"]))
     _table(rows)
     _remind(e, ops.who_is(e, _terminal()))
+    return 0
+
+
+def cmd_tickets(args) -> int:
+    from . import tickets
+
+    e = _ensemble(args)
+    found = tickets.refresh(e)
+    if found is None:
+        print(msg("tickets_none", e.meta().get("cwd", "")))
+        return 0
+    print(msg("tickets_status", found["label"]))
+    rows = tickets.rows(e, args.all)
+    if not rows:
+        print(msg("tickets_empty"))
+        return 0
+    _table([(msg("tickets_column"), msg("state"), msg("tickets_tasks"), msg("tickets_notes"), msg("tickets_title")),
+            *rows])
     return 0
 
 
@@ -1418,8 +1521,11 @@ def cmd_accept(args) -> int:
     seconds = ops.fast_accept_seconds(e, args.task)
     if seconds is not None and opened is None:
         raise EnsembleError(agent_msg("fast_accept_refused", seconds))
-    t = ops.accept(e, args.task, opened)
+    lines, keeps = _ticket_moves(e, args, "deliver")
+    t = ops.accept(e, args.task, opened, ticket_lines=lines, keeps=keeps)
     print(msg("accepted", t['id']))
+    for line in lines:
+        print(line)
     if seconds is not None and (invocation := usage.current.get()) is not None:
         invocation.fast_accept = True
         invocation.opened = True
@@ -1431,13 +1537,59 @@ def cmd_accept(args) -> int:
     return 0
 
 
+def _ticket_moves(e: store.Ensemble, args, event: str) -> tuple[list[str], dict]:
+    """Check and write the states of the task's tickets before ens accept, return or drop records it.
+
+    Returns the lines for the board post and the output, and the tickets kept with a reason."""
+    from . import tickets
+
+    task = ops._find_task(e.tasks(), args.task)
+    if event in ("deliver", "return"):
+        ops._require_reported(task)
+    elif task["state"] in ("accepted", "dropped"):
+        return [], {}  # ops.drop_task says why
+    states = tickets.parse_pairs(args.ticket_state, "--ticket-state")
+    keeps = tickets.parse_pairs(args.ticket_keep, "--ticket-keep")
+    words = getattr(args, "user_accepted", None)
+    writes, notes, keeps = tickets.plan(e, task, event, states, keeps, words)
+    before = tickets.branch_changes(e, task) if event == "deliver" else []
+    if event == "return":  # a working state a merge or an edit took back; accept decides every ticket itself
+        before += tickets.restore(e, task, skip={t["id"] for t, _ in writes} | set(keeps))
+    lines = before + tickets.apply(e, writes, user_words=words, task_id=task["id"]) + notes
+    if words and writes:
+        lines.append(msg("tickets_user_words_line", words))
+    return lines, keeps
+
+
+def cmd_ticket(args) -> int:
+    from . import tickets
+
+    e = _ensemble(args)
+    ops.require_conductor(e, _terminal(), msg("ticket_set_action"))
+    *items, last = args.words
+    reason = _text(last).strip()
+    if not items or not reason:
+        raise EnsembleError(msg("tickets_set_reason"))
+    pairs = tickets.parse_pairs(items, "ens ticket")
+    lines, _ = tickets.set_states(e, pairs, reason, args.user_accepted, args.assignee)
+    with e.lock():
+        p = ops._append(e, e.members(), CONDUCTOR, "[ticket] " + "\n".join(lines), kind="ticket_set", notify=[])
+    for line in lines:
+        print(line)
+    print(msg("posted", p["seq"], ""))
+    return 0
+
+
 def cmd_return(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("return_action"))
     earlier = ops.recently_told(e, args.task)
-    p = ops.return_task(e, args.task, _text(args.reason), attach=args.attach)
+    lines, keeps = _ticket_moves(e, args, "return")
+    p = ops.return_task(e, args.task, _text(args.reason), attach=args.attach, ticket_lines=lines, keeps=keeps)
     told = msg("return_notified", p['seq'], p['mentions'][0]) if p["mentions"] else msg("return_absent", p['seq'])
     print(msg("returned", args.task, told))
+    for line in lines:
+        print(line)
     if (invocation := usage.current.get()) is not None:
         invocation.post = {"seq": p["seq"], "kind": "return", "length": len(p["text"]),
                            "attachments": len(p.get("attachments") or []), "nudged": False}
@@ -1453,9 +1605,12 @@ def cmd_return(args) -> int:
 def cmd_drop(args) -> int:
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("drop_action"))
-    p = ops.drop_task(e, args.task, "" if args.reason is None else _text(args.reason))
+    lines, keeps = _ticket_moves(e, args, "drop")
+    p = ops.drop_task(e, args.task, "" if args.reason is None else _text(args.reason), ticket_lines=lines, keeps=keeps)
     told = msg("drop_notified", p['seq'], p['mentions'][0]) if p["mentions"] else msg("drop_recorded", p['seq'])
     print(msg("dropped", args.task, told))
+    for line in lines:
+        print(line)
     return 0
 
 
@@ -1595,8 +1750,18 @@ class _UsageParser(argparse.ArgumentParser):
             parser = sub.choices.get(command)
             options = [o for a in parser._actions for o in a.option_strings] if parser is not None else []
             text = suggest.option_hint(command, unknown, options)
+            if command in ("add", "assign", "rotate") and {"--brief", "--text", "--prompt", "--message"} & set(unknown):
+                # agy wrote --brief, then retried with the brief after --task, and that retry waited on stdin
+                text = msg("brief_not_option", command) + ("\n" + text if text else "")
             return "\n" + text if text else ""
         return ""
+
+
+def _ticket_state_options(s, *, user: bool = False) -> None:
+    s.add_argument("--ticket-state", action="append", metavar=msg("ticket_pair_arg"), help=msg("ticket_state_help"))
+    s.add_argument("--ticket-keep", action="append", metavar=msg("ticket_keep_arg"), help=msg("ticket_keep_help"))
+    if user:
+        s.add_argument("--user-accepted", metavar=msg("user_words_arg"), help=msg("user_accepted_help"))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1757,37 +1922,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("task", cmd_task, msg("task_help"))
     reference(s, 'everyday', 60,
-              en=('`ens task [--blocked-by E-n] title`',
-                  'Add a task nobody has taken yet. `--blocked-by` can be repeated.'),
-              zh=('`ens task [--blocked-by E-n] title`',
-                  '往任务清单加一条还没人接的任务。`--blocked-by` 可以重复写。'))
+              en=('`ens task [--blocked-by E-n] [--ticket ID] title`',
+                  'Add a task nobody has taken yet. `--blocked-by` can be repeated. `--ticket` (repeatable) links the task to tickets of the project\'s ticket system (see "Ticket systems").'),
+              zh=('`ens task [--blocked-by E-n] [--ticket 工单号] title`',
+                  '往任务清单加一条还没人接的任务。`--blocked-by` 可以重复写。`--ticket`（可重复）把任务关联到项目工单系统里的工单（见「工单系统」）。'))
     s.add_argument("title")
     s.add_argument("--blocked-by", action="append", metavar="E-n")
+    s.add_argument("--ticket", action="append", metavar=msg("ticket_arg"), help=msg("ticket_option_help"))
 
     s = command("add", cmd_add, msg("add_help"))
     reference(s, 'everyday', 50,
-              en=('`ens add [--agent PROGRAM] [--role ROLE] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] name [brief]`',
-                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`."),
-              zh=('`ens add [--agent 程序] [--role 角色] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] name [brief]`',
-                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。'))
+              en=('`ens add [--agent PROGRAM] [--role ROLE] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket ID] [--ticket-despite ID=REASON] name [brief]`',
+                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`. In a project with a ticket system, only `--ticket ID` (repeatable) links the task to tickets; ticket ids written in the brief are not linked, and one line names them with the option that would. Starting writes the ticket's in-progress state and the member's name into it, and is refused for a finished or left ticket, and for a blocked one unless `--ticket-despite ID=REASON` links it without starting it (see \"Ticket systems\"). In such a project every member's first message tells it not to edit or commit the record files, linked ticket or not; when the brief looks like it asks a member in its own worktree to change ticket states or files under the records directory, the output adds one warning with the right way (`ens ticket`, or a member added with `--workspace inherit`), and the member still starts."),
+              zh=('`ens add [--agent 程序] [--role 角色] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket 工单号] [--ticket-despite 工单号=原因] name [brief]`',
+                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。项目有工单系统时，只有 `--ticket 工单号`（可重复）把任务关联到工单；任务说明里写到的工单号不关联，输出用一行列出它们和关联要加的参数。开工时把票的进行中状态和成员名字写进票里，票已完成或已退出时拒绝；被前置挡住时也拒绝，除非加 `--ticket-despite 工单号=原因`：只关联、不开工（见「工单系统」）。这样的项目里，每位成员的第一条消息都会说明不要改或提交记录文件，不论有没有关联工单；任务说明像是要独立工作区里的成员改工单状态或记录目录下的文件时，输出多一条警告，写明正确做法（`ens ticket`，或加一位 `--workspace inherit` 的成员），成员照常入场。'))
     s.add_argument("name")
     s.add_argument("--agent", metavar=msg("agent"), help=msg("agent_help"))
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("model_help"))
     s.add_argument("--effort", help=msg("effort_help"))
     s.add_argument("--workspace", help=msg("workspace_help"))
-    s.add_argument("--task", metavar="E-n", help=msg("existing_task"))
+    s.add_argument("--task", metavar="E-n", type=_task_arg("add"), help=msg("existing_task"))
     s.add_argument("--exact-name", action="store_true", help=msg("exact_name_help"))
+    s.add_argument("--ticket", action="append", metavar=msg("ticket_arg"), help=msg("ticket_option_help"))
+    s.add_argument("--ticket-despite", action="append", metavar=msg("ticket_keep_arg"), help=msg("ticket_despite_help"))
     s.add_argument("brief", nargs="?", help=msg("brief_help"))
 
     s = command("assign", cmd_assign, msg("assign_help"))
     reference(s, 'everyday', 70,
-              en=('`ens assign name [--task E-n] [brief]`',
-                  "Conductor only: give a new task to a member who is already present. It creates the task (or takes the open task `--task E-n`), posts the brief mentioning the member (followed by the entries of `ens said` in force and the deliverable), and keeps the member's terminal and conversation. Refused while the member's current task is still claimed or returned."),
-              zh=('`ens assign name [--task E-n] [brief]`',
-                  '只有指挥能用：把新任务交给已经在场的成员。它新建任务（或用 `--task E-n` 交出一个 open 任务），发任务说明并点这位成员的名（说明后面附上 `ens said` 里在效的条目和成果条目），成员的终端和对话都保留。成员手上的任务还是 claimed 或 returned 时拒绝。'))
+              en=('`ens assign name [--task E-n] [--ticket ID] [--ticket-despite ID=REASON] [brief]`',
+                  "Conductor only: give a new task to a member who is already present. It creates the task (or takes the open task `--task E-n`), posts the brief mentioning the member (followed by the entries of `ens said` in force and the deliverable), and keeps the member's terminal and conversation. Refused while the member's current task is still claimed or returned. `--ticket` and `--ticket-despite` work as in `ens add`; the brief post then lists the tickets' files and states."),
+              zh=('`ens assign name [--task E-n] [--ticket 工单号] [--ticket-despite 工单号=原因] [brief]`',
+                  '只有指挥能用：把新任务交给已经在场的成员。它新建任务（或用 `--task E-n` 交出一个 open 任务），发任务说明并点这位成员的名（说明后面附上 `ens said` 里在效的条目和成果条目），成员的终端和对话都保留。成员手上的任务还是 claimed 或 returned 时拒绝。`--ticket` 和 `--ticket-despite` 同 `ens add`，任务说明帖会列出工单的文件和状态。'))
     s.add_argument("name")
-    s.add_argument("--task", metavar="E-n", help=msg("assign_task_help"))
+    s.add_argument("--task", metavar="E-n", type=_task_arg("assign"), help=msg("assign_task_help"))
+    s.add_argument("--ticket", action="append", metavar=msg("ticket_arg"), help=msg("ticket_option_help"))
+    s.add_argument("--ticket-despite", action="append", metavar=msg("ticket_keep_arg"), help=msg("ticket_despite_help"))
     s.add_argument("brief", nargs="?", help=msg("brief_help"))
 
     s = command("handoff-note", cmd_handoff_note, msg("handoff_note_help"))
@@ -1828,7 +1998,7 @@ def build_parser() -> argparse.ArgumentParser:
               zh=('`ens rotate name [--task E-n [说明]] [--role 角色] [--model M] [--effort E] [--agent A] [--no-note]`',
                   '只有指挥能用：成员的对话太长时，换成一位同名的新成员，新成员靠旧成员写的交接说明接手（见「对话太长怎么办」）。'))
     s.add_argument("name")
-    s.add_argument("--task", metavar="E-n", help=msg("rotate_task"))
+    s.add_argument("--task", metavar="E-n", type=_task_arg("rotate"), help=msg("rotate_task"))
     s.add_argument("brief", nargs="?", help=msg("rotate_brief"))
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
     s.add_argument("--model", help=msg("rotate_model"))
@@ -1925,9 +2095,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("post", cmd_post, msg("post_help"))
     reference(s, 'everyday', 80,
               en=('`ens post [--task E-n] [--urgent] [--force] [--attach FILE] [text]`',
-                  "Post to the board. Use `ens post - <<'EOF'` for long text. Text read from standard input by `ens post`, `ens add`, `ens ask`, `ens return` and `ens quip -` is refused, and nothing is published, when its last line is a heredoc terminator (`EOF`, `EOT` or `END`) followed by a shell operator, such as `EOF; ens read`, or the terminator alone; the terminator must stand alone on its own line. A mention to a conductor whose terminal has ended is saved for the next conductor, and the command tells you the terminal is gone. When the conductor posts to the owner of an already accepted task, the post is published and the command adds a line saying new work needs a new task. `--attach FILE` (repeatable) copies a file of up to 1 MB from your workspace, the state directory or a system temporary directory into `notes/` in the ensemble's state directory, named from the task, the author and the post number, and adds one line per file naming the stored path and size; other files are refused and nothing is posted. A `[done]` or `[checkpoint]` post longer than 1200 characters, or any other post longer than 800, is published and the output adds a reminder: the order a delivery post should follow (can it be merged; commit IDs; checks and results; what was not done or needs attention; what changed) and to move long evidence into an attachment."),
+                  "Post to the board. Use `ens post - <<'EOF'` for long text. Text read from standard input by `ens post`, `ens add`, `ens ask`, `ens return` and `ens quip -` is refused, and nothing is published, when its last line is a heredoc terminator (`EOF`, `EOT` or `END`) followed by a shell operator, such as `EOF; ens read`, or the terminator alone; the terminator must stand alone on its own line. A mention to a conductor whose terminal has ended is saved for the next conductor, and the command tells you the terminal is gone. When the conductor posts to the owner of an already accepted task, the post is published and the command adds a line saying new work needs a new task. `--attach FILE` (repeatable) copies a file of up to 40 MB (all attachments of the ensemble together up to 500 MB; nothing removes them) from your workspace, the state directory or a system temporary directory into `notes/` in the ensemble's state directory, named from the task, the author and the post number, and adds one line per file naming the stored path and size; other files are refused and nothing is posted. A `[done]` or `[checkpoint]` post longer than 1200 characters, or any other post longer than 800, is published and the output adds a reminder: the order a delivery post should follow (can it be merged; commit IDs; checks and results; what was not done or needs attention; what changed) and to move long evidence into an attachment."),
               zh=('`ens post [--task E-n] [--urgent] [--force] [--attach 文件] [text]`',
-                  "往看板发帖。文字较长时用 `ens post - <<'EOF'`。`ens post`、`ens add`、`ens ask`、`ens return` 和 `ens quip -` 从标准输入读到的文字，如果最后一行是 heredoc 结束词（`EOF`、`EOT` 或 `END`）后面接了 shell 操作符（如 `EOF; ens read`），或只有结束词本身，命令会拒绝且不发布；结束词必须单独占一行。如果点了指挥的名而指挥终端已离场，命令会给一行提示，帖子留给接任的指挥。指挥给已接受任务的负责人发帖时，帖子照常发出，命令多给一行，说明新活要建新任务。 `--attach 文件`（可写多次）把你工作区、状态目录或系统临时目录里不超过 1 MB 的文件复制进这场合奏状态目录的 `notes/`，按任务、发帖人和帖子编号命名，帖子末尾每个文件加一行写明存放位置和大小；其他文件会被拒绝，帖子也不发。`[done]`、`[checkpoint]` 帖超过 1200 字，或其他帖子超过 800 字时，帖子照发，输出多一段提醒：交付帖的顺序（能否合入；提交号；检查和结果；没做到或要注意的；改了什么），以及把长证据放进附件。"))
+                  "往看板发帖。文字较长时用 `ens post - <<'EOF'`。`ens post`、`ens add`、`ens ask`、`ens return` 和 `ens quip -` 从标准输入读到的文字，如果最后一行是 heredoc 结束词（`EOF`、`EOT` 或 `END`）后面接了 shell 操作符（如 `EOF; ens read`），或只有结束词本身，命令会拒绝且不发布；结束词必须单独占一行。如果点了指挥的名而指挥终端已离场，命令会给一行提示，帖子留给接任的指挥。指挥给已接受任务的负责人发帖时，帖子照常发出，命令多给一行，说明新活要建新任务。 `--attach 文件`（可写多次）把你工作区、状态目录或系统临时目录里不超过 40 MB 的文件复制进这场合奏状态目录的 `notes/`（这场合奏的全部附件合计不超过 500 MB，附件不会被自动删除），按任务、发帖人和帖子编号命名，帖子末尾每个文件加一行写明存放位置和大小；其他文件会被拒绝，帖子也不发。`[done]`、`[checkpoint]` 帖超过 1200 字，或其他帖子超过 800 字时，帖子照发，输出多一段提醒：交付帖的顺序（能否合入；提交号；检查和结果；没做到或要注意的；改了什么），以及把长证据放进附件。"))
     s.add_argument("text", nargs="?", help=msg("text_help"))
     s.add_argument("--force", action="store_true", help=msg("post_force"))
     s.add_argument("--urgent", action="store_true", help=msg("post_urgent"))
@@ -1936,13 +2106,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("ask", cmd_ask, msg("ask_help"))
     reference(s, 'advanced', 470,
-              en=('`ens ask "question" [--option "choice"]... [--task E-n]`',
-                  'Conductor only: record a question for the user.'),
-              zh=('`ens ask "问题" [--option "选项"]... [--task E-n]`',
-                  '只有指挥能用：把需要用户决定的问题记到看板上。'))
+              en=('`ens ask "question" [--option "choice"]... [--task E-n] [--ticket ID]`',
+                  'Conductor only: record a question for the user. In a project with a ticket system, every question is also put where the system keeps questions for the user, and is answered only there; the board records the answer. `--ticket`, or `--task` for a task linked to tickets, names the ticket the question is about.'),
+              zh=('`ens ask "问题" [--option "选项"]... [--task E-n] [--ticket 工单号]`',
+                  '只有指挥能用：把需要用户决定的问题记到看板上。项目有工单系统时，每个问题都同时放进工单系统里等用户回答的地方，只在那里回答，看板自动记下答案。`--ticket`（或用 `--task` 指向关联了工单的任务）写明问题关于哪张票。'))
     s.add_argument("text", metavar=msg("question"))
     s.add_argument("--option", action="append", default=[], metavar=msg("option"))
     s.add_argument("--task", metavar="E-n")
+    s.add_argument("--ticket", metavar=msg("ticket_arg"), help=msg("ask_ticket_help"))
 
     s = command("answer", cmd_answer, msg("answer_help"))
     reference(s, 'advanced', 490,
@@ -1984,9 +2155,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("status", cmd_status, msg("status_help"))
     reference(s, 'everyday', 190,
               en=('`ens status [--all] [--read-only] [--carry-over]`',
-                  'The first lines name the Herdr space the ensemble belongs to (recorded from the conductor terminal when the ensemble starts; an ensemble from before this was recorded takes the space of the conductor that next runs `ens new` in it, and a takeover never moves an ensemble to another space). `--carry-over` prints the carry-over summary that came from the previous ensemble, if any, and the summary of this ensemble now. Otherwise: the scope and when it was last set, then members with program, model, state, task, read position, last post, the mentions each member has not answered yet ("Awaiting reply": how many, and how long the oldest has waited, excluding briefs and system records), and the length of each member\'s conversation ("Context", see "Long conversations"). A Pace line shows accepted tasks, members so far, the median and 75th percentile minutes from brief to acceptance over the last 20 accepted tasks, how many of those were done by a member on its first and only task, and members by role. A Run line shows how long the ensemble and the current conductor have run and how many tasks were accepted since the conductor last changed. The last line lists the waiting members and folders with one command to confirm their startup trust prompts. After the scope it shows how many entries of `ens said` are in force, the three most recent, and the deliverable. Use `--read-only` to skip writing the command journal and conductor activity records.'),
+                  'The first lines name the Herdr space the ensemble belongs to (recorded from the conductor terminal when the ensemble starts; an ensemble from before this was recorded takes the space of the conductor that next runs `ens new` in it, and a takeover never moves an ensemble to another space). `--carry-over` prints the carry-over summary that came from the previous ensemble, if any, and the summary of this ensemble now. Otherwise: the scope and when it was last set, then members with program, model, state, task, read position, last post, the mentions each member has not answered yet ("Awaiting reply": how many, and how long the oldest has waited, excluding briefs and system records), and the length of each member\'s conversation, with its share of the context window ("Context", the conductor too; see "Long conversations"). A Pace line shows accepted tasks, members so far, the median and 75th percentile minutes from brief to acceptance over the last 20 accepted tasks, how many of those were done by a member on its first and only task, and members by role. A Run line shows how long the ensemble and the current conductor have run and how many tasks were accepted since the conductor last changed. The last line lists the waiting members and folders with one command to confirm their startup trust prompts. After the scope it shows how many entries of `ens said` are in force, the three most recent, and the deliverable. Use `--read-only` to skip writing the command journal and conductor activity records.'),
               zh=('`ens status [--all] [--read-only] [--carry-over]`',
-                  '开头几行写出这场合奏属于哪个 Herdr Space（开场时从指挥终端记下；记这一项之前开的合奏，在下一次有指挥在里面运行 `ens new` 时补上那个指挥的 Space；接任不会把合奏挪到别的 Space）。`--carry-over` 打印从前一场带过来的接续摘要（如果有）和这场现在的接续摘要。不加时：先显示范围和上次设置时间，再列出成员的程序、模型、状态、任务、读到第几条、最后发帖是第几条、还没回复的点名（「待回」：有几条、最早的等了多久，任务说明和系统记录不计入），以及对话有多长（「上下文」，见「对话太长怎么办」）。「节奏」一行列出已验收的任务数、先后来过的成员数、最近 20 个验收的任务从说明到验收的中位数和 75 分位分钟数、其中多少个由只做过这一个任务的成员完成，以及各角色的成员数。「运行」一行列出合奏和现任指挥各运行了多久，以及换指挥以来验收了多少个任务。最后一行列出正在询问信任的成员和目录，并给出一条确认命令。范围之后显示 `ens said` 里在效的条数、最近三条和成果条目。使用 `--read-only` 时不写命令日志和指挥活动记录。'))
+                  '开头几行写出这场合奏属于哪个 Herdr Space（开场时从指挥终端记下；记这一项之前开的合奏，在下一次有指挥在里面运行 `ens new` 时补上那个指挥的 Space；接任不会把合奏挪到别的 Space）。`--carry-over` 打印从前一场带过来的接续摘要（如果有）和这场现在的接续摘要。不加时：先显示范围和上次设置时间，再列出成员的程序、模型、状态、任务、读到第几条、最后发帖是第几条、还没回复的点名（「待回」：有几条、最早的等了多久，任务说明和系统记录不计入），以及对话有多长和占窗口的百分比（「上下文」，指挥也有，见「对话太长怎么办」）。「节奏」一行列出已验收的任务数、先后来过的成员数、最近 20 个验收的任务从说明到验收的中位数和 75 分位分钟数、其中多少个由只做过这一个任务的成员完成，以及各角色的成员数。「运行」一行列出合奏和现任指挥各运行了多久，以及换指挥以来验收了多少个任务。最后一行列出正在询问信任的成员和目录，并给出一条确认命令。范围之后显示 `ens said` 里在效的条数、最近三条和成果条目。使用 `--read-only` 时不写命令日志和指挥活动记录。'))
     s.add_argument("--all", action="store_true", help=msg("all_members"))
     s.add_argument("--read-only", action="store_true", help=msg("status_read_only"))
     s.add_argument("--carry-over", action="store_true", help=msg("status_carry_over_help"))
@@ -2024,6 +2195,24 @@ def build_parser() -> argparse.ArgumentParser:
               zh=('`ens tasks`',
                   '任务清单。'))
 
+    s = command("tickets", cmd_tickets, msg("tickets_help"))
+    reference(s, 'everyday', 235,
+              en=('`ens tickets [--all]`',
+                  "Read-only. When the ensemble's directory uses a ticket system that ens has an adapter for, list the tickets that tasks are linked to: each ticket's state, the tasks working on it and where the two disagree: a disagreement is listed only where it contradicts a decision ens has on record (what it wrote, or what you kept or set); where nothing is on record, a neutral note says so and names the `ens ticket` command that records one, and the scribe does not remind. `--all` also lists unfinished tickets no task is linked to. The first line names the system; without one it says none was detected. See \"Ticket systems\"."),
+              zh=('`ens tickets [--all]`',
+                  '只读。合奏目录用的是 ens 有适配器的工单系统时，列出任务关联的工单：每张票的状态、在做它的任务，以及两边不一致的地方：只有和 ens 记下的决定（ens 写过的，或指挥保持、改过的）矛盾才算不一致；没有记下任何决定时，只在说明里写一条中性提示和能记下决定的 `ens ticket` 命令，场记不提醒。`--all` 也列出没有任务关联、还没结的票。第一行写是哪个系统；没检测到就说没有。见「工单系统」。'))
+    s.add_argument("--all", action="store_true", help=msg("tickets_all_help"))
+
+    s = command("ticket", cmd_ticket, msg("ticket_set_help"))
+    reference(s, 'everyday', 237,
+              en=('`ens ticket ID=STATE [ID=STATE ...] "reason" [--assignee NAME] [--user-accepted "words"]`',
+                  "Conductor only, in a project with a ticket system: set the state of one or more tickets with one reason, outside `ens accept`, `ens return` and `ens drop`, for example to correct a wrong write, to reopen a ticket, or to close tickets the user approved. A ticket no task is linked to may be set too. Every pair is checked before any file is written; `--user-accepted` must be needed by at least one of them. ens writes in the ensemble's directory, where the project's own board reads the files, so it shows at once. A state the ticket already has is accepted too: ens writes nothing and records the decision (\"open is right\"). `--assignee NAME` also sets the ticket's Assignee, where its record type has one; `--assignee \"\"` removes it. The state must be one the ticket's record type allows (a state that needs the user's acceptance, such as done, also needs `--user-accepted`). ens writes it into the ticket file, updates its record of what it wrote on every linked task so no later repair puts the old state back, keeps the reason so the scribe does not flag the ticket, and posts one line on the board. See \"Ticket systems\"."),
+              zh=('`ens ticket 工单=状态 [工单=状态 ...] "原因" [--assignee 名字] [--user-accepted "原话"]`',
+                  '只有指挥能用，项目有工单系统时：在 `ens accept`、`ens return`、`ens drop` 之外改一张或几张工单的状态（共用一个原因），例如改正写错的状态、重新打开一张票、关掉用户批准关闭的票。没有任务关联的票也能改。每一对都先检查，通过了才写文件；`--user-accepted` 至少要有一对需要它。ens 写在合奏所在的目录里，项目的看板读的就是这里，所以马上显示。票已经是这个状态时也接受：不写文件，只记下这个决定（「open 就是对的」）。`--assignee 名字` 同时设这张票的 Assignee（这类记录有这个字段时）；`--assignee ""` 删掉它。状态必须是这类记录允许的（done 这类要用户验收的状态还要带 `--user-accepted`）。ens 把它写进票文件，同步更新每个关联任务上「ens 写过什么」的记录，免得之后的修复把旧状态写回去；原因记下来，场记不再为这张票提醒；看板上发一行。见「工单系统」。'))
+    s.add_argument("words", nargs="+", metavar=msg("ticket_words_arg"), help=msg("ticket_set_words_help"))
+    s.add_argument("--assignee", metavar=msg("name"), help=msg("ticket_assignee_help"))
+    s.add_argument("--user-accepted", metavar=msg("user_words_arg"), help=msg("user_accepted_help"))
+
     s = command("wait", cmd_wait, msg("wait_help"))
     reference(s, 'everyday', 110,
               en=('`ens wait [--timeout SEC]`',
@@ -2055,30 +2244,33 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("accept", cmd_accept, msg("accept_help"))
     reference(s, 'everyday', 120,
               en=('`ens accept E-n`',
-                  'Conductor only: accept a reported task. `--opened "<what you ran or looked at, and what you saw>"` is recorded in the acceptance post, so the user can read it on the board and in `ens show E-n`; it is accepted for any acceptance and must be at least 12 characters and more than a repeat of the task id or `done`. If the task\'s done post is under 120 seconds old (`ENSEMBLE_FAST_ACCEPT_SECONDS` changes this) and no reviewer or look member has posted on the task since, `--opened` is required: without it the command refuses, accepts nothing and says so. For a task with nothing to see, hear or use, write `--opened "nothing to open: <why>"`. The usage journal records `fast_accept` and `opened`, and `ens survey` prints how many such acceptances it found, with and without `--opened`. When no deliverable is recorded, or 10 or more tasks were accepted since it was, the output adds a line asking the conductor to record where the result is now with `ens deliverable`.'),
+                  'Conductor only: accept a reported task. `--opened "<what you ran or looked at, and what you saw>"` is recorded in the acceptance post, so the user can read it on the board and in `ens show E-n`; it is accepted for any acceptance and must be at least 12 characters and more than a repeat of the task id or `done`. If the task\'s done post is under 120 seconds old (`ENSEMBLE_FAST_ACCEPT_SECONDS` changes this) and no reviewer or look member has posted on the task since, `--opened` is required: without it the command refuses, accepts nothing and says so. For a task with nothing to see, hear or use, write `--opened "nothing to open: <why>"`. The usage journal records `fast_accept` and `opened`, and `ens survey` prints how many such acceptances it found, with and without `--opened`. When no deliverable is recorded, or 10 or more tasks were accepted since it was, the output adds a line asking the conductor to record where the result is now with `ens deliverable`. For a task linked to tickets, every linked ticket needs a decision: `--ticket-state ID=STATE` writes a state the ticket\'s record type allows (one that needs the user\'s acceptance, such as done, also needs `--user-accepted "the user\'s words"`), and `--ticket-keep ID=REASON` leaves it as it is. Without a decision for each, the command refuses, accepts nothing and prints each ticket\'s current state with the lines to copy (see "Ticket systems").'),
               zh=('`ens accept E-n`',
-                  '只有指挥能用：验收一个已报告完成的任务。`--opened "<你运行或打开了什么，看到了什么>"` 会写进验收帖，用户在看板和 `ens show E-n` 里都能读到；任何验收都可以带，至少 12 个字符，且不能只是任务编号或 `done`。如果完成帖发出不到 120 秒（可用 `ENSEMBLE_FAST_ACCEPT_SECONDS` 调整），且之后没有审阅成员或只读成员在该任务下发过帖，就必须带 `--opened`：不带则命令拒绝、不验收，并说明原因。任务没有什么要给用户看、听或使用的，就写 `--opened "nothing to open: <原因>"`。使用记录里会写 `fast_accept` 和 `opened`，`ens survey` 会列出这类验收的个数，并分开写了和没写 `--opened` 的。还没有成果条目，或记下之后又验收了 10 个以上的任务时，输出多一行，请指挥用 `ens deliverable` 说明成果现在在哪。'))
+                  '只有指挥能用：验收一个已报告完成的任务。`--opened "<你运行或打开了什么，看到了什么>"` 会写进验收帖，用户在看板和 `ens show E-n` 里都能读到；任何验收都可以带，至少 12 个字符，且不能只是任务编号或 `done`。如果完成帖发出不到 120 秒（可用 `ENSEMBLE_FAST_ACCEPT_SECONDS` 调整），且之后没有审阅成员或只读成员在该任务下发过帖，就必须带 `--opened`：不带则命令拒绝、不验收，并说明原因。任务没有什么要给用户看、听或使用的，就写 `--opened "nothing to open: <原因>"`。使用记录里会写 `fast_accept` 和 `opened`，`ens survey` 会列出这类验收的个数，并分开写了和没写 `--opened` 的。还没有成果条目，或记下之后又验收了 10 个以上的任务时，输出多一行，请指挥用 `ens deliverable` 说明成果现在在哪。任务关联了工单时，每张关联的票都要指挥决定：`--ticket-state 工单=状态` 写这类记录允许的状态（done 这类要用户验收的状态还要带 `--user-accepted "用户的原话"`），`--ticket-keep 工单=原因` 保持原状。有一张没决定，命令就拒绝、不验收，并列出每张票现在的状态和可以直接复制的写法（见「工单系统」）。'))
     s.add_argument("task")
     s.add_argument("--opened", help=msg("opened_help"))
+    _ticket_state_options(s, user=True)
 
     s = command("return", cmd_return, msg("return_help"))
     reference(s, 'everyday', 130,
               en=('`ens return E-n [--attach FILE] [reason]`',
-                  'Conductor only: send a reported task back, mentioning its owner. If the conductor already posted to that owner on the task in the last 60 seconds, the command still works and adds a line saying a return right after a post costs the member an extra turn. `--attach` works as in `ens post`.'),
+                  'Conductor only: send a reported task back, mentioning its owner. If the conductor already posted to that owner on the task in the last 60 seconds, the command still works and adds a line saying a return right after a post costs the member an extra turn. `--attach` works as in `ens post`. A linked ticket in review moves back to in progress; one already finished makes the command refuse unless `--ticket-state` or `--ticket-keep` says what to do (see "Ticket systems").'),
               zh=('`ens return E-n [--attach 文件] [reason]`',
-                  '只有指挥能用：打回一个已报告完成的任务，并点负责人的名。如果指挥 60 秒内刚在该任务上给负责人发过帖，命令照常执行，并多给一行，说明发帖后马上打回会让成员白多跑一轮。 `--attach` 用法同 `ens post`。'))
+                  '只有指挥能用：打回一个已报告完成的任务，并点负责人的名。如果指挥 60 秒内刚在该任务上给负责人发过帖，命令照常执行，并多给一行，说明发帖后马上打回会让成员白多跑一轮。 `--attach` 用法同 `ens post`。关联的票在等验收时改回进行中；已经完成时拒绝，除非用 `--ticket-state` 或 `--ticket-keep` 说明怎么处理（见「工单系统」）。'))
     s.add_argument("task")
     s.add_argument("reason", nargs="?", help=msg("reason_help"))
     s.add_argument("--attach", action="append", metavar=msg("file_arg"), help=msg("attach_help"))
+    _ticket_state_options(s)
 
     s = command("drop", cmd_drop, msg("drop_help"))
     reference(s, 'everyday', 140,
               en=('`ens drop E-n [reason]`',
-                  'Conductor only: cancel a task that is no longer needed. Its state becomes `dropped`; the board does not count it in the progress total and it does not show as "not started". Its owner, if still present, is mentioned and told to stop. A task that is already accepted cannot be dropped.'),
+                  'Conductor only: cancel a task that is no longer needed. Its state becomes `dropped`; the board does not count it in the progress total and it does not show as "not started". Its owner, if still present, is mentioned and told to stop. A task that is already accepted cannot be dropped. While a linked ticket is in progress and no other task works on it, the command refuses unless `--ticket-state` or `--ticket-keep` says what to do (see "Ticket systems").'),
               zh=('`ens drop E-n [reason]`',
-                  '只有指挥能用：作废一个不再需要的任务。它的状态变成 `dropped`，看板的进度总数不算它，也不算在「还没人接」里；负责人还在场时会被点名，让它停手。已经接受的任务不能作废。'))
+                  '只有指挥能用：作废一个不再需要的任务。它的状态变成 `dropped`，看板的进度总数不算它，也不算在「还没人接」里；负责人还在场时会被点名，让它停手。已经接受的任务不能作废。关联的票还在进行中、又没有别的任务在做它时拒绝，除非用 `--ticket-state` 或 `--ticket-keep` 说明怎么处理（见「工单系统」）。'))
     s.add_argument("task", metavar="E-n")
     s.add_argument("reason", nargs="?", help=msg("drop_reason_help"))
+    _ticket_state_options(s)
 
     s = sub.add_parser("stats", help=msg("stats_help"), description=msg("stats_help"))
     reference(s, 'advanced', 370,

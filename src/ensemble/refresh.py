@@ -62,7 +62,11 @@ def _update(e: Ensemble, record: dict, **fields) -> dict | None:
 
 def first_message(e: Ensemble) -> str:
     meta = e.meta()
-    return agent_msg("refresh_first_message", e.id, meta.get("title", ""))
+    from . import tickets
+
+    text = agent_msg("refresh_first_message", e.id, meta.get("title", ""))
+    section = tickets.guidance_for(e)
+    return text + "\n\n" + section if section else text
 
 
 def _new_shift(e: Ensemble) -> None:

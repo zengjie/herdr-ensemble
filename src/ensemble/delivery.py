@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, wait, watch
+from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, tickets, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
@@ -137,13 +137,21 @@ class Delivery:
             if meta.get("ended") or CONDUCTOR not in members:
                 return
             seen = build.seen_guide(members[CONDUCTOR]["terminal"])
-            if seen is not None and build.text_hash(seen) == build.text_hash(build.guide_text()):
+            # what `ens guide` prints: the shared text plus this project's ticket-system section, if it has one
+            from . import tickets
+            section = tickets.guidance_for(self.ens)
+            current = build.guide_text() + ("\n" + section if section else "")
+            if seen is not None and build.text_hash(seen) == build.text_hash(current):
                 return
             if any(p.get("kind") == "guide_changed" and p.get("build") == running for p in self.ens.posts()):
                 return
             old = (previous or {}).get("build") or msg("build_unknown")
-            ops._append(self.ens, members, msg("scribe"), msg("guide_changed", old, running),
-                        kind="guide_changed", build=running)
+            text = msg("guide_changed", old, running)
+            before = dict(build.sections(seen)) if seen is not None else {}
+            if section and any(h.startswith("## Ticket system") and before.get(h) != body
+                               for h, body in build.sections(current)):
+                text += "\n" + msg("guide_changed_tickets")  # the rules that matter, not only a pointer
+            ops._append(self.ens, members, msg("scribe"), text, kind="guide_changed", build=running)
             log(msg("guide_notice_log", running))
 
     def check_build(self, running: str) -> bool:
@@ -498,7 +506,15 @@ class Delivery:
                 infos[name] = self.hc.get(m["terminal"]) if m["terminal"] else None
             except HcError:
                 infos[name] = None
+        conductor = self.ens.members().get(CONDUCTOR)
+        if conductor and conductor["terminal"]:  # 指挥也量，放在 context.json 顶层的 conductor 下，不会被提醒
+            present[CONDUCTOR] = conductor
+            try:
+                infos[CONDUCTOR] = self.hc.get(conductor["terminal"])
+            except HcError:
+                infos[CONDUCTOR] = None
         data = context.snapshot(self.ens, present, infos, deep=True)  # 读文件和 lsof 都不在锁里做
+        present.pop(CONDUCTOR, None)
         with using_language(self.lang):
             changes = limits.track({
                 f"{limits.program_of(present[n]['agent'])}:{e.get('model') or present[n].get('model') or '-'}":
@@ -1029,6 +1045,8 @@ def run(ens: Ensemble) -> int:
                     d.check_user_questions(conductor, info)
                     d.check_stopped(time.time(), info)
                     pace.check_long_run(ens, time.time())
+                    with using_language(d.lang):
+                        tickets.check(ens, time.time())
                 d.check_startup()
                 d.deliver_once()
                 d.check_stall(time.monotonic())

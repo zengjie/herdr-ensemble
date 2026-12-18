@@ -544,7 +544,6 @@ def test_ens_ticket_validates_and_is_for_the_conductor(w, toy):
     for argv, words in ((["TK-101=nope", "x"], "不能写成"),
                         (["TK-999=todo", "x"], "TK-999"),
                         (["TK-101=closed", "x"], "--user-accepted"),
-                        (["TK-101=todo", "x", "--user-accepted", "好"], "--user-accepted"),
                         (["TK-101", "x"], "工单=值"),
                         (["TK-101=todo", " "], "原因")):
         code, _, err = w.ens("ticket", *argv)
@@ -575,8 +574,41 @@ def test_ens_ticket_checks_every_pair_before_writing_any(w, toy):
     assert code and "TK-102" in err and ticket(w, "TK-101")["state"] == "todo"
     code, _, err = w.ens("ticket", "TK-101=review", "TK-102=closed", "x")  # one pair needs the user's words
     assert code and "--user-accepted" in err and ticket(w, "TK-101")["state"] == "todo"
-    code, _, err = w.ens("ticket", "TK-101=review", "TK-102=review", "x", "--user-accepted", "好")  # none needs them
-    assert code and "--user-accepted" in err and ticket(w, "TK-101")["state"] == "todo"
+    out = w.ok("ticket", "TK-101=review", "TK-102=review", "x", "--user-accepted", "好")  # none needs them: written, not recorded
+    assert [ticket(w, t)["state"] for t in ("TK-101", "TK-102")] == ["review", "review"]
+    assert "没有记下" in out and "好" not in out
+
+
+def test_ens_ticket_takes_the_reason_as_a_flag_and_names_the_wrong_flags(w, toy):
+    w.start()
+    w.add("dev", ticket="TK-101")
+    out = w.ok("ticket", "TK-101=review", "TK-102=review", "--reason", "用户批准一起交付")
+    assert "用户批准一起交付" in out and ticket(w, "TK-102")["state"] == "review"
+    code, _, err = w.ens("ticket", "TK-101=todo", "--note", "x")
+    assert code and "--reason" in err and "ens ticket" in err and "--note" in err
+    code, _, err = w.ens("ticket", "TK-101=todo", "--why", "x")
+    assert code and "--reason" in err
+    code, _, err = w.ens("ticket", "TK-101=todo", "x", "--reason", "y")  # a reason given twice
+    assert code and ticket(w, "TK-101")["state"] == "review"
+
+
+def test_ens_ticket_help_gives_two_examples(w, toy):
+    w.start()
+    code, out, err = w.ens("ticket", "--help")
+    text = out + err
+    assert code == 0 and "--reason" in text
+    assert "014=open 015=open --reason" in text and "--user-accepted" in text and "014=done" in text
+
+
+def test_ens_ticket_refusals_are_named_in_the_usage_log(w, toy):
+    from ensemble import usage
+    w.start()
+    w.add("dev", ticket="TK-101")
+    w.ens("ticket", "TK-10X=review", "x")  # no such ticket: the closest ids come with it
+    w.ens("ticket", "TK-101=review")  # no reason
+    keys = [e.get("error") for e in usage.entries(w.dir) if e.get("command") == "ticket"]
+    assert len(keys) == 2 and all(k and k != "EnsembleError" for k in keys), keys
+    assert keys[1] == "tickets_set_reason" and keys[0] in ("tickets_unknown", "tickets_unknown_closest")
 
 
 def test_the_scribe_names_a_lost_write(w, toy):
@@ -620,7 +652,7 @@ def test_the_member_guide_has_no_ticket_rule_without_a_system(w):
 def test_a_ticket_question_is_answered_in_the_system_and_closed_on_the_board(w, toy):
     w.start()
     w.add("dev", ticket="TK-101")
-    out = w.ok("ask", "--task", "E-1", "门刷什么颜色？", "--option", "白", "--option", "绿")
+    out = w.ok("ask", "--ticket", "TK-101", "门刷什么颜色？", "--option", "白", "--option", "绿")
     assert "玩具面板" in out
     assert toy.asked == [("toy-1", "TK-101", "门刷什么颜色？", ["白", "绿"])]
     question = w.board()[-1]
@@ -650,19 +682,32 @@ def test_a_clarification_is_shown_to_the_conductor_and_the_question_stays(w, toy
     assert "Q-1" in w.ok("questions")
 
 
-def test_every_question_goes_to_the_system_even_without_a_ticket(w, toy):
-    """Q-44 answer A: in such a project the user answers the conductor's questions only in the system."""
+def test_a_question_without_ticket_stays_on_the_board_even_in_a_project_with_a_system(w, toy):
+    """12-17 correction to Q-44: the ensemble's own questions are asked and answered on the board."""
     w.start()
     out = w.ok("ask", "要不要推送？", "--option", "推送", "--option", "不推")
-    assert "玩具面板" in out
-    assert toy.asked == [("toy-1", None, "要不要推送？", ["推送", "不推"])]
-    question = w.board()[-1]
-    assert question["ticket_question"]["ticket"] is None
-    code, _, err = w.ens("answer", "Q-1", "推送", "--user")
-    assert code and "玩具面板" in err
-    toy.answers["toy-1"] = {"mode": "answer", "text": "推送", "reply": {"id": "r1"}, "items": []}
+    assert "玩具面板" not in out and "--ticket" in out
+    assert toy.asked == [] and "ticket_question" not in w.board()[-1]
+    w.ok("answer", "Q-1", "推送", "--user")
+    assert "Q-1" not in w.ok("questions")
+
+
+def test_a_linked_ticket_that_is_not_named_does_not_send_the_question_to_the_system(w, toy):
+    w.start()
+    w.add("dev", ticket="TK-101")
+    out = w.ok("ask", "--task", "E-1", "门刷什么颜色？")
+    assert toy.asked == [] and "ticket_question" not in w.board()[-1]
+    assert "关联的工单没有让它进工单系统" in out and "--ticket" in out
+    w.ok("answer", "Q-1", "白", "--user")
+
+
+def test_a_question_asked_in_the_system_is_still_read_after_the_routing_change(w, toy):
+    w.start()
+    w.ok("ask", "--ticket", "TK-102", "门刷什么颜色？")
+    w.ok("ask", "要不要推送？")
+    toy.answers["toy-1"] = {"mode": "answer", "text": "绿", "reply": {"id": "r1"}, "items": []}
     tickets.check(tickets.Ensemble(w.dir), 5000.0)
-    assert w.board()[-1]["kind"] == "answer" and "Q-1" not in w.ok("questions")
+    assert [q for q in w.ok("questions").split() if q.startswith("Q-")] == ["Q-2"]
 
 
 def test_a_question_stays_on_the_board_when_the_system_refuses_it(w, toy):
@@ -672,7 +717,7 @@ def test_a_question_stays_on_the_board_when_the_system_refuses_it(w, toy):
         raise ValueError("helper missing")
 
     toy.ask = refuse
-    out = w.ok("ask", "要不要推送？")
+    out = w.ok("ask", "--ticket", "TK-101", "要不要推送？")
     assert "helper missing" in out and "ticket_question" not in w.board()[-1]
     w.ok("answer", "Q-1", "推送", "--user")
 
@@ -711,6 +756,44 @@ def test_the_scribe_does_not_report_a_ticket_state_ens_wrote(w, toy):
     put(w, "TK-101", state="todo")  # the ticket ens wrote was changed by someone afterwards
     guard.check(e)
     assert "TK-101.json" in _guard_notes(w)[-1]
+
+
+def test_the_scribe_does_not_report_an_ens_ticket_write_on_a_ticket_no_task_is_linked_to(w, toy):
+    import subprocess
+    from ensemble import guard
+    from ensemble.store import Ensemble
+    git = _git_repo(w)
+    w.start()
+    w.add("dev", ticket="TK-101", workspace="worktree")  # a task exists, so the guard is watching
+    e = Ensemble(w.dir)
+    guard.check(e)
+    out = w.ok("ticket", "TK-102=doing", "改成进行中", "--assignee", "boss")  # TK-102 has no task
+    assert "没有任务" in out or "no task" in out or "TK-102" in out
+    assert git("status", "--porcelain").count("TK-102") == 1
+    guard.check(e)
+    assert _guard_notes(w) == []
+    put(w, "TK-102", state="todo")  # a later hand edit to another state is still reported
+    guard.check(e)
+    assert "TK-102.json" in _guard_notes(w)[-1]
+
+
+def test_a_keep_note_is_marked_outdated_when_the_ticket_moved_on(w, toy):
+    w.start()
+    w.add("dev", ticket="TK-101")
+    term = w.members()["dev"]["terminal"]
+    w.ok("post", "--task", "E-1", "@conductor [done] x", term=term)
+    w.ok("accept", "E-1", "--ticket-keep", "TK-101=先保持开着")
+    assert w.tasks()["E-1"]["ticket_keep_state"] == {"TK-101": "doing"}
+    shown = w.ok("tickets")
+    assert "先保持开着" in shown and "已过期" not in shown
+    put(w, "TK-101", state="closed")  # the ticket moved on after the note was written
+    shown = w.ok("tickets")
+    assert "先保持开着" in shown and "已过期：票现在是 closed，写下时是 doing" in shown
+    # an old note with no recorded state: marked only once the ticket is finished
+    data = w.tasks()
+    data["E-1"].pop("ticket_keep_state")
+    (w.dir / "tasks.json").write_text(json.dumps({"tasks": list(data.values())}))
+    assert "可能已过期" in w.ok("tickets")
 
 
 # 规则送到用的地方 ----------------------------------------------------------------
@@ -774,3 +857,14 @@ def test_accept_and_land_name_the_record_files_a_branch_changes(w, toy):
     deliver(w, term)
     out = w.ok("accept", "E-1")
     assert "改了 2 个 .toy-tickets 下的文件" in out and "TK-102.json" in out and "NEW.md" in out
+
+
+def test_a_ticket_and_its_state_as_two_words_is_refused_with_the_corrected_form(w, toy):
+    w.start()
+    code, _, err = w.ens("ticket", "TK-101", "closed", "收口", "--user-accepted", "同意")
+    assert code and 'ens ticket TK-101=closed "收口"' in err
+    code, _, err = w.ens("ticket", "TK-101", "closed", "TK-102", "review", "--reason", "一起改")
+    assert code and 'ens ticket TK-101=closed TK-102=review --reason "一起改"' in err
+    code, _, err = w.ens("ticket", "TK-101", "closed")
+    assert code and 'ens ticket TK-101=closed "<reason>"' in err
+    assert tickets.two_word_form(["TK-101=closed", "原因"]) is None

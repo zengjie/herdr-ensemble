@@ -34,6 +34,10 @@ object with these members; ``found`` is the dict ``detect`` returned and is stor
   keeps them; returns a handle stored with the question.
 - ``reply(found, handle) -> str | None``: the user's answer once there is one.
 - ``acknowledge(found, handle, answer, evidence) -> None``: declare that the answer was read and processed.
+- ``can_link(ticket) -> bool`` (optional): whether a task may be linked to this record (`--ticket`). A system
+  that keeps Specs or Maps among the records the conductor sets by name says no for those.
+- ``refuse(found, ticket, state) -> {'zh': str, 'en': str} | None`` (optional): why the system's own rules do
+  not allow this state now (a Spec with a child still advancing), checked by `ens ticket` before it writes.
 - ``where_to_answer(found) -> {'zh': str, 'en': str}``: where the user answers, for people.
 """
 from __future__ import annotations
@@ -149,6 +153,22 @@ def _require(e: Ensemble):
     return current
 
 
+def lookup(adapter, found: dict, ref: str, link: bool = False) -> dict:
+    """The ticket REF names, or an error that lists the full ids it could mean, ready to copy. With LINK the
+    record must be one a task can be linked to (an adapter may keep Specs and the like for `ens ticket` only)."""
+    ticket = adapter.find(found, ref.strip())
+    if ticket is not None:
+        can = getattr(adapter, "can_link", None)
+        if link and can and not can(ticket):
+            raise EnsembleError(msg("tickets_not_linkable", ticket["id"], ticket.get("kind", "?")))
+        return ticket
+    close = getattr(adapter, "candidates", None)
+    options = close(found, ref.strip()) if close else []
+    if options:  # one message with its key, so the usage log names the refusal
+        raise EnsembleError(msg("tickets_unknown_closest", ref, found["label"], "  ".join(options)))
+    raise EnsembleError(msg("tickets_unknown", ref, found["label"]))
+
+
 def resolve(e: Ensemble, refs: list[str]) -> list[dict]:
     """Tickets named on the command line, in order, without repeats. Unknown names are refused."""
     if not refs:
@@ -156,9 +176,7 @@ def resolve(e: Ensemble, refs: list[str]) -> list[dict]:
     adapter, found = _require(e)
     result, seen = [], set()
     for ref in refs:
-        ticket = adapter.find(found, ref.strip())
-        if ticket is None:
-            raise EnsembleError(msg("tickets_unknown", ref, found["label"]))
+        ticket = lookup(adapter, found, ref, link=True)
         if ticket["id"] not in seen:
             seen.add(ticket["id"])
             result.append(ticket)
@@ -206,10 +224,7 @@ def _despite(e: Ensemble, pairs: dict[str, str]) -> dict[str, str]:
     adapter, found = _require(e)
     out = {}
     for ref, why in pairs.items():
-        ticket = adapter.find(found, ref)
-        if ticket is None:
-            raise EnsembleError(msg("tickets_unknown", ref, found["label"]))
-        out[ticket["id"]] = why
+        out[lookup(adapter, found, ref, link=True)["id"]] = why
     return out
 
 
@@ -255,23 +270,66 @@ _READING = re.compile(r"\b(read|check|see|refer|cite|review|look)\b|读|看|参�
 _EXPLICIT = re.compile(r"改成|改为|设为|设成|标成|标为|\bset\b.*\bto\b|\bmark\b.*\bas\b|\bchange\b.*\bto\b", re.I)
 
 
+_FORBID = re.compile(
+    r"不要|不得|不许|不能|不可|严禁|禁止|绝不|切勿|勿|别(?:改|动|碰|写)|不(?:改|动|碰|写)|只读|"
+    r"\b(?:do not|don't|never|must not|mustn't|not to|read-only|readonly|no edits?)\b", re.I)
+_PATH_WRITE = re.compile(
+    r"\b(?:set|mark|change|update|close|write|flip|resolve|reopen|edit|sync|add|create|modify|append)\b|"
+    r"改|更新|写入|写成|写进|标成|标为|设为|设成|关闭|同步|收口|新增|新建|追加|回填|落盘", re.I)
+_BULLET = re.compile(r"(?:\s*(?:[-*•]|\d+[.)])\s|\s+\S)")
+
+
+def _line_mode(line: str) -> str | None:
+    """What one brief line says about records: 'forbid' (a ban or a read-only note, which wins over every other
+    word on the line), 'write' (asks to change them), 'read' (names them as reading) or None (says nothing)."""
+    if _FORBID.search(line):
+        return "forbid"
+    if _PATH_WRITE.search(line) and not (_READING.search(line) and not _EXPLICIT.search(line)):
+        return "write"
+    return "read" if _READING.search(line) else None
+
+
+def _asks_to_write_records(brief: str, where: str) -> bool:
+    """True when a line that names the records directory asks to change it. A line that only names the path
+    takes the meaning of the sentence above it (a bullet under 'files you may edit' writes, under 'read first'
+    or 'never touch' it does not); a heading or a new plain sentence ends that carry-over."""
+    mode = None
+    for line in brief.splitlines():
+        if not line.strip():
+            continue
+        own = _line_mode(line)
+        if line.lstrip().startswith("#"):
+            mode = own
+            continue
+        if own is None and _BULLET.match(line):
+            here = mode  # a list item or indented line that says nothing itself takes the sentence above it
+        else:
+            here = mode = own
+        if where in line and here == "write":
+            return True
+    return False
+
+
 def records_warning(e: Ensemble, brief: str, member: dict) -> list[str]:
     """One warning when a member in its own worktree is asked to change ticket states or the records directory.
 
     A worktree's copy of the records is not the one the project's board reads (the conductor's directory), so
     nothing shows until a merge, and ens's ticket rules do not apply to it. The brief is judged by two signs:
-    it names a path under the records directory, or one line names a real ticket together with a verb that
-    writes and a state word. A brief that only cites a ticket as reading has neither. The conductor is warned
-    rather than refused: the heuristic can be wrong, and a member that adds new record files to be merged is a
-    legitimate task, so a refusal would cost more than the sentence does."""
+    a line that names the records directory and asks to change it, or one line that names a real ticket
+    together with a verb that writes and a state word. A ban ("do not touch .scratch/records"), a read-only
+    note and a reading list are neither: a prohibition on a line wins over every other word on it. The
+    conductor is warned rather than refused: the heuristic can be wrong, and a member that adds new record
+    files to be merged is a legitimate task, so a refusal would cost more than the sentence does."""
     current = system(e)
     if current is None or not member.get("branch"):
         return []
     found = current[1]
     where = found.get("records")
-    hit = bool(where and where in brief)
+    hit = bool(where and where in brief and _asks_to_write_records(brief, where))
     if not hit:
         for line in brief.splitlines():
+            if _FORBID.search(line):
+                continue
             reading = _READING.search(line) and not _EXPLICIT.search(line)
             named = infer(e, line) if _WRITE_VERB.search(line) and not reading else []
             if named and (_STATE_WORD.search(line)
@@ -337,6 +395,42 @@ def member_text(e: Ensemble, tickets: list[dict]) -> str:
         if t.get("blocked"):
             lines.append(agent_msg("tickets_member_blocked", ", ".join(t["blocked"])))
     return "\n".join(lines)
+
+
+_STATE_NAMES = frozenset((
+    "open", "todo", "ready-for-agent", "claimed", "in-progress", "in-review", "done", "resolved", "deferred",
+    "cancelled", "superseded", "closed", "active", "wontfix"))
+
+
+def two_word_form(words: list[str], reason: str | None = None, e: Ensemble | None = None) -> str | None:
+    """The corrected command when WORDS write a ticket and its state as two words (`ens ticket 03-main done`),
+    else None. A bare name followed by a state word is such a pair; the last other word is the reason. A word
+    is a state when it is a common one or one the named record allows in the project's ticket system."""
+    current = system(e) if e is not None else None
+
+    def is_state(ref: str, word: str) -> bool:
+        if word.lower() in _STATE_NAMES:
+            return True
+        try:
+            ticket = current[0].find(current[1], ref) if current else None
+            return bool(ticket) and word in current[0].allowed(ticket)
+        except (OSError, ValueError):
+            return False
+
+    pairs, rest, two, i = [], [], False, 0
+    while i < len(words):
+        word = words[i]
+        if "=" not in word and i + 1 < len(words) and is_state(word, words[i + 1]):
+            pairs.append(f"{word}={words[i + 1]}")
+            two, i = True, i + 2
+        else:
+            (pairs if "=" in word else rest).append(word)
+            i += 1
+    if not two:
+        return None
+    if reason is not None:
+        return "ens ticket " + " ".join(pairs) + f' --reason "{reason}"'
+    return "ens ticket " + " ".join(pairs) + (f' "{rest[-1]}"' if rest else ' "<reason>"')
 
 
 def parse_pairs(items: list[str] | None, option: str) -> dict[str, str]:
@@ -514,9 +608,10 @@ def remember(e: Ensemble, task_id: str | None, ticket: dict, state: str, assigne
 
     The ticket file is the project's and ens does not commit it, so a merge or an edit by someone else can put
     the old state back. What ens wrote is what lets `ens tickets`, the scribe and `ens accept` notice that."""
-    if not task_id:
-        return
     with e.lock():
+        _note_write(e, ticket, state, assignee)
+        if not task_id:
+            return
         tasks = e.tasks()
         task = next((t for t in tasks["tasks"] if t["id"] == task_id), None)
         if task is None:
@@ -527,16 +622,41 @@ def remember(e: Ensemble, task_id: str | None, ticket: dict, state: str, assigne
             entry["assignee"] = assignee
         elif assignee == "":  # the conductor cleared it: ens no longer expects one
             entry.pop("assignee", None)
-        for field in ("ticket_keep", "ticket_set"):  # a newer decision replaces a kept or set one
+        for field in ("ticket_keep", "ticket_keep_state", "ticket_set"):  # a newer decision replaces a kept or set one
             (task.get(field) or {}).pop(ticket["id"], None)
             if task.get(field) == {}:
                 task.pop(field)
         e.save_tasks(tasks)
 
 
-def store_keeps(task: dict, keeps: dict[str, str]) -> None:
-    if keeps:
-        task.setdefault("ticket_keep", {}).update(keeps)
+def _note_write(e: Ensemble, ticket: dict, state: str, assignee: str | None) -> None:
+    """Record every ticket write ens makes, linked to a task or not, in `ticket-writes.json` (caller holds the lock).
+
+    The scribe's guard reads it to tell ens's own edits to a record file from someone else's."""
+    writes = e._read("ticket-writes.json", {})
+    entry = writes.setdefault(ticket["id"], {})
+    entry.update(state=state, at=time.time())
+    if assignee:
+        entry["assignee"] = assignee
+    elif assignee == "":
+        entry.pop("assignee", None)
+    e._write("ticket-writes.json", writes)
+
+
+def store_keeps(e: Ensemble, task: dict, keeps: dict[str, str]) -> None:
+    """Keep the conductor's reasons for leaving tickets as they are, with the state each ticket had then, so
+    `ens tickets` can tell when the ticket has moved on and the reason no longer describes it."""
+    if not keeps:
+        return
+    task.setdefault("ticket_keep", {}).update(keeps)
+    current = system(e)
+    if current is None:
+        return
+    adapter, found = current
+    for tid in keeps:
+        ticket = adapter.find(found, tid)
+        if ticket and not ticket.get("missing"):
+            task.setdefault("ticket_keep_state", {})[tid] = ticket["state"]
 
 
 # 等用户回答的问题 ------------------------------------------------------------------
@@ -544,12 +664,13 @@ def store_keeps(task: dict, keeps: dict[str, str]) -> None:
 
 def publish_question(e: Ensemble, ticket_ref: str | None, task_id: str | None, text: str,
                      options: list[str]) -> tuple[dict, str | None]:
-    """Put a conductor's question where the project's ticket system keeps questions for the user.
+    """Put a conductor's question about a ticket where the project's ticket system keeps questions for the user.
 
-    In a project with a ticket system every question goes there, about a ticket or not (the ticket, when
-    there is one, is linked as the question's source): the user answers in one place. Returns the fields
-    to store with the board's question post and a line to print. A project without a ticket system gets
-    ({}, None); a question the system refused stays on the board, and the line says why."""
+    Only an explicit --ticket sends a question there: it is about that ticket's content, and the user
+    answers in the ticket system. Any other question (how the ensemble works, approvals, pushes, the
+    left-out proposal) stays on the board and is answered there, also when the task is linked to tickets.
+    Returns the fields to store with the board's question post and a line to print. A question the
+    system refused stays on the board, and the line says why."""
     import secrets
 
     current = system(e)
@@ -557,13 +678,14 @@ def publish_question(e: Ensemble, ticket_ref: str | None, task_id: str | None, t
         raise EnsembleError(msg("tickets_none", e.meta().get("cwd", "")))
     if current is None:
         return {}, None
+    if not ticket_ref:
+        linked = False
+        if task_id:
+            task = next((t for t in e.tasks()["tasks"] if t["id"] == task_id), None)
+            linked = bool((task or {}).get("tickets"))
+        return {}, msg("tickets_ask_board_linked" if linked else "tickets_ask_board")
     adapter, found = current
-    ticket = resolve(e, [ticket_ref])[0] if ticket_ref else None
-    if ticket is None and task_id:
-        task = next((t for t in e.tasks()["tasks"] if t["id"] == task_id), None)
-        ids = (task or {}).get("tickets") or []
-        ticket = adapter.find(found, ids[0]) if ids else None
-    # 项目有工单系统时，指挥问用户的每一件事都放进系统里等用户回答的地方，不只是关于某张票的
+    ticket = resolve(e, [ticket_ref])[0]
     where = adapter.where_to_answer(found)
     try:
         handle = adapter.ask(found, ticket, e.id, f"q{secrets.token_hex(3)}", text, options)
@@ -571,7 +693,7 @@ def publish_question(e: Ensemble, ticket_ref: str | None, task_id: str | None, t
         return {}, msg("tickets_ask_failed", err)
     from .messages import language, environment_language
 
-    fields = {"ticket_question": {"system": adapter.name, "ticket": ticket["id"] if ticket else None, "handle": handle, "where": where}}
+    fields = {"ticket_question": {"system": adapter.name, "ticket": ticket["id"], "handle": handle, "where": where}}
     return fields, msg("tickets_ask_where", where.get(language.get() or environment_language(), ""))
 
 
@@ -680,9 +802,9 @@ def set_states(e: Ensemble, pairs: dict[str, str], reason: str, user_words: str 
 
     PAIRS maps ticket -> state; one reason (and one set of the user's words) covers all of them. Every pair is
     checked before any file is written. Each state must be one the ticket's record type allows; a state that
-    needs the user's acceptance also needs the user's words, and words that no pair needs are refused. A ticket
-    that already has the state is a decision too: nothing is written, the decision is recorded. A ticket no task
-    is linked to may be set as well (the user approved closing it): it is written in the ensemble's directory,
+    needs the user's acceptance also needs the user's words; words that no pair needs are not recorded, and the
+    returned lines say so. A ticket that already has the state is a decision too: nothing is written, the
+    decision is recorded. A ticket no task is linked to may be set as well (the user approved closing it): it is written in the ensemble's directory,
     where the project's own tools read it, and nothing is recorded on a task. For a linked ticket ens's record
     of what it wrote is updated on every task linked to it, so a later repair does not put the old state back,
     and the reason is kept (``ticket_set``) so the scribe does not flag the ticket for disagreeing with its
@@ -693,20 +815,26 @@ def set_states(e: Ensemble, pairs: dict[str, str], reason: str, user_words: str 
     all_tasks = e.tasks()["tasks"]
     plan_ = []
     for ref, state in pairs.items():
-        ticket = adapter.find(found, ref.strip())
-        if ticket is None:
-            raise EnsembleError(msg("tickets_unknown", ref, found["label"]))
+        ticket = lookup(adapter, found, ref)
         allowed = adapter.allowed(ticket)
         if state not in allowed:
             raise EnsembleError(msg("tickets_bad_state", ticket["id"], state, ", ".join(allowed)))
+        refuse = getattr(adapter, "refuse", None)
+        why_not = refuse(found, ticket, state) if refuse and state != ticket["state"] else None
+        if why_not:
+            from .messages import environment_language, language
+
+            raise EnsembleError(msg("tickets_refused", ticket["id"], state,
+                                    why_not.get(language.get() or environment_language(), "")))
         if adapter.needs_user(ticket, state) and not user_words:
             raise EnsembleError(msg("tickets_needs_user", ticket["id"], state))
         if assignee is not None and "assignee" not in ticket:
             raise EnsembleError(msg("tickets_no_assignee", ticket["id"]))
         tasks = [t for t in all_tasks if ticket["id"] in (t.get("tickets") or [])]
         plan_.append((ticket, state, tasks))
-    if user_words and not any(adapter.needs_user(t, s) for t, s, _ in plan_):
-        raise EnsembleError(msg("tickets_user_words_unused"))
+    ignored = bool(user_words) and not any(adapter.needs_user(t, s) for t, s, _ in plan_)
+    if ignored:  # no state needs the words: write the states, record no words, and say so once
+        user_words = None
     lines, out, linked_ids = [], [], {}
     for ticket, state, tasks in plan_:
         assignee_change = assignee is not None and assignee != (ticket.get("assignee") or "")
@@ -722,6 +850,9 @@ def set_states(e: Ensemble, pairs: dict[str, str], reason: str, user_words: str 
                 raise EnsembleError(msg("tickets_write_failed", ticket["id"], err)) from err
         for task in tasks:
             remember(e, task["id"], written, state, assignee if assignee_change else None)
+        if not tasks and (state != ticket["state"] or assignee_change):  # nothing is linked: still on record for the guard
+            remember(e, None, written, state, assignee if assignee_change else None)
+        for task in tasks:
             linked_ids.setdefault(task["id"], []).append(ticket["id"])
         names = ", ".join(t["id"] for t in tasks) or msg("tickets_set_no_task")
         lines.append(msg("tickets_set_same" if state == ticket["state"] else "tickets_set_line", ticket["id"],
@@ -729,6 +860,8 @@ def set_states(e: Ensemble, pairs: dict[str, str], reason: str, user_words: str 
         if assignee_change:
             lines.append(msg("tickets_set_assignee", ticket["id"], ticket.get("assignee") or "-", assignee or "-"))
         out.append(written)
+    if ignored:
+        lines.append(msg("tickets_user_words_ignored"))
     if linked_ids:
         with e.lock():
             data = e.tasks()
@@ -924,12 +1057,25 @@ def rows(e: Ensemble, show_all: bool = False) -> list[tuple]:
         work = ", ".join(f"{task['id']} {task['state']}" for task in linked_tasks) or "-"
         notes = [problems[(task["id"], tid)] for task in linked_tasks
                  if (task["id"], tid) in problems]
-        keeps = [f"{msg('tickets_kept_reason')}: {task['ticket_keep'][tid]}" for task in linked_tasks
-                 if tid in (task.get("ticket_keep") or {})]
+        keeps = [f"{msg('tickets_kept_reason')}{_keep_outdated(task, t)}: {task['ticket_keep'][tid]}"
+                 for task in linked_tasks if tid in (task.get("ticket_keep") or {})]
         keeps += list(dict.fromkeys(f"{msg('tickets_set_by_conductor')}: {task['ticket_set'][tid]}"
                                     for task in linked_tasks if tid in (task.get("ticket_set") or {})))
         out.append((tid, t["state"], work, "; ".join(notes + keeps) or "-", t.get("title") or "-"))
     return out
+
+
+def _keep_outdated(task: dict, t: dict) -> str:
+    """A mark for a keep note written for a state the ticket no longer has; empty when it still fits.
+
+    Notes written before ens recorded the state have none: those are marked only when the ticket is finished or
+    left, where the reason ("leave it open") cannot still be right."""
+    then = (task.get("ticket_keep_state") or {}).get(t["id"])
+    if t.get("missing") or t["state"] == "?":
+        return ""
+    if then is not None:
+        return msg("tickets_keep_outdated", t["state"], then) if then != t["state"] else ""
+    return msg("tickets_keep_outdated_unknown", t["state"]) if t.get("meaning") in ("finished", "left") else ""
 
 
 def task_label(task: dict) -> str:

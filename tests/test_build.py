@@ -299,3 +299,17 @@ def test_add_still_refuses_invalid_names(w):
     w.start()
     code, _, err = w.ens("add", "Bad Name", "--agent", "claude", "实现 y")
     assert code == 1 and "不合规" in err
+
+
+def test_member_name_limit_matches_the_terminal_name_limit(w):
+    from ensemble import ops
+
+    assert ops.NAME_MAX + len("ens-0000-") == ops.TERMINAL_NAME_LIMIT == 32
+    w.start()
+    longest = "a" * ops.NAME_MAX
+    w.add(longest)
+    assert w.calls("run")[-1]["argv"] and len(f"ens-{w.dir.name[-4:]}-{longest}") == 32
+    too_long = "level-end-disconnect-fix"  # 24 characters: the terminal name would be 33
+    code, _, err = w.ens("add", too_long, "--agent", "claude", "实现 y")
+    assert code == 1 and "上限是 23" in err and "level-end-disconnect-fi" in err
+    assert too_long not in w.members() and len(w.calls("run")) == 1  # nothing was created

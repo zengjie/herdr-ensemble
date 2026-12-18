@@ -145,7 +145,10 @@ def test_old_delivery_delivers_the_leave_notice_and_exits(w):
 
 def _with_history(w):
     w.ok("new", "Old", "--lang", "en", "--request", "Make the game feel good", "--done-when", "Players notice",
-         "--left-out", "Sound, the user said so", "--left-out-user-said")
+         "--left-out", "nothing")
+    w.ok("said", "Sound, the user said so", "--kind", "instruction")
+    w.ok("scope", "--request", "Make the game feel good", "--done-when", "Players notice",
+         "--left-out", "Sound, the user said so", "--left-out-user-said", "2")
     old = store.Ensemble(w.dir)
     w.ok("ask", "Which color?")
     w.ok("ask", "Which font?")
@@ -256,9 +259,10 @@ def test_fresh_keeps_conversation_when_asked_or_unsupported(w):
     old = store.Ensemble(w.dir)
     out = w.ok("new", "New", "--lang", "en", "--fresh", "--keep-conversation")
     assert "Kept the current conversation" in out and "conductor_reset" not in _new_ensemble(old).meta()
-    w.hc_edit(lambda s: s["terminals"]["t1"].update(status={"app": "pi", "state": "working"}))
+    w.hc_edit(lambda s: s["terminals"]["t1"].update(status={"app": "aider", "state": "working"}))
     out = w.ok("new", "Third", "--lang", "en", "--fresh")  # 不支持原地换对话的程序不要求交接说明
-    assert "(pi) has no known way to start a new conversation in place" in out
+    assert "(aider) has no known way to start a new conversation in place" in out
+    assert "quit and restart the program in terminal t1 yourself" in out
 
 
 def _step(w, e, **info_changes):
@@ -387,3 +391,63 @@ def test_refresh_starts_the_next_shift_but_fresh_starts_at_one(w):
     shift = [p for p in new.posts() if p.get("kind") == "conductor_shift"]
     assert len(shift) == 1 and shift[0]["mentions"] == [] and shift[0]["shift"] == 2
     assert "shift 1 handed over to shift 2" in shift[0]["text"]
+
+
+def _register_note(e, minutes_ago):
+    import time
+
+    note = e.path / "registered-note.md"
+    note.write_text("Deliverable at build/index.html\n")
+    with e.lock():
+        meta = e.meta()
+        meta["handoff_note"] = {"path": str(note), "time": time.time() - minutes_ago * 60, "seq": e.last_seq()}
+        e.save_meta(meta)
+    return note
+
+
+def test_shift_from_the_board_hands_over_the_registered_note_with_its_age(w):
+    """refresh --no-note --user means "do not wait for a new note", not "ignore the one that exists"."""
+    w.ok("new", "Run", "--lang", "en")
+    e = store.Ensemble(w.dir)
+    note = _register_note(e, 20)
+    w.hc_edit(lambda s: s["terminals"]["t1"].update(status={"app": "claude-code", "state": "idle"}))
+    w.ok("refresh", "--no-note", "--user", "-e", e.id, term=None)
+    assert _step(w, e) == "done"
+    second = _sent(w)[1]
+    assert str(note) in second and "written 20 minutes before this shift" in second and "Read the whole file" in second
+
+
+def test_shift_says_plainly_when_there_is_no_note(w):
+    w.ok("new", "Run", "--lang", "en")
+    e = store.Ensemble(w.dir)
+    w.hc_edit(lambda s: s["terminals"]["t1"].update(status={"app": "claude-code", "state": "idle"}))
+    w.ok("refresh", "--no-note", "--user", "-e", e.id, term=None)
+    assert _step(w, e) == "done"
+    assert "No handoff note was recorded" in _sent(w)[1]
+
+
+def test_fresh_first_message_hands_over_the_old_ensembles_note(w):
+    w.ok("new", "Old", "--lang", "en")
+    old = store.Ensemble(w.dir)
+    note = _register_note(old, 130)
+    w.ok("new", "New", "--lang", "en", "--fresh", "--no-note")
+    new = _new_ensemble(old)
+    assert _step(w, new, status={"app": "claude-code", "state": "done"}, turn=4) == "done"
+    second = _sent(w)[1]
+    assert str(note) in second and "written 2 h 10 min before this shift" in second
+
+
+def test_carry_over_summary_states_the_notes_age():
+    import time
+    from ensemble import carryover
+    from ensemble.messages import using_language
+
+    class Fake:
+        def meta(self):
+            return {"handoff_note": {"path": "/x", "time": 1000.0, "seq": 3}}
+
+        def last_seq(self):
+            return 7
+
+    with using_language("en"):
+        assert "25 minutes before now; 4 posts came after it" in carryover.note_age(Fake(), now=2500.0)

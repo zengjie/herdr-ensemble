@@ -166,7 +166,7 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     monkeypatch.delenv("ENSEMBLE_NO_DELIVERY")
     monkeypatch.setattr(cli, "spawn_delivery", spawn)
     out = w.ok("new", "Different", "--request", "-", "--done-when", "New tests pass",
-               "--left-out", "Deployment", "--left-out-user-said", term="t2", stdin="Another request\nSecond line")
+               "--left-out", "Another request: deployment", "--left-out-user-said", "request", term="t2", stdin="Another request\nSecond line")
     assert out.startswith(f"Reopened ended ensemble {e.id} with terminal t2 as conductor.")
     assert "Kept the original title “Original”." in out
     assert all(text in out for text in ("E-1 accepted", f"ens tasks -e {e.id}", f"ens recap -e {e.id}"))
@@ -181,8 +181,8 @@ def test_reopen_transfers_conductor_and_preserves_history(w, monkeypatch):
     assert e.posts()[:-2] == posts
     reopened, scope = e.posts()[-2:]
     assert meta["scope"] == {
-        "request": "Another request\nSecond line", "goal": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Deployment",
-        "left_out_state": "user_said",
+        "request": "Another request\nSecond line", "goal": "Another request\nSecond line", "done_when": "New tests pass", "left_out": "Another request: deployment",
+        "left_out_state": "user_said", "left_out_said": meta["scope"]["left_out_said"],
         "updated_at": scope["scope"]["updated_at"], "updated_seq": scope["seq"],
     }
     assert (reopened["agent"], reopened["kind"], reopened["mentions"]) == ("Scribe", "reopen", [])

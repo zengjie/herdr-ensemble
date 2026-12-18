@@ -107,12 +107,16 @@ def test_third_empty_read_within_five_minutes_tells_the_member_not_to_poll(w):
     outs = [w.ok("read", term=term) for _ in range(3)]
     assert all("没有未读的帖子" in o for o in outs)
     assert "Do not poll" not in outs[0] + outs[1]
-    assert "Nothing new (3 empty reads within 5 minutes). Do not poll: run `ens wait`" in outs[2]
+    assert "Nothing new (3 empty reads within 5 minutes). Do not poll." in outs[2]
+    assert "remove it from the helper" in outs[2] and "end your turn, or run `ens wait`" in outs[2]
+    # ens status 把正在轮询的成员标出来，指挥不用等场记发帖
+    assert "dev 在 5 分钟内空读 ens read 3 次" in w.ok("status")
     assert len(w.members()["dev"]["empty_reads"]) == 3
     w.ok("post", "--task", "E-1", "@dev 补一句")
     assert "补一句" in w.ok("read", term=term)
     assert "empty_reads" not in w.members()["dev"]
     assert "Do not poll" not in w.ok("read", term=term)
+    assert "空读 ens read" not in w.ok("status")  # 读到新东西后计数清零，标记消失
     # 用量记录里记下空读，ens survey 报每位成员的读帖次数
     rows = [json.loads(line) for line in (w.dir / "usage.jsonl").read_text().splitlines()]
     reads = [r for r in rows if r["command"] == "read" and r["caller"] == "dev"]
@@ -148,7 +152,9 @@ def test_long_run_reminder_once_per_twelve_hours_and_reset_by_takeover(w, monkey
     assert pace.check_long_run(e, now + 13 * 3600)
     post = e.posts()[-1]
     assert post["kind"] == "long_run" and post["mentions"] == ["conductor"] and post["agent"] == "场记"
-    assert "for 13h 0m" in post["text"] and "ens handoff-note <path>" in post["text"] and "ens new" in post["text"]
+    text = post["text"]
+    assert "for 13h 0m" in text and "ens handoff-note <path>" in text and "Shift change" in text
+    assert "ens refresh" in text and "ens new" not in text and "compacted" not in text
     assert "the user's goal, each correction the user made, open decisions" in post["text"]
     # 12 小时内不再发
     assert not pace.check_long_run(e, now + 24 * 3600)

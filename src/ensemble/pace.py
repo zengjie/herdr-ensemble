@@ -4,8 +4,12 @@
 任务从说明到验收中位 5 分钟。每位新成员都要付启动和重读代码的开销。这里只做三件事：
 
 - numbers()：从看板和任务清单算出这场合奏的节奏（ens status 一行、ens survey 一节、ens add 的提示）。
-- 空读：成员 ens read 没读到新东西，5 分钟内第三次时在输出里提醒它别轮询。计数存在它的名册记录里。
-- 长跑：同一位指挥连续指挥超过 12 小时或验收超过 300 个任务，场记提醒指挥写交接说明、换新会话接手。
+- 空读：成员 ens read 没读到新东西，5 分钟内第三次时在输出里提醒它别轮询（说明没人找它、通知会自己送到、别把 ens read 写进命令封装）；
+  ens status 同时标出正在轮询的成员。计数存在它的名册记录里。
+- 长跑：同一位指挥连续指挥超过 12 小时或验收超过 300 个任务，场记提醒指挥更新交接说明并登记，再告诉用户该换班了。
+  它和指挥的上下文提醒（context.conductor_due，kind conductor_context）叫指挥做的是同一件事，所以两者共用一个
+  12 小时的间隔：任何一条发过，长跑提醒就等 12 小时；长跑提醒发过 2 小时内，上下文的第一道线不再发（硬线照发，
+  它同时在看板上请用户换班）。量得到指挥的上下文时，长跑提醒里写上它占窗口多少。
 
 阈值都有环境变量可改。
 """
@@ -148,7 +152,29 @@ def note_read(e: Ensemble, who: str, empty: bool, now: float | None = None) -> i
         return len(reads)
 
 
+def polling_count(m: dict, now: float | None = None) -> int:
+    """这位成员此刻在名册里记着的、窗口内的空读次数；不到上限返回 0。ens status 用它标出在轮询的成员。"""
+    now = time.time() if now is None else now
+    window = empty_read_window()
+    reads = [t for t in m.get("empty_reads") or [] if isinstance(t, (int, float)) and 0 <= now - t <= window]
+    return len(reads) if len(reads) >= empty_read_limit() else 0
+
+
 # 长跑 ---------------------------------------------------------------------
+
+SHIFT_KINDS = ("conductor_back", "reopen", "conductor_shift")  # 这些帖子之后是新的一位（或一班）指挥
+RECENT_LONG_RUN = 2 * 3600
+
+
+def long_run_recent(e: Ensemble, now: float) -> bool:
+    """这一班指挥 2 小时内收到过长跑提醒：上下文的第一道线就不再发一遍同样的话。"""
+    for p in reversed(e.posts()):
+        if p.get("kind") in SHIFT_KINDS:
+            return False
+        if p.get("kind") == "long_run":
+            last = _stamp(p.get("reminded_at", p.get("time")))
+            return last is not None and now - last < RECENT_LONG_RUN
+    return False
 
 
 def conductor_span(e: Ensemble, posts: list[dict]) -> tuple[float | None, int]:
@@ -156,7 +182,7 @@ def conductor_span(e: Ensemble, posts: list[dict]) -> tuple[float | None, int]:
     start = _stamp(e.meta().get("created"))
     accepted = set()
     for p in posts:
-        if p.get("kind") in ("conductor_back", "reopen"):
+        if p.get("kind") in SHIFT_KINDS:
             start = _stamp(p.get("time")) or start
             accepted = set()
         elif p.get("kind") == "accept":
@@ -174,9 +200,9 @@ def long_run(e: Ensemble, now: float) -> dict | None:
     if seconds <= long_run_seconds() and accepted <= long_run_tasks():
         return None
     for p in reversed(posts):
-        if p.get("kind") in ("conductor_back", "reopen"):
+        if p.get("kind") in SHIFT_KINDS:
             break
-        if p.get("kind") == "long_run":
+        if p.get("kind") in ("long_run", "conductor_context"):
             last = _stamp(p.get("reminded_at", p.get("time")))
             if last is not None and now - last < long_run_repeat():
                 return None
@@ -189,13 +215,13 @@ def hours_text(seconds: float) -> str:
     return f"{hours}h {minutes}m"
 
 
-def long_run_text(seconds: float, accepted: int) -> str:
+def long_run_text(seconds: float, accepted: int, share: int | None = None) -> str:
+    size = f" Your own conversation is at {share}% of its window." if share is not None else ""
     return (f"@{CONDUCTOR} [long-run] You have conducted this ensemble for {hours_text(seconds)} and accepted "
-            f"{accepted} tasks in that time. Long conductor conversations get compacted and lose the user's goal "
-            "and corrections. Write a handoff note now to a file in the workspace: the user's goal, each correction "
-            "the user made, open decisions, and the state of the deliverable. Record it with "
-            "`ens handoff-note <path>`, tell the user where it is, and suggest that a fresh conductor session take "
-            "over: end this session, start a new one in this directory and run `ens new` there.")
+            f"{accepted} tasks in that time.{size} Update your handoff note, or write one now as a file in the workspace: "
+            "the user's goal, each correction the user made, open decisions, and the state of the deliverable. "
+            "Record it with `ens handoff-note <path>`. Then tell the user that a conductor shift change is due; "
+            "they start it from the Shift change control in the conductor block on the board, or with `ens refresh`.")
 
 
 def check_long_run(e: Ensemble, now: float) -> bool:
@@ -211,9 +237,22 @@ def check_long_run(e: Ensemble, now: float) -> bool:
         if due is None:
             return False
         with using_language(meta.get("lang", "zh")):
-            ops._append(e, e.members(), msg("scribe"), long_run_text(due["seconds"], due["accepted"]), kind="long_run",
+            ops._append(e, e.members(), msg("scribe"), long_run_text(due["seconds"], due["accepted"], _conductor_share(e, now)),
+                        kind="long_run",
                         reminded_at=now)
         return True
+
+
+def _conductor_share(e: Ensemble, now: float) -> int | None:
+    """指挥对话占窗口的百分比（context.json，30 分钟内量的）；量不到是 None。"""
+    from . import context
+
+    entry = context.load(e).get("conductor") or {}
+    tokens, window = entry.get("tokens"), entry.get("window")
+    at = _stamp(str(entry.get("measured_at") or "").replace(" ", "T"))
+    if not isinstance(tokens, int) or not window or at is None or now - at > 1800:
+        return None
+    return context.percent(tokens, window)
 
 
 def record_note(e: Ensemble, path: str) -> dict:

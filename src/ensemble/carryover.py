@@ -57,6 +57,54 @@ def note_of(e: Ensemble) -> tuple[str, list[str]] | None:
     return path, shown
 
 
+def ago(seconds: float, english: bool = False) -> str:
+    """一段时间说成「20 分钟」「2 小时 5 分钟」「不到 1 分钟」。"""
+    minutes = int(max(0, seconds) // 60)
+    key = "ago_en" if english else "ago"
+    if minutes < 1:
+        return msg(f"{key}_under")
+    if minutes < 60:
+        return msg(f"{key}_minutes", minutes)
+    if minutes < 48 * 60:
+        return msg(f"{key}_hours", minutes // 60, minutes % 60)
+    return msg(f"{key}_days", minutes // 1440)
+
+
+def note_age(e: Ensemble, now: float | None = None) -> str:
+    """交接说明是什么时候记的、距现在多久、之后看板上又有多少条帖子：帖子多就说明有些事它没写到。"""
+    import time
+
+    now = time.time() if now is None else now
+    note = e.meta().get("handoff_note") or {}
+    when = time.strftime("%m-%d %H:%M", time.localtime(note.get("time") or 0))
+    return msg("carry_note_age", when, ago(now - (note.get("time") or 0)),
+               max(0, e.last_seq() - int(note.get("seq") or 0)))
+
+
+def handover_text(e: Ensemble, now: float | None = None) -> str:
+    """换班第一条消息里关于交接说明的一段（英文，只给 agent 看）：有登记就给路径和「换班前多久写的」，
+    没有就明说没有。--no-note 的意思是不等指挥现写，不是不交已经登记的说明。
+    新合奏（ens new --fresh）自己还没有说明，用上一场的。"""
+    import time
+    from . import store
+    from .messages import agent_msg
+
+    now = time.time() if now is None else now
+    holder = e
+    note = holder.meta().get("handoff_note")
+    if not (isinstance(note, dict) and note.get("path")) and e.meta().get("predecessor"):
+        try:
+            holder = store.find(e.meta()["predecessor"], None)
+            note = holder.meta().get("handoff_note")
+        except store.EnsembleError:
+            note = None
+    if not (isinstance(note, dict) and note.get("path")):
+        return agent_msg("refresh_note_none")
+    when = time.strftime("%m-%d %H:%M", time.localtime(note.get("time") or 0))
+    after = max(0, holder.last_seq() - int(note.get("seq") or 0))
+    return agent_msg("refresh_note_given", note["path"], ago(now - (note.get("time") or 0), english=True), when, after)
+
+
 def record_note(e: Ensemble, text: str) -> Path:
     """把 ens new --fresh --note 给的交接说明存进这场的状态目录，并记进 handoff_note 字段。"""
     from . import pace
@@ -120,6 +168,9 @@ def summary(e: Ensemble) -> str:
     if note := note_of(e):
         path, lines = note
         out += [msg("carry_note", path), *(f"  {ln}" for ln in lines)]
+        out.append(note_age(e))
+    else:  # 换班不等交接说明（上一班的对话可能满得写不动了）：缺了要说出来，新指挥才知道只有这份摘要
+        out.append(msg("carry_no_note"))
     if len(out) > MAX_LINES:
         out = out[:MAX_LINES - 1] + [msg("carry_more", len(out) - MAX_LINES + 1)]
     from . import tickets

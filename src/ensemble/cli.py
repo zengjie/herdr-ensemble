@@ -206,10 +206,33 @@ def _scope(args) -> dict:
     return scope
 
 
+def _said_refs(args) -> list | None:
+    """--left-out-user-said 的值：ens said 条目号（逗号隔开）或 request。没给返回 None。"""
+    value = args.left_out_user_said
+    if value is None:
+        return None
+    refs: list = []
+    for part in str(value).replace(" ", "").split(","):
+        if part == "request":
+            refs.append("request")
+        elif part.isdigit() and int(part) > 0:
+            refs.append(int(part))
+        else:
+            raise EnsembleError(msg("left_out_said_refs", value))
+    return refs
+
+
+def _report_refused(e) -> None:
+    scope = e.meta().get("scope") or {}
+    if scope.get("left_out_said_refused"):
+        print(msg("left_out_said_refused_out", scope["left_out_said_refused"], scope.get("left_out_q", "")))
+
+
 def cmd_scope(args) -> int:
     e = _ensemble(args)
+    said_refs = _said_refs(args)
     has_fields = any(value is not None for value in (args.request, args.done_when, args.left_out))
-    if args.left_out_user_said and not has_fields:
+    if said_refs and not has_fields:
         raise EnsembleError(msg("scope_required"))
     if args.goal is not None and not has_fields:
         raise EnsembleError(msg("scope_required"))
@@ -223,8 +246,9 @@ def cmd_scope(args) -> int:
         ops.set_title(e, args.title.strip())
         print(msg("title_set", args.title.strip()))
     if args.confirm or has_fields:
-        ops.update_scope(e, None if args.confirm else _scope(args), left_out_user_said=args.left_out_user_said)
+        ops.update_scope(e, None if args.confirm else _scope(args), left_out_user_said=said_refs)
     print(ops.scope_text(e.meta().get("scope")))
+    _report_refused(e)
     if args.request is not None:
         print(agent_msg("scope_said_hint"))
     return 0
@@ -243,6 +267,8 @@ def cmd_said(args) -> int:
         return 0
     if args.quote:
         if args.user:
+            if ops.who_is(e, _terminal()) is not None:  # 指挥不能把自己记的话署成用户
+                raise EnsembleError(msg("said_user_member"))
             by = "user"
         else:
             ops.require_conductor(e, _terminal(), msg("said_action"))
@@ -367,7 +393,7 @@ def _reuse_ensemble(terminal: str, cwd: str, target: store.Ensemble | None = Non
     return None
 
 
-def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict, user_said: bool) -> int | None:
+def _reopen_ensemble(e: store.Ensemble, terminal: str, title: str, scope: dict, user_said: list | None) -> int | None:
     meta = e.meta()
     with using_language(meta.get("lang", "zh")):
         result = ops.reuse_conductor(e, Hc(), terminal, scope=scope, left_out_user_said=user_said)
@@ -448,24 +474,31 @@ def _close_for_fresh(term: str, cwd: str, keep: bool) -> list[str]:
     return lines or [msg("new_fresh_none")]
 
 
-def _schedule_refresh(e: store.Ensemble, terminal: str, *, keep: bool, shift: bool = True) -> None:
-    """排上一次换指挥对话，打印结果。--fresh 和 ens refresh 共用。
+def _schedule_refresh(e: store.Ensemble, terminal: str, *, keep: bool, shift: bool = True, agent: str | None = None,
+                      model: str | None = None, effort: str | None = None) -> str | None:
+    """排上一次换指挥对话，打印结果；换不了时返回原因（一句话），什么都不记。--fresh 和 ens refresh 共用。
 
-    shift: 换成功时算这场合奏的下一班。--fresh 时新对话是新合奏的第 1 班，不加。"""
-    from . import refresh
+    shift: 换成功时算这场合奏的下一班。--fresh 时新对话是新合奏的第 1 班，不加，也不重启程序（见 refresh.request）。"""
+    from . import refresh, relaunch
 
     if keep:
         print(msg("refresh_kept"))
-        return
+        return None
     try:
-        unsupported = refresh.request(e, terminal, Hc(), shift=shift)
+        unsupported = refresh.request(e, terminal, Hc(), shift=shift, agent=agent, model=model, effort=effort,
+                                      can_relaunch=shift)
     except HcError as err:
-        unsupported = err.kind
+        unsupported = msg("refresh_unsupported", terminal, err.kind)
     if unsupported:
-        print(msg("refresh_unsupported", terminal, unsupported))
+        print(unsupported)
+        return unsupported
+    record = e.meta()["conductor_reset"]
+    if record["method"] == "relaunch":
+        program = record.get("agent") or (relaunch.alive(e, terminal) or {}).get("agent") or record.get("app") or "?"
+        print(msg("refresh_scheduled_relaunch", terminal, program, e.id))
     else:
-        app = e.meta()["conductor_reset"]["app"]
-        print(msg("refresh_scheduled", terminal, refresh.reset_command(app), e.id))
+        print(msg("refresh_scheduled", terminal, refresh.reset_command(record["app"]), e.id))
+    return None
 
 
 def cmd_refresh(args) -> int:
@@ -475,6 +508,8 @@ def cmd_refresh(args) -> int:
         raise EnsembleError(msg("refresh_user_target"))
     if args.note is not None and args.no_note:
         raise EnsembleError(msg("note_conflict"))
+    if (args.model or args.effort) and not args.agent:
+        raise EnsembleError(msg("refresh_options_need_agent"))
     e = _ensemble(args)
     term = _terminal()
     if args.user:
@@ -490,8 +525,13 @@ def cmd_refresh(args) -> int:
     note = ops.read_stdin() if args.note == "-" else args.note
     if note and note.strip():
         carryover.record_note(e, note)
-    _schedule_refresh(e, conductor, keep=False)
-    return 0
+    reason = _schedule_refresh(e, conductor, keep=False, agent=args.agent, model=args.model, effort=args.effort)
+    if reason is None:
+        return 0
+    if args.user:  # 看板上的「换班」：看板上也留一句，不只在面板里一闪
+        with e.lock(), using_language(e.meta().get("lang", "zh")):
+            ops._append(e, e.members(), msg("scribe"), reason, kind="conductor_reset_failed", notify=[])
+    return 1
 
 
 def cmd_new(args) -> int:
@@ -506,6 +546,7 @@ def cmd_new(args) -> int:
         raise EnsembleError(msg("new_keep_old_without_fresh"))
     if args.note is not None and not args.fresh:
         raise EnsembleError(msg("new_note_without_fresh"))
+    _said_refs(args)  # 值不对就在建任何东西之前报错
     for flag, used in (("--keep-conversation", args.keep_conversation), ("--no-note", args.no_note)):
         if used and not args.fresh:
             raise EnsembleError(msg("new_fresh_only", flag))
@@ -549,14 +590,14 @@ def cmd_new(args) -> int:
         elif not args.separate:
             own = _continue_target(args, term, cwd)
             if own is not None and own.meta().get("ended"):
-                if (result := _reopen_ensemble(own, term, args.title, scope, args.left_out_user_said)) is not None:
+                if (result := _reopen_ensemble(own, term, args.title, scope, _said_refs(args))) is not None:
                     return result
             elif (result := _reuse_ensemble(term, cwd, target)) is not None:
                 return result
             if target is not None:
                 raise EnsembleError(msg("new_target_unusable", target.id))
             if (ended := ops.recent_ended_in_directory(cwd)) is not None:
-                if (result := _reopen_ensemble(ended, term, args.title, scope, args.left_out_user_said)) is not None:
+                if (result := _reopen_ensemble(ended, term, args.title, scope, _said_refs(args))) is not None:
                     return result
         elif store.state_root().is_dir():
             earlier = ops.own_in_directory(cwd, term)
@@ -564,7 +605,7 @@ def cmd_new(args) -> int:
         trust = args.trust_workspace if args.trust_workspace is not None else settings.option(None, "trust_workspace")
         check = args.check if args.check is not None else settings.option(None, "check")
         e = ops.create(args.title, term, cwd, check, scope=scope, trust_workspace=trust,
-                       left_out_user_said=args.left_out_user_said)
+                       left_out_user_said=_said_refs(args))
         _conductor_label(e)
         carried = None
         if source is not None:
@@ -575,6 +616,7 @@ def cmd_new(args) -> int:
     pid = None if os.environ.get("ENSEMBLE_NO_DELIVERY") else spawn_delivery(e)
     print(msg("created", args.title, e.id))
     print(ops.scope_text(e.meta()["scope"]))
+    _report_refused(e)
     print(msg("conductor_terminal", term, e.meta()['cwd']))
     print(msg("state_dir", e.path))
     print(msg("delivery", msg("pid") + str(pid) if pid else msg("not_started")))
@@ -608,8 +650,9 @@ def _conduct_language(args, goal: str) -> str:
 
 def cmd_conduct(args) -> int:
     """The start screen's command: run in the terminal the board opened beside itself. It starts the
-    ensemble with this terminal as its conductor, then replaces itself with the conductor's agent,
-    whose first message says which ensemble it conducts and what the user wants done."""
+    ensemble with this terminal as its conductor, then runs the conductor's agent as its child and stays
+    (ens.relaunch), so a shift change can restart the agent in this terminal. The agent's first message
+    says which ensemble it conducts and what the user wants done."""
     term = _terminal()
     if not term:
         raise EnsembleError(msg("conduct_terminal"))
@@ -659,11 +702,13 @@ def cmd_conduct(args) -> int:
         first += "\n\n" + section
     sys.stdout.flush()
     argv = ["sh", "-c", command, "sh", first]
-    if os.environ.get("ENSEMBLE_CONDUCT_DRY_RUN"):  # 测试用：打印要换成的命令（一行 JSON），不真的启动 agent
+    if os.environ.get("ENSEMBLE_CONDUCT_DRY_RUN"):  # 测试用：打印要启动的命令（一行 JSON），不真的启动 agent
         print(json.dumps(argv, ensure_ascii=False))
         return 0
-    os.execvp(argv[0], argv)
-    return 0
+    # 不再 exec 成 agent：留在终端里当它的父进程，换班时才能在同一个终端里结束它、起一个新的（ens.relaunch）
+    from . import relaunch
+
+    return relaunch.run(e, term, {"agent": agent, "model": model, "effort": effort}, first)
 
 
 def spawn_delivery(e: store.Ensemble, *, handover_from: int | None = None) -> int:
@@ -787,6 +832,8 @@ def cmd_add(args) -> int:
         print(msg("workspace", m['workspace'], m['branch'], m['base_branch']))
     if m.get("workspace_notice"):
         print(m["workspace_notice"])
+    if m.get("codex_commit_notice"):
+        print(m["codex_commit_notice"])
     for line in m.get("ticket_lines") or []:
         print(line)
     if notice:
@@ -957,10 +1004,49 @@ def _settings_choices() -> dict:
                 models[agent].append(row["model"][0])
             if "effort" in row and row["effort"][0] not in efforts.setdefault(agent, []):
                 efforts[agent].append(row["effort"][0])
-    return {"agents": sorted(agents.PRESETS), "models": models,
+    import shlex
+    import shutil
+
+    # installed: the built-in programs whose command is on PATH; the board's shift change offers only these
+    installed = [a for a in sorted(agents.PRESETS) if shutil.which(shlex.split(agents.PRESETS[a]["command"])[0])]
+    # listed: the full model lists the programs report themselves (modellist.py, read from a cache, never by running the program here);
+    # stale: installed programs whose list is missing or old, which the board refreshes with ens model-list --refresh;
+    # effort_in_model: programs whose model names end in a thinking level, so an effort cannot go with them
+    from . import modellist
+
+    listed = {a: [m["id"] for m in c["models"]] for a in modellist.COMMANDS if (c := modellist.cached(a))}
+    return {"agents": sorted(agents.PRESETS), "installed": installed, "models": models,
+            "listed": listed,
+            "listed_at": {a: modellist.cached(a)["read_at"] for a in listed},
+            "stale": [a for a in modellist.COMMANDS if modellist.stale(a)],
+            "effort_in_model": {a: p for a in agents.PRESETS if (p := modellist.effort_in_name(a))},
             "efforts": {a: sorted(set(v) | {"low", "medium", "high"}, key=["low", "medium", "high", "xhigh", "max"].index)
                         if all(x in ("low", "medium", "high", "xhigh", "max") for x in v) else v
                         for a, v in efforts.items()}}
+
+
+def cmd_model_list(args) -> int:
+    from . import modellist
+    names = [args.agent] if args.agent else list(modellist.COMMANDS)
+    out: dict = {}
+    for agent in names:
+        error = None
+        if args.refresh and (args.agent or modellist.available(agent)):
+            _entry, error = modellist.refresh(agent)
+        entry = modellist.cached(agent)
+        out[agent] = {"read_at": entry["read_at"] if entry else None, "models": entry["models"] if entry else [], "error": error}
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    for agent, got in out.items():
+        if not got["models"]:
+            print(msg("model_list_none", agent, got["error"] or msg("settings_unset")))
+            continue
+        print(msg("model_list_head", agent, len(got["models"]), got["read_at"]))
+        if got["error"]:
+            print(msg("model_list_failed", agent, got["error"]))
+        _table([(m["id"] + (msg("model_list_default") if m["default"] else ""), m["label"]) for m in got["models"]])
+    return 0
 
 
 def cmd_settings(args) -> int:
@@ -1424,6 +1510,12 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
         if line := ops.landed_line(name, m):
             print(line)
     if not meta.get("ended"):
+        from . import pace
+
+        for name, m in members.items():
+            if not m["dismissed"] and name != CONDUCTOR and (n := pace.polling_count(m)):
+                print(msg("status_polling", name, n, int(pace.empty_read_window() // 60)))
+    if not meta.get("ended"):
         for name, m in members.items():
             if dialog := ops.startup_dialog(e.id, name, m, infos.get(name) or {}):
                 print(survey.dialog_line(name, dialog["kind"], dialog["terminal"], survey._age(time.time(), dialog["at"])))
@@ -1566,8 +1658,15 @@ def cmd_ticket(args) -> int:
 
     e = _ensemble(args)
     ops.require_conductor(e, _terminal(), msg("ticket_set_action"))
-    *items, last = args.words
-    reason = _text(last).strip()
+    if (fixed := tickets.two_word_form(args.words or [], None if args.reason is None else _text(args.reason).strip(), e)):
+        raise EnsembleError(msg("tickets_two_words", fixed))
+    if args.reason is not None:  # --reason TEXT: every positional argument is a TICKET=STATE pair
+        items, reason = args.words, _text(args.reason).strip()
+    elif args.words:
+        *items, last = args.words
+        reason = _text(last).strip()
+    else:
+        items, reason = [], ""
     if not items or not reason:
         raise EnsembleError(msg("tickets_set_reason"))
     pairs = tickets.parse_pairs(items, "ens ticket")
@@ -1701,8 +1800,7 @@ class _Version(argparse._VersionAction):
 
 class _UsageParser(argparse.ArgumentParser):
     def parse_known_args(self, args=None, namespace=None):
-        if self.prog == "ens":
-            self._attempted_args = list(sys.argv[1:] if args is None else args)
+        self._attempted_args = list(sys.argv[1:] if args is None else args)
         if (invocation := usage.current.get()) is not None and self.prog.startswith("ens "):
             invocation.command = self.prog.removeprefix("ens ")
         return super().parse_known_args(args, namespace)
@@ -1725,11 +1823,23 @@ class _UsageParser(argparse.ArgumentParser):
     def error(self, message):
         hint = ""
         if (invocation := usage.current.get()) is not None:
-            # argparse can quote the rejected argument, including free text.
-            invocation.parse_error = msg("usage_argument_error")
+            # argparse can quote the rejected argument, including free text: the log gets the parser's own
+            # sentence without values (option names only).
+            invocation.parse_error = usage.parse_error_line(message, getattr(self, "_attempted_args", ()))
         if self.prog == "ens":
             hint = self._hint(invocation, message)
+        elif match := re.fullmatch(r"argument (-[\w-]+(?:/-[\w-]+)*): expected .*", message):
+            hint = "\n" + self._missing_value(match[1].split("/")[0])
         super().error(message + hint)
+
+    def _missing_value(self, option: str) -> str:
+        """Which option lacks its value, what follows it, and what values it takes."""
+        args = getattr(self, "_attempted_args", [])
+        at = args.index(option) if option in args else None
+        following = args[at + 1] if at is not None and at + 1 < len(args) else None
+        action = next((a for a in self._actions if option in a.option_strings), None)
+        values = " or ".join(map(str, action.choices)) if action is not None and action.choices else None
+        return suggest.missing_value_hint(self.prog.removeprefix("ens ") or None, option, following, values)
 
     def _hint(self, invocation, message) -> str:
         """Record what was tried (plain words and option names only) and name the right command."""
@@ -1753,6 +1863,8 @@ class _UsageParser(argparse.ArgumentParser):
             if command in ("add", "assign", "rotate") and {"--brief", "--text", "--prompt", "--message"} & set(unknown):
                 # agy wrote --brief, then retried with the brief after --task, and that retry waited on stdin
                 text = msg("brief_not_option", command) + ("\n" + text if text else "")
+            if command == "ticket" and {"--note", "--why"} & set(unknown):
+                text = msg("ticket_reason_not_option") + ("\n" + text if text else "")
             return "\n" + text if text else ""
         return ""
 
@@ -1848,10 +1960,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("new", cmd_new, msg("new_help"))
     reference(s, 'everyday', 10,
-              en=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "cmd"] title`',
-                  "Create, reuse, or reopen an ensemble in this directory. The ensemble the current terminal conducts here comes first. Supply all three scope fields when creating or reopening an ensemble. A new Left out line waits for your agreement unless `--left-out-user-said` records it as your own words. `-e <ID>` continues the named ensemble. Use `--separate` to start an independent one for a different piece of work. `--fresh` switches the current terminal to a new ensemble and ends its old one with the members dismissed, or with `--keep-old` leaves the old one open without a conductor; when the conductor's turn ends, the scribe also replaces the conductor's conversation unless `--keep-conversation` is given, and asks for `--note` or `--no-note` first. `--lang` sets the ensemble's language. `--ask-trust` asks you to confirm every startup trust prompt in this ensemble. The default is automatic for the ensemble directory and its worktrees. Existing `--trust-workspace` invocations still work. `--check` is the default command that `ens land` runs before and after merging."),
-              zh=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "命令"] title`',
-                  '在当前目录新建、复用或重开合奏。当前终端在这里指挥的合奏优先。新建和重开时须填写三项范围。新写的「不做的部分」要等你同意，除非用 `--left-out-user-said` 记成你的原话。`-e <编号>` 接着指定的合奏。另一项工作要分开时，用 `--separate` 另开一场独立合奏。`--fresh` 让当前终端换成一场新合奏，旧的一场结束、成员离场；加 `--keep-old` 则旧的一场留着，但没有指挥；指挥这一回合结束后，场记还会给指挥换一段新对话（加 `--keep-conversation` 则不换），换之前要求先给 `--note` 或 `--no-note`。`--lang` 指定这场合奏的语言。默认自动确认本场目录及本场创建的独立工作区。`--ask-trust` 让本场的启动信任提示都由你确认。原有的 `--trust-workspace` 写法仍可使用。`--check` 是 `ens land` 合入前后默认要运行的命令。'))
+              en=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said N[,N]\\|request]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "cmd"] title`',
+                  "Create, reuse, or reopen an ensemble in this directory. The ensemble the current terminal conducts here comes first. Supply all three scope fields when creating or reopening an ensemble. A new Left out line waits for your agreement unless `--left-out-user-said` cites the `ens said` entries (or `request`) that state it and they match the line; the scope post quotes them and says who recorded them and when. `-e <ID>` continues the named ensemble. Use `--separate` to start an independent one for a different piece of work. `--fresh` switches the current terminal to a new ensemble and ends its old one with the members dismissed, or with `--keep-old` leaves the old one open without a conductor; when the conductor's turn ends, the scribe also replaces the conductor's conversation unless `--keep-conversation` is given, and asks for `--note` or `--no-note` first. `--lang` sets the ensemble's language. `--ask-trust` asks you to confirm every startup trust prompt in this ensemble. The default is automatic for the ensemble directory and its worktrees. Existing `--trust-workspace` invocations still work. `--check` is the default command that `ens land` runs before and after merging."),
+              zh=('`ens new [--request "…" --done-when "…" --left-out "…" [--left-out-user-said N[,N]\\|request]] [--lang en\\|zh] [--ask-trust] [--separate \\| --fresh [--keep-old] [--note "…" \\| --no-note] [--keep-conversation]] [--check "命令"] title`',
+                  '在当前目录新建、复用或重开合奏。当前终端在这里指挥的合奏优先。新建和重开时须填写三项范围。新写的「不做的部分」要等你同意，除非用 `--left-out-user-said` 引了说明这条排除的 `ens said` 条目（或 `request`）且对得上；范围帖会引出原话，写明是谁、什么时候记的。`-e <编号>` 接着指定的合奏。另一项工作要分开时，用 `--separate` 另开一场独立合奏。`--fresh` 让当前终端换成一场新合奏，旧的一场结束、成员离场；加 `--keep-old` 则旧的一场留着，但没有指挥；指挥这一回合结束后，场记还会给指挥换一段新对话（加 `--keep-conversation` 则不换），换之前要求先给 `--note` 或 `--no-note`。`--lang` 指定这场合奏的语言。默认自动确认本场目录及本场创建的独立工作区。`--ask-trust` 让本场的启动信任提示都由你确认。原有的 `--trust-workspace` 写法仍可使用。`--check` 是 `ens land` 合入前后默认要运行的命令。'))
     s.add_argument("title")
     s.add_argument("--separate", action="store_true", help=msg("new_separate_help"))
     s.add_argument("--fresh", action="store_true", help=msg("new_fresh_help"))
@@ -1869,9 +1981,9 @@ def build_parser() -> argparse.ArgumentParser:
     c = command("conduct", cmd_conduct, msg("conduct_help"))
     reference(c, 'advanced', 535,
               en=('`ens conduct [--agent A [--model M] [--effort E]] [--team default\\|conductor] [--cwd DIR] [--title "…"] [--lang en\\|zh] "<goal>"`',
-                  "What the board's start screen runs in the terminal it opens beside itself; you do not normally type it. It starts an ensemble in this terminal's Herdr space with this terminal as the conductor and the goal as the first request, then starts the conductor's program in its place. The done-when line starts as a placeholder and the left-out line as nothing; the first message tells the new conversation which ensemble it conducts and to agree both with you. The language is `--lang`, else `ENSEMBLE_LANG` or the language set for new ensembles, else Chinese when the goal contains Chinese characters, else the system language. Without `--agent` it uses the choice from the last start, else the conductor row of the default settings. The choice is kept as the next start's default. `--team conductor` puts every member role of this ensemble on the conductor's program."),
+                  "What the board's start screen runs in the terminal it opens beside itself; you do not normally type it. It starts an ensemble in this terminal's Herdr space with this terminal as the conductor and the goal as the first request, then starts the conductor's program in the same terminal and stays there as its parent, so a shift change can end the program and start a fresh one (also another program) without a new terminal. The done-when line starts as a placeholder and the left-out line as nothing; the first message tells the new conversation which ensemble it conducts and to agree both with you. The language is `--lang`, else `ENSEMBLE_LANG` or the language set for new ensembles, else Chinese when the goal contains Chinese characters, else the system language. Without `--agent` it uses the choice from the last start, else the conductor row of the default settings. The choice is kept as the next start's default. `--team conductor` puts every member role of this ensemble on the conductor's program."),
               zh=('`ens conduct [--agent A [--model M] [--effort E]] [--team default\\|conductor] [--cwd 目录] [--title "…"] [--lang en\\|zh] "<目标>"`',
-                  '看板开始页在自己旁边开的终端里运行的命令，平时不用手打。它在这个终端所在的 Herdr Space 开一场合奏，这个终端当指挥，目标就是第一句要求；然后在同一个终端里换成指挥的程序。完成标准先写占位，不做的部分先写 nothing；第一条消息告诉新对话它指挥哪一场，并让它先和你商定这两项。语言按 `--lang`，再看 `ENSEMBLE_LANG` 或新合奏默认设置里的语言，都没有时目标里有汉字就用中文，否则用系统语言。不给 `--agent` 时用上次开场的选择，没有就用默认设置里指挥那一行。这次的选择记下来，作为下次开场的默认。`--team conductor` 让这一场的所有成员角色都用指挥的程序。'))
+                  '看板开始页在自己旁边开的终端里运行的命令，平时不用手打。它在这个终端所在的 Herdr Space 开一场合奏，这个终端当指挥，目标就是第一句要求；然后在同一个终端里启动指挥的程序，自己留在终端里当它的父进程，这样换班时能结束这个程序、在同一个终端里起一个新的（也可以是别的程序），不用开新终端。完成标准先写占位，不做的部分先写 nothing；第一条消息告诉新对话它指挥哪一场，并让它先和你商定这两项。语言按 `--lang`，再看 `ENSEMBLE_LANG` 或新合奏默认设置里的语言，都没有时目标里有汉字就用中文，否则用系统语言。不给 `--agent` 时用上次开场的选择，没有就用默认设置里指挥那一行。这次的选择记下来，作为下次开场的默认。`--team conductor` 让这一场的所有成员角色都用指挥的程序。'))
     c.add_argument("goal", nargs="?", help=msg("conduct_goal_help"))
     c.add_argument("--agent", choices=sorted(agents.PRESETS), help=msg("conduct_agent_help"))
     c.add_argument("--model", help=msg("conduct_model_help"))
@@ -1883,10 +1995,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     scope = command("scope", cmd_scope, msg("scope_help"))
     reference(scope, 'everyday', 20,
-              en=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said]] [--title "…"]`',
-                  'Show the scope and when it was last set. `--request` records what the user said most recently and leaves the goal alone; `--goal` (together with the three fields) replaces the goal, for when the user changes the overall aim. `--title` renames the ensemble in the board title and `ens status`, and can be used on its own. A new or changed Left out line opens a question for you and is not in force until you agree. The conductor can update all three fields together or run `ens scope --confirm` to keep them and refresh the timestamp. Either action creates a board post. Older ensembles need a scope before `ens add`. With `--request`, the text is also added to `ens said`, and the output reminds the conductor to record standing instructions and corrections there.'),
-              zh=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said]] [--title "…"]`',
-                  '查看当前范围和上次设置时间。`--request` 记下用户最近说的话，不动目标；`--goal`（和三项一起填）替换目标，用在用户改变整件事的方向时。`--title` 给合奏改名（看板标题和 `ens status`），可以单独使用。新写或改过的「不做的部分」会开一个问你的问题，你同意之前不生效。指挥可以同时更新三项，也可以运行 `ens scope --confirm` 保留原内容并刷新更新时间。两种操作都会发帖。旧合奏须先补录才能运行 `ens add`。带 `--request` 时这句话也记进 `ens said`，输出还会提醒指挥把一直有效的指示和纠正记在那里。'))
+              en=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said N[,N]\\|request]] [--title "…"]`',
+                  'Show the scope and when it was last set. `--request` records what the user said most recently and leaves the goal alone; `--goal` (together with the three fields) replaces the goal, for when the user changes the overall aim. `--title` renames the ensemble in the board title and `ens status`, and can be used on its own. A new or changed Left out line opens a question for you and is not in force until you agree; `--left-out-user-said N[,N]` (entry numbers from `ens said`, or `request` for the `--request` of this command) skips the question only when each entry exists, is not retired, is not an automatic request record, and at least half of the content words of the line appear in the quoted words, otherwise the line is a proposal and the output says why. The conductor can update all three fields together or run `ens scope --confirm` to keep them and refresh the timestamp. Either action creates a board post. Older ensembles need a scope before `ens add`. With `--request`, the text is also added to `ens said`, and the output reminds the conductor to record standing instructions and corrections there.'),
+              zh=('`ens scope [--confirm\\|--request "…" --done-when "…" --left-out "…" [--goal "…"] [--left-out-user-said N[,N]\\|request]] [--title "…"]`',
+                  '查看当前范围和上次设置时间。`--request` 记下用户最近说的话，不动目标；`--goal`（和三项一起填）替换目标，用在用户改变整件事的方向时。`--title` 给合奏改名（看板标题和 `ens status`），可以单独使用。新写或改过的「不做的部分」会开一个问你的问题，你同意之前不生效；`--left-out-user-said N[,N]`（`ens said` 的条目号，或用 `request` 指这条命令的 `--request`）只在每个条目都存在、没撤下、不是 ens 自动记的要求、而且这一行至少一半的内容词出现在所引原话里时才免问，否则这一行按提议处理，输出会说明原因。指挥可以同时更新三项，也可以运行 `ens scope --confirm` 保留原内容并刷新更新时间。两种操作都会发帖。旧合奏须先补录才能运行 `ens add`。带 `--request` 时这句话也记进 `ens said`，输出还会提醒指挥把一直有效的指示和纠正记在那里。'))
     scope.add_argument("--confirm", action="store_true", help=msg("scope_confirm_help"))
     scope.add_argument("--goal", help=msg("goal_help"))
     scope.add_argument("--title", help=msg("title_help"))
@@ -1894,7 +2006,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--request", help=msg("request_help"))
         parser.add_argument("--done-when", help=msg("done_when_help"))
         parser.add_argument("--left-out", help=msg("left_out_help"))
-        parser.add_argument("--left-out-user-said", action="store_true", help=msg("left_out_user_said_help"))
+        parser.add_argument("--left-out-user-said", nargs="?", const="", metavar="N[,N]|request", help=msg("left_out_user_said_help"))
 
     s = command("said", cmd_said, msg("said_help"))
     reference(s, 'everyday', 30,
@@ -1933,9 +2045,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("add", cmd_add, msg("add_help"))
     reference(s, 'everyday', 50,
               en=('`ens add [--agent PROGRAM] [--role ROLE] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket ID] [--ticket-despite ID=REASON] name [brief]`',
-                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`. In a project with a ticket system, only `--ticket ID` (repeatable) links the task to tickets; ticket ids written in the brief are not linked, and one line names them with the option that would. Starting writes the ticket's in-progress state and the member's name into it, and is refused for a finished or left ticket, and for a blocked one unless `--ticket-despite ID=REASON` links it without starting it (see \"Ticket systems\"). In such a project every member's first message tells it not to edit or commit the record files, linked ticket or not; when the brief looks like it asks a member in its own worktree to change ticket states or files under the records directory, the output adds one warning with the right way (`ens ticket`, or a member added with `--workspace inherit`), and the member still starts."),
+                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`. In a project with a ticket system, only `--ticket ID` (repeatable) links the task to tickets; ticket ids written in the brief are not linked, and one line names them with the option that would. Starting writes the ticket's in-progress state and the member's name into it, and is refused for a finished or left ticket, and for a blocked one unless `--ticket-despite ID=REASON` links it without starting it (see \"Ticket systems\"). In such a project every member's first message tells it not to edit or commit the record files, linked ticket or not; when the brief looks like it asks a member in its own worktree to change ticket states or files under the records directory, the output adds one warning with the right way (`ens ticket`, or a member added with `--workspace inherit`), and the member still starts. A Codex member that shares a Git directory with the conductor (`--workspace inherit`, or a default that shares) cannot write `.git` in the Codex sandbox, so each of its commits there needs the user's approval: `ens add` prints one line saying so and that `--workspace worktree` avoids it, and the member still starts. A name has at most 23 characters, so that the terminal name `ens-<4 characters>-<name>` stays within the 32 that hc accepts; a longer name is refused before anything is created, with the limit and a shortened name."),
               zh=('`ens add [--agent 程序] [--role 角色] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket 工单号] [--ticket-despite 工单号=原因] name [brief]`',
-                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。项目有工单系统时，只有 `--ticket 工单号`（可重复）把任务关联到工单；任务说明里写到的工单号不关联，输出用一行列出它们和关联要加的参数。开工时把票的进行中状态和成员名字写进票里，票已完成或已退出时拒绝；被前置挡住时也拒绝，除非加 `--ticket-despite 工单号=原因`：只关联、不开工（见「工单系统」）。这样的项目里，每位成员的第一条消息都会说明不要改或提交记录文件，不论有没有关联工单；任务说明像是要独立工作区里的成员改工单状态或记录目录下的文件时，输出多一条警告，写明正确做法（`ens ticket`，或加一位 `--workspace inherit` 的成员），成员照常入场。'))
+                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。项目有工单系统时，只有 `--ticket 工单号`（可重复）把任务关联到工单；任务说明里写到的工单号不关联，输出用一行列出它们和关联要加的参数。开工时把票的进行中状态和成员名字写进票里，票已完成或已退出时拒绝；被前置挡住时也拒绝，除非加 `--ticket-despite 工单号=原因`：只关联、不开工（见「工单系统」）。这样的项目里，每位成员的第一条消息都会说明不要改或提交记录文件，不论有没有关联工单；任务说明像是要独立工作区里的成员改工单状态或记录目录下的文件时，输出多一条警告，写明正确做法（`ens ticket`，或加一位 `--workspace inherit` 的成员），成员照常入场。Codex 成员和指挥共用一个 Git 目录时（`--workspace inherit`，或默认共用），Codex 的沙箱不让它写 `.git`，它在这里的每次提交都要用户批准一次：`ens add` 输出一行说明，并说明 `--workspace worktree` 可以避免，成员照常入场。名字最多 23 个字符，这样终端名 `ens-<4 位>-<名字>` 不超过 hc 接受的 32 个字符；更长的名字在创建任何东西之前就被拒绝，报错里给出上限和缩短后的名字。'))
     s.add_argument("name")
     s.add_argument("--agent", metavar=msg("agent"), help=msg("agent_help"))
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
@@ -1963,9 +2075,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("handoff-note", cmd_handoff_note, msg("handoff_note_help"))
     reference(s, 'advanced', 380,
               en=('`ens handoff-note path`',
-                  'Conductor only: record a handoff note file the conductor wrote. A conductor that later takes over or reopens the ensemble with `ens new` sees its path in the output. The scribe asks for such a note when one conductor has run the ensemble for more than 12 hours or accepted more than 300 tasks, at most once every 12 hours.'),
+                  'Conductor only: record a handoff note file the conductor wrote. The next conductor sees its path in `ens status --carry-over`, and `ens new` that takes over or reopens the ensemble prints it. The scribe asks for such a note when one conductor has run the ensemble for more than 12 hours or accepted more than 300 tasks, at most once every 12 hours.'),
               zh=('`ens handoff-note path`',
-                  '只有指挥能用：记下指挥写好的交接说明文件。之后用 `ens new` 接手或重开这场合奏的指挥，会在输出里看到它的路径。同一位指挥连续指挥超过 12 小时或验收超过 300 个任务时，场记会请指挥写这样一份说明，每 12 小时最多一次。'))
+                  '只有指挥能用：记下指挥写好的交接说明文件。下一位指挥在 `ens status --carry-over` 里看到它的路径；用 `ens new` 接手或重开这场合奏时，输出里也会打出它。同一位指挥连续指挥超过 12 小时或验收超过 300 个任务时，场记会请指挥写这样一份说明，每 12 小时最多一次。'))
     s.add_argument("path", help=msg("handoff_note_path_help"))
 
     s = command("trust", cmd_trust, msg("trust_help"))
@@ -2027,6 +2139,17 @@ def build_parser() -> argparse.ArgumentParser:
               zh=('`ens roles`',
                   '显示当前各程序按角色使用的模型和思考强度，以及每项设置的来源。'))
     s.set_defaults(func=cmd_roles)
+
+    s = sub.add_parser("model-list", help=msg("model_list_help"), description=msg("model_list_help"))
+    reference(s, 'advanced', 335,
+              en=('`ens model-list [agy\\|grok\\|pi] [--refresh] [--json]`',
+                  'Show the models agy, grok and pi report about themselves (`agy models`, `grok models`, `pi --list-models`), read from a cache with the time it was read. `--refresh` runs the program\'s list command now (up to 20 seconds) and updates the cache; a failed read keeps the old list. The settings panel and the start screen offer these models next to the few in `ens roles`.'),
+              zh=('`ens model-list [agy\\|grok\\|pi] [--refresh] [--json]`',
+                  '显示 agy、grok、pi 自己报的可用模型（`agy models`、`grok models`、`pi --list-models`），读的是缓存，并写明读取时间。`--refresh` 现在就运行程序的列表命令（最多等 20 秒）并更新缓存；读失败时旧列表保留。设置面板和开始页在 `ens roles` 里的几个模型之外，也列这些。'))
+    s.add_argument("agent", nargs="?", choices=["agy", "grok", "pi"], help=msg("model_list_agent_help"))
+    s.add_argument("--refresh", action="store_true", help=msg("model_list_refresh_help"))
+    s.add_argument("--json", action="store_true", help=msg("model_list_json_help"))
+    s.set_defaults(func=cmd_model_list)
 
     s = command("recap", cmd_recap, msg("recap_help"))
     reference(s, 'advanced', 390,
@@ -2107,9 +2230,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("ask", cmd_ask, msg("ask_help"))
     reference(s, 'advanced', 470,
               en=('`ens ask "question" [--option "choice"]... [--task E-n] [--ticket ID]`',
-                  'Conductor only: record a question for the user. In a project with a ticket system, every question is also put where the system keeps questions for the user, and is answered only there; the board records the answer. `--ticket`, or `--task` for a task linked to tickets, names the ticket the question is about.'),
+                  'Conductor only: record a question for the user. The question is answered on the board. With `--ticket ID` in a project with a ticket system, it is a question about that ticket\'s content: it is also put where the system keeps questions for the user and is answered only there, and the board records the answer. A ticket linked to the task but not named with `--ticket` does not send the question there; the output says where it went and how to send it the other way.'),
               zh=('`ens ask "问题" [--option "选项"]... [--task E-n] [--ticket 工单号]`',
-                  '只有指挥能用：把需要用户决定的问题记到看板上。项目有工单系统时，每个问题都同时放进工单系统里等用户回答的地方，只在那里回答，看板自动记下答案。`--ticket`（或用 `--task` 指向关联了工单的任务）写明问题关于哪张票。'))
+                  '只有指挥能用：把需要用户决定的问题记到看板上。问题在看板上回答。项目有工单系统时，写了 `--ticket 工单号` 的问题是关于那张票内容的问题：它同时放进工单系统里等用户回答的地方，只在那里回答，看板自动记下答案。任务关联了工单但没写 `--ticket`，问题不会进工单系统；输出一行说明它去了哪里、怎么改成另一边。'))
     s.add_argument("text", metavar=msg("question"))
     s.add_argument("--option", action="append", default=[], metavar=msg("option"))
     s.add_argument("--task", metavar="E-n")
@@ -2137,9 +2260,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("read", cmd_read, msg("read_help"))
     reference(s, 'everyday', 90,
               en=('`ens read [--since N] [--task E-n]`',
-                  "Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. When a member's third read within 5 minutes finds nothing new, the output adds one line telling it to run `ens wait` instead of polling."),
+                  "Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. When a member's third read within 5 minutes finds nothing new, the output adds a note: nobody has written to it, a mention reaches it as a notice when its turn ends, it should keep working and read again after its next commit, and it should take `ens read` out of any helper that adds it to every command. `ens status` lists a member in that state as polling."),
               zh=('`ens read [--since N] [--task E-n]`',
-                  '打印自己还没读的帖子，并记下读到哪里。加 `--task E-n` 则只打印这个任务的帖子，并且不改读到哪里；接手一个任务的成员用它查更早发生了什么。成员 5 分钟内第三次读帖仍然没有新东西时，输出多一行，让它改用 `ens wait`，不要轮询。'))
+                  '打印自己还没读的帖子，并记下读到哪里。加 `--task E-n` 则只打印这个任务的帖子，并且不改读到哪里；接手一个任务的成员用它查更早发生了什么。成员 5 分钟内第三次读帖仍然没有新东西时，输出多一段话：没人找它，点名会在它这一回合结束时以通知送到，让它继续干活、下次提交后再读，并把 `ens read` 从自己给每条命令加的封装里去掉。`ens status` 会把处在这种状态的成员标为在轮询。'))
     s.add_argument("--since", type=int, metavar="N", help=msg("since_help"))
     s.add_argument("--task", metavar="E-n", help=msg("read_task_help"))
 
@@ -2205,13 +2328,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("ticket", cmd_ticket, msg("ticket_set_help"))
     reference(s, 'everyday', 237,
-              en=('`ens ticket ID=STATE [ID=STATE ...] "reason" [--assignee NAME] [--user-accepted "words"]`',
-                  "Conductor only, in a project with a ticket system: set the state of one or more tickets with one reason, outside `ens accept`, `ens return` and `ens drop`, for example to correct a wrong write, to reopen a ticket, or to close tickets the user approved. A ticket no task is linked to may be set too. Every pair is checked before any file is written; `--user-accepted` must be needed by at least one of them. ens writes in the ensemble's directory, where the project's own board reads the files, so it shows at once. A state the ticket already has is accepted too: ens writes nothing and records the decision (\"open is right\"). `--assignee NAME` also sets the ticket's Assignee, where its record type has one; `--assignee \"\"` removes it. The state must be one the ticket's record type allows (a state that needs the user's acceptance, such as done, also needs `--user-accepted`). ens writes it into the ticket file, updates its record of what it wrote on every linked task so no later repair puts the old state back, keeps the reason so the scribe does not flag the ticket, and posts one line on the board. See \"Ticket systems\"."),
-              zh=('`ens ticket 工单=状态 [工单=状态 ...] "原因" [--assignee 名字] [--user-accepted "原话"]`',
-                  '只有指挥能用，项目有工单系统时：在 `ens accept`、`ens return`、`ens drop` 之外改一张或几张工单的状态（共用一个原因），例如改正写错的状态、重新打开一张票、关掉用户批准关闭的票。没有任务关联的票也能改。每一对都先检查，通过了才写文件；`--user-accepted` 至少要有一对需要它。ens 写在合奏所在的目录里，项目的看板读的就是这里，所以马上显示。票已经是这个状态时也接受：不写文件，只记下这个决定（「open 就是对的」）。`--assignee 名字` 同时设这张票的 Assignee（这类记录有这个字段时）；`--assignee ""` 删掉它。状态必须是这类记录允许的（done 这类要用户验收的状态还要带 `--user-accepted`）。ens 把它写进票文件，同步更新每个关联任务上「ens 写过什么」的记录，免得之后的修复把旧状态写回去；原因记下来，场记不再为这张票提醒；看板上发一行。见「工单系统」。'))
-    s.add_argument("words", nargs="+", metavar=msg("ticket_words_arg"), help=msg("ticket_set_words_help"))
+              en=('`ens ticket ID=STATE [ID=STATE ...] ["reason" \\| --reason TEXT] [--assignee NAME] [--user-accepted "words"]`',
+                  "Conductor only, in a project with a ticket system: set the state of one or more tickets with one reason, outside `ens accept`, `ens return` and `ens drop`, for example to correct a wrong write, to reopen a ticket, or to close tickets the user approved. A ticket no task is linked to may be set too. Every pair is checked before any file is written; `--user-accepted` is recorded only when a state needs it; when none does, the command says so and records nothing. ens writes in the ensemble's directory, where the project's own board reads the files, so it shows at once. A state the ticket already has is accepted too: ens writes nothing and records the decision (\"open is right\"). `--assignee NAME` also sets the ticket's Assignee, where its record type has one; `--assignee \"\"` removes it. The state must be one the ticket's record type allows (a state that needs the user's acceptance, such as done, also needs `--user-accepted`). ens writes it into the ticket file, updates its record of what it wrote on every linked task so no later repair puts the old state back, keeps the reason so the scribe does not flag the ticket, and posts one line on the board. Wherever a command takes a ticket (`--ticket`, `--ticket-despite`, `--ticket-state`, `--ticket-keep`, `ens ticket`, `ens ask --ticket`), the full id, a unique file name (`014-scale`), a unique leading number (`014`, only when no other record has it) or a path is accepted; a name that matches several records is refused with their full ids to copy, and one that matches none with the records whose names are similar (the same leading number and a similar name, or a small typo), or with \"no record named X\" when none is. Output and board lines always print the full id. A ticket and its state are one word (`T-1=done`); `ens ticket T-1 done` is refused with the corrected command. When the project's system also keeps Specs and Maps as records, `ens ticket` can set those too, by folder name (`03-main`) or path, with their own states; it refuses `done` while a child record still advances or cannot be read, and needs `--user-accepted` for it; a task cannot be linked to a Spec or Map. See \"Ticket systems\"."),
+              zh=('`ens ticket 工单=状态 [工单=状态 ...] ["原因" \\| --reason 原因] [--assignee 名字] [--user-accepted "原话"]`',
+                  '只有指挥能用，项目有工单系统时：在 `ens accept`、`ens return`、`ens drop` 之外改一张或几张工单的状态（共用一个原因），例如改正写错的状态、重新打开一张票、关掉用户批准关闭的票。没有任务关联的票也能改。每一对都先检查，通过了才写文件；`--user-accepted` 只在有一对状态需要它时记下；都不需要时，命令会说明，不记原话。ens 写在合奏所在的目录里，项目的看板读的就是这里，所以马上显示。票已经是这个状态时也接受：不写文件，只记下这个决定（「open 就是对的」）。`--assignee 名字` 同时设这张票的 Assignee（这类记录有这个字段时）；`--assignee ""` 删掉它。状态必须是这类记录允许的（done 这类要用户验收的状态还要带 `--user-accepted`）。ens 把它写进票文件，同步更新每个关联任务上「ens 写过什么」的记录，免得之后的修复把旧状态写回去；原因记下来，场记不再为这张票提醒；看板上发一行。凡是命令里要写工单的地方（`--ticket`、`--ticket-despite`、`--ticket-state`、`--ticket-keep`、`ens ticket`、`ens ask --ticket`），都可以写完整工单号、唯一的文件名（`014-scale`）、唯一的开头编号（`014`，没有别的记录也用这个编号时才行）或路径；名字对上好几条记录时拒绝并列出它们的完整工单号供复制；一条也对不上时，列出名字相近的记录（开头编号相同且名字相近，或只差个别字母），没有相近的就直接说「没有名为 X 的记录」。输出和看板上写的永远是完整工单号。工单和状态连着写成 `T-1=done`；写成两个词（`ens ticket T-1 done`）会被拒绝，并给出改好的命令。工单系统也把 Spec、Map 当记录时，`ens ticket` 也能改它们，写文件夹名（`03-main`）或路径即可，状态用它们自己的那一套；还有子记录在推进或读不出状态时拒绝写 `done`，写 `done` 要带 `--user-accepted`；任务不能关联 Spec 或 Map。见「工单系统」。'))
+    s.add_argument("words", nargs="*", metavar=msg("ticket_words_arg"), help=msg("ticket_set_words_help"))
+    s.add_argument("--reason", metavar=msg("ticket_reason_arg"), help=msg("ticket_reason_help"))
     s.add_argument("--assignee", metavar=msg("name"), help=msg("ticket_assignee_help"))
     s.add_argument("--user-accepted", metavar=msg("user_words_arg"), help=msg("user_accepted_help"))
+    s.formatter_class = argparse.RawDescriptionHelpFormatter  # keeps the example lines apart
+    s.epilog = msg("ticket_examples")
 
     s = command("wait", cmd_wait, msg("wait_help"))
     reference(s, 'everyday', 110,
@@ -2311,13 +2437,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("refresh", cmd_refresh, msg("refresh_help"))
     reference(s, 'everyday', 160,
-              en=('`ens refresh [--note "…" \\| --no-note] [--user -e <ID>]`',
-                  "Replace the conductor's conversation in its own terminal without changing ensemble, for example when it has grown long. The conductor passes `--note` (or `--no-note`) as with `ens new --fresh`. You can trigger it from a terminal outside the ensemble with `--user -e <ID>`. When the conductor's turn has ended, the scribe sends `/clear` (Claude Code) or `/new` (Codex) and a first message that tells the new conversation to run `ens guide` and `ens status --carry-over`. Other programs keep their conversation."),
-              zh=('`ens refresh [--note "…" \\| --no-note] [--user -e <编号>]`',
-                  '不换合奏，在指挥自己的终端里给它换一段新对话，比如对话已经太长时。指挥要像 `ens new --fresh` 一样给 `--note`（或 `--no-note`）。你也可以在合奏外的终端用 `--user -e <编号>` 触发。指挥这一回合结束后，场记发 `/clear`（Claude Code）或 `/new`（Codex），再发第一条消息，让新对话运行 `ens guide` 和 `ens status --carry-over`。其他程序保留原对话。'))
+              en=('`ens refresh [--note "…" \\| --no-note] [--agent A [--model M] [--effort E]] [--user -e <ID>]`',
+                  "Replace the conductor's conversation in its own terminal without changing ensemble, for example when it has grown long. The conductor passes `--note` (or `--no-note`) as with `ens new --fresh`. You can trigger it from a terminal outside the ensemble with `--user -e <ID>`. When the conductor's turn has ended, the scribe sends `/clear` (Claude Code, agy) or `/new` (Codex, pi, grok) and a first message that tells the new conversation to run `ens guide` and `ens status --carry-over`. That message also hands over the handoff note the conductor registered, with how long before the shift it was written, or says that none was recorded; `--no-note` only means the shift does not wait for a new note. In a conductor terminal opened from the board's start screen, `ens conduct` stays in the terminal as the program's parent: there `--agent` switches the next shift to another program, and a program without such a command, or one where the command did not work, is ended and started again in the same terminal. If the new program exits right away, the old one comes back, on its old conversation when its id is known. When nothing can be done, nothing changes and the board says what you can do instead."),
+              zh=('`ens refresh [--note "…" \\| --no-note] [--agent A [--model M] [--effort E]] [--user -e <编号>]`',
+                  '不换合奏，在指挥自己的终端里给它换一段新对话，比如对话已经太长时。指挥要像 `ens new --fresh` 一样给 `--note`（或 `--no-note`）。你也可以在合奏外的终端用 `--user -e <编号>` 触发。指挥这一回合结束后，场记发 `/clear`（Claude Code、agy）或 `/new`（Codex、pi、grok），再发第一条消息，让新对话运行 `ens guide` 和 `ens status --carry-over`；这条消息还会交出指挥已登记的交接说明和它是换班前多久写的，没有登记过就明说没有（`--no-note` 只表示不等新的说明）。从看板开始页开的指挥终端里，`ens conduct` 留在终端里当指挥程序的父进程：这时 `--agent` 能让下一班换成别的程序；没有这类命令的程序、或命令没生效时，ens 结束它，在同一个终端里重新启动。新程序一启动就退出时，ens 把原来的程序接回来，知道原对话编号时接回原对话。换不了时什么都不改，看板上写明你可以怎么做。'))
     s.add_argument("--user", action="store_true", help=msg("refresh_user_help"))
     s.add_argument("--note", help=msg("new_note_help"))
     s.add_argument("--no-note", action="store_true", help=msg("no_note_help"))
+    s.add_argument("--agent", choices=sorted(agents.PRESETS), help=msg("refresh_agent_help"))
+    s.add_argument("--model", help=msg("refresh_model_help"))
+    s.add_argument("--effort", help=msg("refresh_effort_help"))
     s = command("end", cmd_end, msg("end_help"))
     reference(s, 'everyday', 170,
               en=('`ens end [--dismiss-all] [--user -e <ID>]`',

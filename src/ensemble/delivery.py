@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, tickets, wait, watch
+from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, tickets, unread, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
@@ -111,6 +111,7 @@ class Delivery:
         self._working_since: float | None = None
         self._conductor_turn: int | None = None
         self._reminded_activity: int | None = None
+        self._next_unread = 0.0
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
         self._user_question_board_size = None
@@ -370,6 +371,42 @@ class Delivery:
                         kind="conductor_work", activity=activity)
             self._reminded_activity = activity
 
+    def check_conductor_unread(self, now: float, info: dict | None) -> None:
+        """点名指挥的帖子很久没读，指挥的终端也没动静：先唤醒一次，还不动再让用户在看板上看到。"""
+        if not info or info.get("state") != "live" or any(
+                rec.get("state") == "blocked" for rec in (info.get("records") or {}).values()):
+            return
+        if time.monotonic() < self._next_unread:
+            return
+        self._next_unread = time.monotonic() + 30
+        snapshot = conductor_activity.snapshot(self.ens)
+        if snapshot is None or snapshot[1]:
+            return  # 没有记录，或指挥正在前台 ens wait：它在等，不算没动静
+        activity = snapshot[0] / 1e9
+        with self.ens.lock(), using_language(self.lang):
+            members = self.ens.members()
+            conductor = members.get(CONDUCTOR)
+            if self.ens.meta().get("ended") or not conductor or conductor["dismissed"]:
+                return
+            state = self.ens._read(unread.FILE, {})
+            if conductor["last_read_seq"] >= self.ens.last_seq() and not state:
+                return
+            state, action, pending = unread.step(self.ens.posts(conductor["last_read_seq"]), conductor, state, now, activity)
+            seqs = [f"#{p['seq']}" for p in pending[:unread.MAX_SEQS]]
+            seqs = msg("separator").join(seqs) + ("…" if len(pending) > unread.MAX_SEQS else "")
+            since = time.strftime("%H:%M", time.localtime(unread.post_time(pending[0]))) if pending else ""
+            if action == "wake":
+                status = (info.get("status") or {}).get("state") or msg("silent")
+                ops._append(self.ens, members, msg("scribe"), msg("unread_wake", len(pending), seqs, since, status),
+                            kind="conductor_unread", wake=True, since=since)
+            elif action == "user":
+                woke = time.strftime("%H:%M", time.localtime(state["wake_at"]))
+                ops._append(self.ens, members, msg("scribe"), msg("unread_user", len(pending), since, seqs, woke),
+                            kind="conductor_unread_user", notify=[], unread_count=len(pending), unread_first=pending[0]["seq"],
+                            unread_last=pending[-1]["seq"], unread_since=pending[0]["time"], woke_at=woke)
+            if state != self.ens._read(unread.FILE, {}):
+                self.ens._write(unread.FILE, state)
+
     def check_guard(self, now: float) -> None:
         if now >= self._next_guard:
             from . import guard
@@ -528,7 +565,23 @@ class Delivery:
                 if name in members and not members[name]["dismissed"]:
                     text = f"@{CONDUCTOR} [context] " + context.reminder_text(name, entry, members[name]["task"], which)
                     ops._append(self.ens, members, msg("scribe"), text)
+            self._conductor_context(members, data.get("conductor"), time.time())
             context.save(self.ens, data)
+
+    def _conductor_context(self, members: dict, entry: dict | None, now: float) -> None:
+        """指挥自己越线：第一道线提醒它更新交接说明、告诉用户该换班；硬线再提醒一次（看板同时给用户一行）。
+
+        不换班：换班由用户点（自动换班要等手动换过一两次）。调用者拿着锁。"""
+        which = context.conductor_due(entry)
+        boss = members.get(CONDUCTOR)
+        if not which or not boss or boss["dismissed"]:
+            return
+        if which == 1 and pace.long_run_recent(self.ens, now):  # 长跑提醒刚说过同样的话，记作提醒过
+            return
+        text = context.conductor_text(entry, which, self.ens.meta().get("handoff_note"), self.ens.last_seq())
+        share = context.percent(entry["tokens"], entry["window"]) if entry.get("window") else None
+        ops._append(self.ens, members, msg("scribe"), text, kind="conductor_context", which=which,
+                    tokens=entry["tokens"], share=share)
 
     def _read_new_posts(self) -> None:
         """只读看板新增的部分，所以每一轮的开销和看板总长度无关。"""
@@ -560,7 +613,7 @@ class Delivery:
                     for name in p["mentions"]:
                         self._next_check.pop(name, None)
                 self._mentions.append({"seq": p["seq"], "agent": p["agent"], "mentions": p["mentions"],
-                                       "urgent": urgent, "seen_at": time.monotonic()})
+                                       "urgent": urgent, "wake": bool(p.get("wake")), "since": p.get("since"), "seen_at": time.monotonic()})
             if p.get("kind") == "conductor_back" and p.get("supersedes"):
                 self._mentions = [m for m in self._mentions if m["seq"] != p.get("supersedes")]
         self._offset += end
@@ -690,7 +743,8 @@ class Delivery:
             return False
         if not info or not matches_member(info, self.ens.id, name, m):
             return False
-        if not self._available(m, info, urgent=any(p["urgent"] for p in pending), stopping=stopping):
+        wake = any(p.get("wake") for p in pending)
+        if not self._available(m, info, urgent=any(p["urgent"] for p in pending), stopping=stopping, wake=wake):
             return False
         if self._model_rejected(name, m, info):
             return False
@@ -710,7 +764,7 @@ class Delivery:
                 loss = ops.conductor_loss(self.ens.posts(), members[CONDUCTOR]["terminal"])
                 if not loss or loss["seq"] != stop_notice or not any(p["seq"] == stop_notice for p in pending):
                     return False
-            elif state == "working" and not any(p["urgent"] for p in pending):
+            elif state == "working" and not any(p["urgent"] or p.get("wake") for p in pending):
                 return False
             oldest = pending[0]
             if (not stopping and time.monotonic() - oldest["seen_at"] < self.wait_grace
@@ -734,7 +788,11 @@ class Delivery:
                        "tries": (prior or {}).get("tries", 0) + 1, "since": (prior or {}).get("since", now)}
             current["pending_send"] = attempt
             self.ens.save_members(members)
-        text = agent_msg("notice_pushed") + rules.notice(pending)
+        text = agent_msg("notice_pushed")
+        if wake:
+            first = next(p for p in pending if p.get("wake"))
+            text += agent_msg("notice_wake", first.get("since") or "an earlier post")
+        text += rules.notice(pending)
         error, result = None, {}
         try:
             result = self.hc.send(terminal, text) or {}
@@ -840,7 +898,7 @@ class Delivery:
                 self.ens.save_members(members)
 
     @staticmethod
-    def _available(m: dict, info: dict | None, *, urgent: bool = False, stopping: bool = False) -> bool:
+    def _available(m: dict, info: dict | None, *, urgent: bool = False, stopping: bool = False, wake: bool = False) -> bool:
         """普通点名等 idle、done 或 error（回合报错结束，通知打进去就开始新回合）。
         支持紧急点名的程序从首回合 working 起就能收紧急通知。
 
@@ -853,7 +911,7 @@ class Delivery:
             return False
         state = (info.get("status") or {}).get("state")
         if state == "working":
-            return stopping or (urgent and m["agent"] in ops.URGENT_AGENTS)
+            return stopping or wake or (urgent and m["agent"] in ops.URGENT_AGENTS)
         if state not in AVAILABLE:
             return False
         if not m.get("launched") or (info.get("turn") or 0) >= 1:
@@ -1042,6 +1100,7 @@ def run(ens: Ensemble) -> int:
                         if done := refresh.step(ens, hc, conductor, info):
                             log(msg("refresh_log", conductor, done))
                     d.check_conductor_work(time.monotonic(), info)
+                    d.check_conductor_unread(time.time(), info)
                     d.check_user_questions(conductor, info)
                     d.check_stopped(time.time(), info)
                     pace.check_long_run(ens, time.time())

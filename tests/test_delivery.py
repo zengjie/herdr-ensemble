@@ -1222,3 +1222,110 @@ def test_member_whose_agent_exited_or_terminal_vanished_is_reported_at_once(w, m
     d.deliver_once()
     assert "unreachable" not in w.members()["a"] and "unreachable" not in w.members()["b"]
     assert m["unreachable"]["terminal"] == a
+
+
+# 点名指挥的帖子很久没读：先唤醒，再让用户在看板上看到 ---------------------------------------------------
+
+def unread_posts(w, kind):
+    return [p for p in w.board() if p.get("kind") == kind]
+
+
+def unread_setup(w, ages=(20, 18)):
+    """一位成员发了几条点名指挥的帖子，最早的一条 ages[0] 分钟前，指挥终端在工作且没动静。"""
+    w.start()
+    parser = w.add("parser")
+    for _ in ages:
+        w.ok("post", "@conductor 看一下", term=parser)
+    board = store.Ensemble(w.dir).board_path
+    rows = [json.loads(line) for line in board.read_text().splitlines()]
+    stamp = lambda minutes: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - minutes * 60))
+    ours = [r for r in rows if r["agent"] == "parser" and "conductor" in r["mentions"]]
+    for row, age in zip(ours, ages):
+        row["time"] = stamp(age)
+    board.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    ens = store.Ensemble(w.dir)
+    old = time.time_ns() - 40 * 60 * 10**9
+    os.utime(w.dir / conductor_activity.FILE, ns=(old, old)) if (w.dir / conductor_activity.FILE).exists() else None
+    return ens, parser, delivery.Delivery(ens, Hc())
+
+
+def test_unread_mentions_wake_the_working_conductor_then_tell_the_user(w):
+    ens, parser, d = unread_setup(w)
+    working = Hc().get("t1")
+    assert working["status"]["state"] == "working"
+    d.check_conductor_unread(time.time(), working)
+    wake, = unread_posts(w, "conductor_unread")
+    assert wake["agent"] == "场记" and wake["mentions"] == ["conductor"] and "ens read" in wake["text"]
+    sent = once(w)  # 指挥在工作，唤醒也送进去，而且文字是唤醒
+    assert sent and sent[0][0] == "t1" and "Wake-up" in sent[0][1] and f"#{wake['seq']}" in sent[0][1]
+    # 唤醒只发一次，用户那一步要再等一段时间
+    d._next_unread = 0
+    d.check_conductor_unread(time.time() + 300, working)
+    assert len(unread_posts(w, "conductor_unread")) == 1 and not unread_posts(w, "conductor_unread_user")
+    d._next_unread = 0
+    d.check_conductor_unread(time.time() + 11 * 60, working)
+    flag, = unread_posts(w, "conductor_unread_user")
+    assert flag["mentions"] == [] and flag["unread_count"] == 2 and flag["unread_first"] < flag["unread_last"]
+    d._next_unread = 0
+    d.check_conductor_unread(time.time() + 40 * 60, working)
+    assert len(unread_posts(w, "conductor_unread_user")) == 1
+    # 重启后不重发
+    restarted = delivery.Delivery(ens, Hc())
+    restarted.check_conductor_unread(time.time() + 50 * 60, working)
+    assert len(unread_posts(w, "conductor_unread")) == 1 and len(unread_posts(w, "conductor_unread_user")) == 1
+
+
+def test_unread_rule_stays_quiet_for_a_conductor_that_reads_or_is_busy_but_active(w):
+    ens, parser, d = unread_setup(w)
+    working = Hc().get("t1")
+    # 才 14 分钟的不算
+    d.check_conductor_unread(time.time() - 6 * 60, working)
+    assert not unread_posts(w, "conductor_unread")
+    # 指挥刚运行过 ens 命令：它在用 ens，只是没读
+    d._next_unread = 0
+    w.ok("--help")
+    d.check_conductor_unread(time.time() + 60, working)
+    assert not unread_posts(w, "conductor_unread")
+    # 指挥正在前台 ens wait：它在等
+    d._next_unread = 0
+    os.utime(w.dir / conductor_activity.FILE, ns=(1, 1))
+    held = (w.dir / conductor_activity.FILE).open("rb")
+    import fcntl
+    fcntl.flock(held, fcntl.LOCK_SH)
+    try:
+        d.check_conductor_unread(time.time() + 3600, working)
+    finally:
+        held.close()
+    assert not unread_posts(w, "conductor_unread")
+
+
+def test_one_old_mention_is_not_enough_unless_it_is_a_done_or_blocked_post(w):
+    ens, parser, d = unread_setup(w, ages=(40,))
+    working = Hc().get("t1")
+    os.utime(w.dir / conductor_activity.FILE, ns=(1, 1)) if (w.dir / conductor_activity.FILE).exists() else None
+    d.check_conductor_unread(time.time(), working)
+    assert not unread_posts(w, "conductor_unread")
+    w.ok("post", "@conductor [blocked] 要你定", term=parser)
+    board = ens.board_path
+    rows = [json.loads(line) for line in board.read_text().splitlines()]
+    rows[-1]["time"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 20 * 60))
+    board.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    d._next_unread = 0
+    d.check_conductor_unread(time.time(), working)
+    assert len(unread_posts(w, "conductor_unread")) == 1
+
+
+def test_unread_state_clears_when_the_conductor_reads(w):
+    ens, parser, d = unread_setup(w)
+    working = Hc().get("t1")
+    d.check_conductor_unread(time.time(), working)
+    assert (w.dir / "conductor-unread.json").exists()
+    w.ok("read")
+    d._next_unread = 0
+    d.check_conductor_unread(time.time() + 11 * 60, working)
+    assert not unread_posts(w, "conductor_unread_user")
+    assert json.loads((w.dir / "conductor-unread.json").read_text()) == {}
+    # 唤醒帖自己不算未读：读完以后不会再来一轮
+    d._next_unread = 0
+    d.check_conductor_unread(time.time() + 3600, working)
+    assert len(unread_posts(w, "conductor_unread")) == 1

@@ -208,7 +208,8 @@ def find_session(member: dict, info: dict, marker: str) -> str:
         except (OSError, ValueError, TypeError, KeyError):
             pass
     elif not sid and member["agent"] == "agy":
-        sid = _agy_conversation(fg.get("pid") or info.get("pid"))
+        pid = fg.get("pid") or info.get("pid")
+        sid = _agy_conversation(agent_pid(pid, "agy") or pid)
     elif not sid:
         argv = fg.get("argv") or []
         if "resume" in argv[:-1]:
@@ -227,9 +228,10 @@ def find_session(member: dict, info: dict, marker: str) -> str:
 def _agy_conversation(pid) -> str | None:
     """agy 不能指定会话编号，只能从它自己身上找（2026-12-13 实测）。
 
-    它不一直打开 conversations/<编号>.db，空闲时 lsof 里没有；但一直打开着自己的日志
-    log/cli-<时间>.log，里面每发一条用户消息就写一行 "Sending user message to conversation <编号>"。
-    先看有没有打开的 .db，没有再读日志。编号不唯一（会话中途 /new 过）就返回 None，不猜。
+    它一直打开着自己的日志 log/cli-<时间>.log，里面每发一条用户消息写一行
+    "Sending user message to conversation <编号>"，/clear 换新对话时写 "Streaming conversation <新编号>"
+    （2026-12-17 实测）。所以取这个进程的日志里最后出现的编号：/clear 之后就是新对话。日志里没有编号时，
+    再看它是否只打开着一个 conversations/<编号>.db；都不唯一就返回 None，不猜。
     """
     import re
     import subprocess
@@ -239,15 +241,75 @@ def _agy_conversation(pid) -> str | None:
         out = subprocess.run(["lsof", "-p", str(int(pid)), "-Fn"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
+    latest = agy_latest_conversation(re.findall(r"^n(.*/antigravity-cli/log/cli-[^/]+\.log)$", out, re.M))
+    if latest:
+        return latest
     found = set(re.findall(r"^n.*/conversations/([0-9a-f-]{36})\.db$", out, re.M))
-    if len(found) == 1:
-        return found.pop()
-    for log in re.findall(r"^n(.*/antigravity-cli/log/cli-[^/]+\.log)$", out, re.M):
+    return found.pop() if len(found) == 1 else None
+
+
+def agy_latest_conversation(logs) -> str | None:
+    """agy 日志里最后出现的对话编号（发消息或 /clear 后换到的那段）；没有返回 None。"""
+    import re
+    from pathlib import Path
+
+    latest: tuple[str, str] | None = None
+    for log in set(logs):
         try:
-            found |= set(re.findall(r"Sending user message to conversation ([0-9a-f-]{36})", Path(log).read_text(errors="replace")))
+            text = Path(log).read_text(errors="replace")
         except OSError:
             continue
-    return found.pop() if len(found) == 1 else None
+        # 行首是 glog 的时间 "I1217 10:40:46.449332"，同一年里按字符串比较就是先后
+        for stamp, sid in re.findall(r"^\w(\d{4} [\d:.]+)\s.*?(?:Sending user message to conversation|Streaming conversation) "
+                                     r"([0-9a-f-]{36})", text, re.M):
+            if latest is None or stamp >= latest[0]:
+                latest = (stamp, sid)
+    return latest[1] if latest else None
+
+
+# 预设程序的可执行文件名，用来在指挥终端的进程树里找到程序本身
+_EXECUTABLES = {"claude": ("claude",), "codex": ("codex",), "agy": ("agy", "antigravity"), "pi": ("pi",), "grok": ("grok",)}
+
+
+def agent_pid(pid, agent: str | None) -> int | None:
+    """pid 本身或它的子孙里，第一个是这种程序的进程。
+
+    hc 报的前台进程是终端里最外层的进程；看板开的指挥终端里那是 sh，sh 下面是 ens conduct，再下面才是
+    agy（2026-12-17 在一场真实合奏的指挥终端上看到）。在 sh 身上用 lsof 找不到 agy 的会话文件。"""
+    import os
+    import subprocess
+
+    names = _EXECUTABLES.get(agent or "")
+    try:
+        root = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if not names:
+        return None
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    children: dict[int, list[tuple[int, str]]] = {}
+    own = None
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        p, parent, comm = int(parts[0]), int(parts[1]), os.path.basename(parts[2].strip())
+        children.setdefault(parent, []).append((p, comm))
+        if p == root:
+            own = comm
+    if own in names:
+        return root
+    queue = [root]
+    while queue:
+        for p, comm in children.get(queue.pop(0), []):
+            if comm in names:
+                return p
+            queue.append(p)
+    return None
 
 
 def _codex_session(cwd: str, marker: str, started: float) -> str | None:

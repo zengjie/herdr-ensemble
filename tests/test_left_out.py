@@ -40,10 +40,12 @@ def test_chinese_question_text(w):
 def test_nothing_and_user_said_open_no_question(w):
     w.ok("new", "Game", "--lang", "en", *SCOPE, "--left-out", "Nothing.")
     assert not any(p.get("kind") == "question" for p in w.board())
-    w.ok("scope", *SCOPE, "--left-out", "No sound, the user said so", "--left-out-user-said")
+    w.ok("said", "No sound in the game, please", "--kind", "instruction")
+    w.ok("scope", *SCOPE, "--left-out", "No sound, the user said so", "--left-out-user-said", "2")
     assert not any(p.get("kind") == "question" for p in w.board())
     assert scope(w)["left_out_state"] == "user_said"
     assert "Left out: No sound, the user said so (stated by the user)" in w.ok("scope")
+    assert "ens said #2" in w.ok("scope") and "recorded by the conductor" in w.ok("scope")
     assert w.ens("scope", "--left-out-user-said")[0]
 
 
@@ -93,7 +95,8 @@ def test_confirm_keeps_pending_and_change_withdraws_the_old_question(w):
     assert "Q-2" in out and "Q-1" not in out
     assert w.ens("answer", "Q-1", "Agree", "--user", "-e", w.dir.name, term=None)[0]
     # 用户在对话里说过：照用户的话记下，撤回 Q-2
-    w.ok("scope", *SCOPE, "--left-out", "Skip sound", "--left-out-user-said")
+    w.ok("said", "Skip sound please", "--kind", "instruction")
+    w.ok("scope", *SCOPE, "--left-out", "Skip sound", "--left-out-user-said", "2")
     assert ("withdraw", "Q-2") in [(p.get("kind"), p.get("q")) for p in w.board()]
     assert "Q-2" not in w.ok("questions")
 
@@ -129,3 +132,43 @@ def test_reopen_asks_only_about_a_changed_line(w):
     w.ok("new", "Game", "--lang", "en", *SCOPE, "--left-out", "Skip art and sound")
     assert [p["q"] for p in w.board() if p.get("kind") == "question"] == ["Q-1", "Q-2"]
     assert scope(w)["left_out_state"] == "proposed" and "Q-2" in w.ok("status")
+
+
+def test_user_said_needs_matching_evidence(w):
+    w.ok("new", "Game", "--lang", "en", *SCOPE, "--left-out", "Nothing")
+    w.ok("said", "Make it faster, nothing else", "--kind", "preference")  # #2
+    for bad in ("", "x", "0"):  # not numbers: refused before anything is written
+        code, _, err = w.ens("scope", *SCOPE, "--left-out", "Skip sound", "--left-out-user-said", bad)
+        assert code and "ens said" in err, (bad, err)
+    assert not any(p.get("kind") == "question" for p in w.board())
+    for missing, why in (("9", "no ens said entry #9"), ("1", "recorded"), ("2,9", "no ens said entry #9")):
+        out = w.ok("scope", *SCOPE, "--left-out", f"Skip sound {missing}", "--left-out-user-said", missing)
+        assert "Not recorded as the user's words" in out and scope(w)["left_out_state"] == "proposed", (missing, out)
+    # the entry exists but does not state the exclusion: the line becomes a proposal and the user is asked
+    code, out, _ = w.ens("scope", *SCOPE, "--left-out", "Skip sound and art", "--left-out-user-said", "2")
+    assert code == 0 and "Not recorded as the user's words" in out and "Q-4" in out
+    assert scope(w)["left_out_state"] == "proposed"
+    q = [p for p in w.board() if p.get("kind") == "question"][-1]
+    assert "could not match" in q["text"]
+    # a retired entry does not count
+    w.ok("said", "Skip sound and art", "--kind", "instruction")  # #3
+    w.ok("said", "--retire", "3", "wrong")
+    out = w.ok("scope", *SCOPE, "--left-out", "Skip sound and art both", "--left-out-user-said", "3")
+    assert "retired" in out
+
+
+def test_user_said_shows_who_recorded_the_evidence(w):
+    w.ok("new", "Game", "--lang", "en", *SCOPE, "--left-out", "Nothing")
+    w.ok("said", "Skip the sound and the art", "--kind", "instruction")
+    out = w.ok("scope", *SCOPE, "--left-out", "Skip sound and art", "--left-out-user-said", "2")
+    assert "stated by the user" in out and "ens said #2" in out and "“Skip the sound and the art”" in out
+    assert "recorded by the conductor" in out
+    post = w.board()[-1]
+    assert post["kind"] == "scope" and "ens said #2" in post["text"]
+    assert scope(w)["left_out_said"][0]["by"] == "conductor"
+
+
+def test_said_user_flag_is_refused_from_a_member_terminal(w):
+    w.ok("new", "Game", "--lang", "en", *SCOPE, "--left-out", "Nothing")
+    code, _, err = w.ens("said", "Skip sound", "--user")
+    assert code and "outside" in err

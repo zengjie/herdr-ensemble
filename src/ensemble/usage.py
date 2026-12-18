@@ -79,6 +79,35 @@ def unknown_option_names(args, message: str) -> list[str]:
     return sorted(n for n in names if _OPTION.fullmatch(n))[:5]
 
 
+_ARG = r"argument (-[\w-]+(?:/-[\w-]+)*|[A-Za-z_][\w-]*)"
+_REQUIRED = re.compile(r"the following arguments are required: [\w\s,.=\[\]/-]{1,200}")
+
+
+def parse_error_line(message: str, args=()) -> str:
+    """The argparse sentence for the usage log, without any value the caller typed: option names and the
+    parser's own words only. A sentence the parser built from free text (a custom type's message, a rejected
+    value) is cut down to what kind of fault it was."""
+    if message.startswith("unrecognized arguments"):
+        names = unknown_option_names(args, message)
+        others = len(message.partition(": ")[2].split()) - len(names)
+        return "unrecognized arguments: " + " ".join(names) + (f" (+{others} other words)" if others > 0 else "")
+    if _REQUIRED.fullmatch(message):
+        return message
+    if m := re.fullmatch(_ARG + r": expected (one argument|at least one argument|\d+ arguments)", message):
+        return message
+    if m := re.fullmatch(_ARG + r": (invalid choice): '.*' \(choose from .*\)", message, re.S):
+        return f"argument {m[1]}: invalid choice"
+    if m := re.fullmatch(_ARG + r": (invalid \w+ value): '.*'", message, re.S):
+        return f"argument {m[1]}: {m[2]}"
+    if m := re.fullmatch(_ARG + r": not allowed with argument (-[\w-]+(?:/-[\w-]+)*|[A-Za-z_][\w-]*)", message):
+        return message
+    if m := re.match(_ARG + r": ", message):
+        return f"argument {m[1]}: invalid value"
+    if m := re.match(r"ambiguous option: (--[\w-]{1,30})", message):
+        return f"ambiguous option: {m[1]}"
+    return "Invalid command-line arguments"
+
+
 def error_details(error: BaseException | None, parse_error: str | None) -> tuple[str, str]:
     if parse_error:
         return "ArgumentError", parse_error

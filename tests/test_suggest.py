@@ -110,3 +110,29 @@ def test_show_unknown_references_are_clear_errors(w):
     assert code == 1 and "任务清单里没有 E-99" in err
     code, _, err = w.ens("show", "bogus")
     assert code == 1 and "不是帖子编号" in err
+
+
+def test_an_option_without_a_value_says_which_one_and_what_it_takes(w):
+    w.start()
+    code, _, err = w.ens("add", "dev", "--agent", "claude", "--workspace", "--ticket", "T-1", "实现 x")
+    assert code == 2
+    assert "argument --workspace: expected one argument" in err
+    assert "--workspace has no value (it is followed directly by --ticket)" in err
+    assert "worktree or inherit" in err and "--workspace worktree" in err
+    code, _, err = w.ens("add", "dev", "--agent", "claude", "实现 x", "--workspace")
+    assert code == 2 and "--workspace has no value (nothing follows it)" in err
+
+
+def test_the_usage_log_keeps_the_parser_sentence_without_values(w):
+    w.start()
+    w.ens("add", "dev", "--agent", "claude", "--workspace", "--ticket", "T-1", "私人的任务说明")
+    w.ens("add", "dev", "--agent", "claude", "--nope", "私人的任务说明")
+    w.ens("pots", "私人的任务说明")
+    w.ens("read", "--since", "私人的数字")
+    lines = [e["error_line"] for e in argument_errors(w)]
+    assert "argument --workspace: expected one argument" in lines
+    assert "unrecognized arguments: --nope (+2 other words)" in lines or \
+        any(line.startswith("unrecognized arguments: --nope") for line in lines)
+    assert "argument --since: invalid int value" in lines
+    assert not any("私人" in line for line in lines)
+    assert not any("私人" in json.dumps(e, ensure_ascii=False) for e in argument_errors(w))

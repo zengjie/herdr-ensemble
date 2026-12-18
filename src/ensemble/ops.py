@@ -15,7 +15,15 @@ from .hc import Hc, HcError, matches_member
 from .store import CONDUCTOR, RESERVED_NAMES, Ensemble, EnsembleError, all_ensembles, leading_tag, parse_mentions, state_root
 
 # 同时在场的成员上限：settings.OPTIONS 的 member_limit（默认 5）
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+TERMINAL_NAME_LIMIT = 32  # hc 接受的终端名最长 32 个字符（超过时 hc run 报 bad name）
+TERMINAL_PREFIX = "ens-0000-"  # 终端名 = ens-<合奏编号末 4 位>-<成员名>
+NAME_MAX = TERMINAL_NAME_LIMIT - len(TERMINAL_PREFIX)  # 成员名最长 23：加上前缀正好 32
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,%d}$" % (NAME_MAX - 1))
+
+
+def shorter_name(name: str) -> str:
+    """把过长的成员名截到上限，去掉末尾的 - 和 _（名字里本来就不合规的字符不管，只给长度的建议）。"""
+    return name[:NAME_MAX].rstrip("-_") or name[:NAME_MAX]
 UNFINISHED = ("claimed", "returned")
 
 
@@ -62,7 +70,7 @@ def conductor_program(info: dict) -> str | None:
 
 
 def create(title: str, terminal: str, cwd: str, check: str | None = None, *, scope: dict, trust_workspace: bool = True,
-           left_out_user_said: bool = False) -> Ensemble:
+           left_out_user_said: list | None = None) -> Ensemble:
     import secrets
 
     try:
@@ -211,7 +219,7 @@ def conductor_loss(posts: list[dict], terminal: str | None) -> dict | None:
 
 
 def reuse_conductor(e: Ensemble, hc: Hc, terminal: str, *, scope: dict | None = None,
-                    left_out_user_said: bool = False) -> tuple[str, str | None] | None:
+                    left_out_user_said: list | None = None) -> tuple[str, str | None] | None:
     """返回处理结果和原指挥终端。传入 scope 时重开已结束的合奏。"""
     reopening = scope is not None
     with e.lock():
@@ -427,7 +435,7 @@ def assign(e: Ensemble, who: str, name: str, brief: "str | Callable[[], str]", t
         carried = memory.member_lines(e)
         if linked:
             task["tickets"] = [t["id"] for t in linked]
-            tickets.store_keeps(task, keeps)
+            tickets.store_keeps(e, task, keeps)
         carried = "\n\n".join(x for x in (carried, tickets.member_text(e, linked)) if x)
         text = f"@{name} {brief}"
         # 点名只看任务说明本身，带上的原话里有 @ 也不算
@@ -466,7 +474,7 @@ def accept(e: Ensemble, task_id: str, opened: str | None = None, *, ticket_lines
         task = _find_task(tasks, task_id)
         _require_reported(task)
         task["state"] = "accepted"
-        tickets.store_keeps(task, keeps or {})
+        tickets.store_keeps(e, task, keeps or {})
         stats.record(task, "accepted")
         text = f"[accepted] {task_id}" + (f"\nOpened: {opened}" if opened else "") + \
             "".join(f"\n{line}" for line in ticket_lines or [])
@@ -582,7 +590,7 @@ def return_task(e: Ensemble, task_id: str, reason: str, attach: list[str] | None
         owner = members.get(task["owner"] or "")
         mention = f"@{task['owner']} " if owner and not owner["dismissed"] else ""
         text = f"{mention}[returned] {task_id} {reason}" + "".join(f"\n{line}" for line in ticket_lines or [])
-        tickets.store_keeps(task, keeps or {})
+        tickets.store_keeps(e, task, keeps or {})
         stored = notes.store(e, sources, e.last_seq() + 1, task_id, CONDUCTOR)
         try:
             post = _append(e, members, CONDUCTOR, _with_attachments(text, stored), task=task_id, kind="return",
@@ -618,7 +626,7 @@ def drop_task(e: Ensemble, task_id: str, reason: str, *, ticket_lines: list[str]
         present = bool(owner) and not owner["dismissed"]
         text = (f"@{task['owner']} " if present else "") + f"[dropped] {task_id}" + (f" {reason}" if reason else "") + \
             "".join(f"\n{line}" for line in ticket_lines or [])
-        tickets.store_keeps(task, keeps or {})
+        tickets.store_keeps(e, task, keeps or {})
         task["state"] = "dropped"
         post = _append(e, members, CONDUCTOR, text, task=task_id, kind="drop")
         if present and owner["task"] == task_id:
@@ -695,6 +703,10 @@ def scope_text(scope: dict | None) -> str:
         left_out += msg("left_out_agreed_note", scope.get("left_out_q", ""))
     elif state == "user_said":
         left_out += msg("left_out_user_said_note")
+        for x in scope.get("left_out_said") or []:
+            who = msg("left_out_said_by_conductor") if x["by"] == CONDUCTOR else x["by"]
+            ref = msg("left_out_said_request") if x["n"] == "request" else f"ens said #{x['n']}"
+            left_out += "\n  " + msg("left_out_said_line", ref, x["quote"], who, x["at"][5:16], x["ago"] // 60)
     goal, request = rules.scope_goal(scope), scope["request"]
     if goal.strip() == request.strip():
         text = msg("scope_text", request, scope["done_when"], left_out)
@@ -714,7 +726,7 @@ def left_out_pending(scope: dict | None) -> bool:
     return bool(scope) and scope.get("left_out_state") == "proposed"
 
 
-def update_scope(e: Ensemble, scope: dict | None, *, left_out_user_said: bool = False) -> None:
+def update_scope(e: Ensemble, scope: dict | None, *, left_out_user_said: list | None = None) -> None:
     with e.lock():
         meta = e.meta()
         if meta.get("ended"):
@@ -728,7 +740,7 @@ def update_scope(e: Ensemble, scope: dict | None, *, left_out_user_said: bool = 
         e.save_meta(meta)
 
 
-def _left_out_fields(e: Ensemble, members: dict, previous: dict | None, scope: dict, user_said: bool) -> dict:
+def _left_out_fields(e: Ensemble, members: dict, previous: dict | None, scope: dict, user_said: list | None) -> dict:
     """决定新范围里「不做的部分」的状态。新的或改过的一行要用户同意：开一个问题；没改过的沿用原来的状态。
 
     调用者必须持有锁。返回要并进范围的字段，同时撤回不再适用的旧问题。
@@ -738,22 +750,31 @@ def _left_out_fields(e: Ensemble, members: dict, previous: dict | None, scope: d
     old_q = previous.get("left_out_q") if previous and previous.get("left_out_state") == "proposed" else None
     if left_out_is_none(line):
         fields = {}
-    elif user_said:
-        fields = {"left_out_state": "user_said"}
-    elif same:
-        fields = {k: previous[k] for k in ("left_out_state", "left_out_q") if k in previous}
     else:
         fields = None
+        if user_said:  # 指挥说用户亲口说过：引的条目要对得上，对不上就当提议问用户
+            from . import memory
+
+            evidence, refused = memory.check_exclusion(e, line, user_said, scope.get("request"))
+            if refused is None:
+                fields = {"left_out_state": "user_said", "left_out_said": evidence}
+        if fields is None and same:
+            fields = {k: previous[k] for k in ("left_out_state", "left_out_q", "left_out_said") if k in previous}
+        if fields is None and user_said and refused:
+            scope["left_out_said_refused"] = refused
     if old_q and (fields is None or fields.get("left_out_q") != old_q):
         _append(e, members, msg("scribe"), msg("left_out_withdrawn", old_q), kind="withdraw", q=old_q, notify=[])
     if fields is None:
-        question = _ask(e, members, msg("left_out_question", request_text(scope), line),
+        question = _ask(e, members, msg("left_out_question", request_text(scope), line)
+                        + (("\n" + msg("left_out_said_refused_note", scope["left_out_said_refused"]))
+                           if scope.get("left_out_said_refused") else ""),
                         [msg("left_out_agree"), msg("left_out_decline")], None, left_out=line)
-        fields = {"left_out_state": "proposed", "left_out_q": question["q"]}
+        fields = {"left_out_state": "proposed", "left_out_q": question["q"],
+                  **({"left_out_said_refused": scope["left_out_said_refused"]} if scope.get("left_out_said_refused") else {})}
     return fields
 
 
-def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict, *, user_said: bool = False) -> None:
+def _append_scope(e: Ensemble, members: dict, meta: dict, scope: dict, *, user_said: list | None = None) -> None:
     previous = meta.get("scope")
     # 只改最近的要求时目标不动；--goal 才换目标；第一次记下范围时目标就是那句要求
     goal = scope.get("goal") or (rules.scope_goal(previous) if previous else scope["request"])
@@ -1044,7 +1065,7 @@ def free_name(name: str, members: dict) -> str:
     base = name.rstrip("0123456789") or name
     n = 2
     while True:
-        candidate = f"{base[:24 - len(str(n))]}{n}"
+        candidate = f"{base[:NAME_MAX - len(str(n))]}{n}"
         if candidate not in members and candidate not in RESERVED_NAMES and NAME_RE.match(candidate):
             return candidate
         n += 1
@@ -1065,7 +1086,9 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: "
     if name in RESERVED_NAMES or name == "user":
         raise EnsembleError(msg("reserved", name))
     if not NAME_RE.match(name):
-        raise EnsembleError(msg("invalid_name", name))
+        if len(name) > NAME_MAX and NAME_RE.match(shorter_name(name)):
+            raise EnsembleError(msg("name_too_long", name, len(name), NAME_MAX, shorter_name(name)))
+        raise EnsembleError(msg("invalid_name", name, NAME_MAX))
     if not e.meta().get("scope"):  # 不需要任务说明的检查先做，免得白等标准输入
         raise EnsembleError(msg("scope_missing"))
     brief = (brief() if callable(brief) else brief).strip()
@@ -1114,7 +1137,7 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: "
             task = _new_task(tasks, brief.splitlines()[0][:80], [])
         if linked:
             task["tickets"] = [t["id"] for t in linked]
-            tickets.store_keeps(task, keeps)
+            tickets.store_keeps(e, task, keeps)
         # 名册里先记下这位成员（终端还没有），任务说明才能点它的名
         members[name] = _member_record(role="member", terminal=None, agent=agent, model=model,
                                        workspace=meta["cwd"], task=task["id"], seq=0, launched=True, effort=effort)
@@ -1193,6 +1216,10 @@ def add_member(e: Ensemble, who: str, hc: Hc, *, name: str, agent: str, brief: "
         result["workspace_notice"] = msg("workspace_parallel_editors")
     elif default_worktree and not isolated:
         result["workspace_notice"] = msg("workspace_shared_no_commit", name)
+    if agent == "codex" and not isolated and (workspace == "inherit" or default_worktree) \
+            and worktrees.is_repository(meta["cwd"]):
+        # Codex's sandbox keeps `.git` of the shared directory read-only: every commit there asks the user.
+        result["codex_commit_notice"] = msg("codex_shared_commit", name)
     return result
 
 

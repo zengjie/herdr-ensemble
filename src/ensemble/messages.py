@@ -117,8 +117,31 @@ MESSAGES = {
     "done_when_help": {"zh": "用一两句话说明怎样才算完成", "en": "What counts as done, in one or two sentences."},
     "left_out_help": {"zh": "不做的部分及原因，没有则填「无」。新的或改过的一条要等用户同意才生效",
                       "en": "What is left out and why. Enter “nothing” if all is included. A new or changed line takes effect only after the user agrees."},
-    "left_out_user_said_help": {"zh": "--left-out 是用户在对话里亲口说的：照用户的话记下，不再问用户",
-                                "en": "The --left-out text is what the user said in the conversation. Record it as the user's words and ask no question."},
+    "left_out_user_said_help": {
+        "zh": "--left-out 是用户亲口说的：给出说明这一点的 ens said 条目号（多个用逗号隔开，如 3,5），或 request（同一条命令的 --request）。条目要存在、没撤下，内容要对得上；对不上就当提议问用户",
+        "en": "The --left-out text is what the user said: give the number(s) of the ens said entries that state it (comma-separated, such as 3,5), or `request` for this command's --request. The entries must exist, not be retired and match the line; otherwise the line is a proposal and the user is asked."},
+    "left_out_said_refs": {
+        "zh": "--left-out-user-said 要写说明这条排除的 ens said 条目号（多个用逗号隔开，如 3,5），或 request（同一条命令的 --request）；收到的是 {0!r}。先用 ens said 看条目号，没有就先把用户的话记进去，或者不加这个选项让用户在看板上答。",
+        "en": "--left-out-user-said takes the number(s) of the ens said entries that state this exclusion (comma-separated, such as 3,5), or `request` for this command's --request; got {0!r}. Run ens said to see the numbers; if the user's words are not there yet, record them first, or leave the option out and let the user answer on the board."},
+    "said_user_member": {"zh": "--user 只能在合奏外的终端用：成员记的话署成员自己的名字，不能署成用户。", "en": "--user only works from a terminal outside the ensemble: a member's entry carries the member's own name, not the user's."},
+    "left_out_said_missing": {"zh": "ens said 里没有 #{0}", "en": "There is no ens said entry #{0}"},
+    "left_out_said_retired": {"zh": "ens said #{0} 已经撤下，不算数", "en": "ens said #{0} is retired and does not count"},
+    "left_out_said_kind": {"zh": "ens said #{0} 是 ens scope 自动记下的要求，不是用户说的排除；要引同一条命令的 --request，写 request", "en": "ens said #{0} is a request that ens scope recorded; to cite this command's --request, write `request`"},
+    "left_out_said_no_request": {"zh": "这条命令没有 --request，没有可引的原话", "en": "This command has no --request to cite"},
+    "left_out_said_mismatch": {
+        "zh": "这一行的内容只有 {0}% 出现在所引的原话里（至少要 {1}%）",
+        "en": "Only {0}% of this line's content appears in the quoted words (at least {1}% is required)"},
+    "left_out_said_refused_note": {
+        "zh": "指挥说这是你亲口说的，但 ens 对不上：{0}。所以按提议处理，请你决定。",
+        "en": "The conductor said you stated this yourself, but ens could not match it: {0}. It is treated as a proposal; please decide."},
+    "left_out_said_refused_out": {
+        "zh": "没有记成用户亲口说的：{0}。这一行按提议处理，已经在看板上问用户（{1}）。",
+        "en": "Not recorded as the user's words: {0}. The line is a proposal and the user has been asked on the board ({1})."},
+    "left_out_said_by_conductor": {"zh": "指挥", "en": "the conductor"},
+    "left_out_said_request": {"zh": "本次 --request", "en": "this command's --request"},
+    "left_out_said_line": {
+        "zh": "依据 {0}：「{1}」（{2} 于 {3} 记下，比这次设置早 {4} 分钟）",
+        "en": "Evidence {0}: “{1}” (recorded by {2} at {3}, {4} min before this scope was set)"},
     "left_out_pending_note": {"zh": "（提议，未生效：等用户在 {0} 同意；在此之前成员按用户原话做）",
                               "en": " (proposed, not in force: waiting for the user to agree on {0}; until then members follow the user's request)"},
     "left_out_agreed_note": {"zh": "（用户已在 {0} 同意）", "en": " (the user agreed on {0})"},
@@ -212,6 +235,21 @@ MESSAGES = {
         "zh": '不认识的设置项 {0}。写成 team.<角色>.<字段>，角色是 {1}，字段是 {2}',
         "en": 'Unknown setting {0}. Write team.<role>.<field>; roles: {1}; fields: {2}.',
     },
+    "settings_model_effort": {
+        "zh": '{0} 的模型名 {1} 已经带了思考强度，不能再同时设思考强度 {2}（ens add 会拒绝这样的组合）。先 ens settings reset team.{3}.effort，或换一个不带强度后缀的模型',
+        "en": '{0} model name {1} already includes a thinking level, so it cannot be combined with effort {2} (ens add refuses that). Run ens settings reset team.{3}.effort first, or pick a model name without the level suffix.',
+    },
+    "model_list_help": {"zh": '列出 agy、grok、pi 自己报的可用模型（读缓存，--refresh 重读）',
+                        "en": 'List the models agy, grok and pi report themselves (from a cache; --refresh reads them again).'},
+    "model_list_agent_help": {"zh": '只看这个程序（agy、grok、pi）', "en": 'Only this program (agy, grok, pi).'},
+    "model_list_refresh_help": {"zh": '现在运行程序的列表命令重读，写进缓存', "en": 'Run the program\'s list command now and update the cache.'},
+    "model_list_json_help": {"zh": '输出 JSON', "en": 'Print JSON.'},
+    "model_list_none": {"zh": '{0}：没有缓存，也没有读到（{1}）', "en": '{0}: no cache and nothing read ({1}).'},
+    "model_list_head": {"zh": '{0}：{1} 个模型，读于 {2}', "en": '{0}: {1} models, read {2}'},
+    "model_list_failed": {"zh": '{0}：这次没读到（{1}），显示的是旧缓存', "en": '{0}: could not read this time ({1}); showing the old cache.'},
+    "model_list_default": {"zh": '（程序默认）', "en": ' (program default)'},
+    "model_list_no_command": {"zh": '{0} 没有列表命令；claude 和 codex 的模型来自 ens roles',
+                              "en": '{0} has no list command; claude and codex models come from ens roles.'},
     "settings_empty_value": {"zh": '{0} 的值不能为空；要恢复默认用 ens settings reset {0}',
                              "en": '{0} cannot be empty. To go back to the default, run ens settings reset {0}.'},
     "settings_shape": {
@@ -721,6 +759,10 @@ MESSAGES = {
         "zh": '{0} 与指挥共用目录，因为当前目录没有可用的 Git 提交。',
         "en": '{0} shares the conductor’s directory because there is no Git commit checked out there.',
     },
+    "codex_shared_commit": {
+        "zh": '提醒：{0} 是 Codex，和指挥共用这个 Git 目录；Codex 的沙箱不让它写这里的 .git（建不了 index.lock），每次提交都要用户批准一次。用 --workspace worktree 就不用批准。',
+        "en": 'Warning: {0} is Codex and shares this Git directory; the Codex sandbox does not let it write .git here (it cannot create index.lock), so every commit needs the user’s approval. --workspace worktree avoids it.',
+    },
     "workspace_parallel_editors": {
         "zh": "多个会改文件的成员共用指挥目录。构建和测试会读到彼此未完成的改动，提交须由指挥协调，成员的 agent 可能拒绝执行提交。省略 --workspace inherit 可使用独立工作区。",
         "en": "Multiple file-changing members share the conductor’s directory. Builds and tests will see each other’s unfinished edits. The conductor must coordinate commits, and a member’s agent may refuse to commit. Omit --workspace inherit to use separate worktrees.",
@@ -887,6 +929,10 @@ MESSAGES = {
         "zh": '{0}（{1}）又收到通知了，已读到或确认到 #{2}，「收不到通知」已清除',
         "en": '{0} ({1}) is receiving notices again (through #{2}). Cleared the unreachable state.',
     },
+    "status_polling": {
+        "zh": '{0} 在 {2} 分钟内空读 ens read {1} 次：它在轮询看板，不是在等你的答复。它每次空读都会看到不要轮询的提醒；常见原因是它把 ens read 写进了自己每条命令的封装里。',
+        "en": '{0} ran ens read {1} times in {2} minutes and found nothing each time: it is polling the board, not waiting for an answer. Each empty read already shows it the do-not-poll notice; a common cause is that it put ens read into the wrapper of every shell command.',
+    },
     "unreachable_status": {"zh": '收不到通知（从 {0} 起）', "en": 'unreachable since {0}'},
     "already_running": {
         "zh": '合奏 {0} 已经有投递进程在运行（进程号 {1}），不再起第二个',
@@ -916,8 +962,8 @@ MESSAGES = {
         "en": '@conductor ens was updated (build {0} to {1}) and the conductor guidance changed. Before your next brief or acceptance, run ens guide --changes to read the sections that changed.',
     },
     "guide_changed_tickets": {
-        "zh": '这个项目有工单系统，说明里「Ticket system」一节是新的或改过了，要点：1. 工单状态只有你写：用 ens add/assign 的 --ticket 关联工单（开工时 ens 写状态），成员不改工单文件；别的时候用 ens ticket 工单=状态 "原因"（可以几张一起，也可以是没关联任务的票），它直接写在你的目录里，项目的看板立刻看到。2. ens accept 要给每张关联的票一个决定（--ticket-state 或 --ticket-keep）。3. 要问用户的事一律 ens ask，它放进工单系统里等用户回答的地方，不要在对话里问。4. 用独立工作区的成员改的工单文件，看板要合入后才看得到：不要让这样的成员去改工单状态或记录文档。',
-        "en": 'This project has a ticket system and the "Ticket system" section of the guide is new or changed. What matters: 1. Only you write ticket state: link tickets with --ticket on ens add/assign (ens writes the state when work starts); members do not edit ticket files; at any other time use ens ticket TICKET=STATE "reason" (several tickets at once, or tickets no task is linked to, are fine): it writes in your directory and the project\'s board shows it at once. 2. ens accept needs a decision for every linked ticket (--ticket-state or --ticket-keep). 3. Every question for the user goes through ens ask, which puts it where the ticket system keeps questions for the user; do not ask in the conversation. 4. A member in its own worktree changes ticket files the board shows only after a merge: do not ask such a member to change ticket states or record documents.',
+        "zh": '这个项目有工单系统，说明里「Ticket system」一节是新的或改过了，要点：1. 工单状态只有你写：用 ens add/assign 的 --ticket 关联工单（开工时 ens 写状态），成员不改工单文件；别的时候用 ens ticket 工单=状态 "原因"（可以几张一起，也可以是没关联任务的票），它直接写在你的目录里，项目的看板立刻看到。2. ens accept 要给每张关联的票一个决定（--ticket-state 或 --ticket-keep）。3. 要问用户的事一律 ens ask，不要在对话里问：问的是某张工单的内容时加 --ticket 工单号，问题就放进工单系统里等用户回答；其余的问题（合奏怎么运作、批准、推送等）不加 --ticket，在合奏看板上回答。4. 用独立工作区的成员改的工单文件，看板要合入后才看得到：不要让这样的成员去改工单状态或记录文档。',
+        "en": 'This project has a ticket system and the "Ticket system" section of the guide is new or changed. What matters: 1. Only you write ticket state: link tickets with --ticket on ens add/assign (ens writes the state when work starts); members do not edit ticket files; at any other time use ens ticket TICKET=STATE "reason" (several tickets at once, or tickets no task is linked to, are fine): it writes in your directory and the project\'s board shows it at once. 2. ens accept needs a decision for every linked ticket (--ticket-state or --ticket-keep). 3. Every question for the user goes through ens ask; do not ask in the conversation. A question about a ticket\'s content takes --ticket ID and then waits where the ticket system keeps questions for the user; every other question (how the ensemble works, approvals, pushes) takes no --ticket and is answered on the ensemble board. 4. A member in its own worktree changes ticket files the board shows only after a merge: do not ask such a member to change ticket states or record documents.',
     },
     "guide_notice_log": {"zh": '指挥说明和指挥上次读的不同，已提醒指挥（版本 {0}）',
                          "en": 'Conductor guidance differs from what the conductor last read; notified the conductor (build {0}).'},
@@ -948,6 +994,18 @@ MESSAGES = {
     "carry_present": {"zh": "在场成员：{0}", "en": "Members present: {0}"},
     "carry_board": {"zh": "看板全文：{0}", "en": "Full board: {0}"},
     "carry_note": {"zh": "指挥的交接说明：{0}", "en": "Conductor's handoff note: {0}"},
+    "carry_note_age": {"zh": "  （{0} 记的，距现在 {1}，之后看板上又有 {2} 条帖子；那之后的事以看板为准）",
+                       "en": "  (recorded {0}, {1} before now; {2} posts came after it, so the board is the record of anything later)"},
+    "ago_under": {"zh": "不到 1 分钟", "en": "under a minute"},
+    "ago_minutes": {"zh": "{0} 分钟", "en": "{0} minutes"},
+    "ago_hours": {"zh": "{0} 小时 {1} 分钟", "en": "{0} h {1} min"},
+    "ago_days": {"zh": "{0} 天", "en": "{0} days"},
+    "ago_en_under": {"zh": "under a minute", "en": "under a minute"},
+    "ago_en_minutes": {"zh": "{0} minutes", "en": "{0} minutes"},
+    "ago_en_hours": {"zh": "{0} h {1} min", "en": "{0} h {1} min"},
+    "ago_en_days": {"zh": "{0} days", "en": "{0} days"},
+    "carry_no_note": {"zh": "指挥的交接说明：没有登记过。上一班没写（或对话太满写不了）时换班照样进行，这份摘要就是 ens 能给的全部",
+                      "en": "Conductor's handoff note: none recorded. A shift change goes ahead without one (for example when the previous conversation was too full to write it); this summary is all ens has"},
     "carry_note_unreadable": {"zh": "（读不到这个文件）", "en": "(the file cannot be read)"},
     "carry_more": {"zh": "……另有 {0} 条", "en": "… and {0} more"},
     "carry_post_lead": {"zh": "这场合奏接着 {0}。", "en": "This ensemble continues from {0}."},
@@ -977,17 +1035,51 @@ MESSAGES = {
         "en": "When this turn ends, the scribe starts a new conductor conversation in terminal {0} with {1} and tells it to continue ensemble {2}. Start nothing else before then.",
     },
     "refresh_unsupported": {
-        "zh": "终端 {0} 里的程序（{1}）没有已知的原地换对话办法，指挥保留原对话。",
-        "en": "The program in terminal {0} ({1}) has no known way to start a new conversation in place, so the conductor keeps its conversation.",
+        "zh": "终端 {0} 里的程序（{1}）没有已知的原地换对话办法，这个终端也不是新版 ens conduct 开的，ens 没法替它重启，指挥保留原对话；要换，请在终端 {0} 里自己退出它、重新启动，再让新对话运行 ens status --carry-over。",
+        "en": "The program in terminal {0} ({1}) has no known way to start a new conversation in place, and the terminal was not opened by a current ens conduct, so ens cannot restart it and the conductor keeps its conversation; to change it, quit and restart the program in terminal {0} yourself, then have the new conversation run ens status --carry-over.",
     },
+    "refresh_switch_old": {
+        "zh": "终端 {0} 的指挥是旧版 ens 开的（ens conduct 没有留在终端里），ens 没法在里面换程序，什么都没改；可以选「和现在一样」换一段新对话，或从开始页用想要的程序开一场新合奏接着做。",
+        "en": "The conductor in terminal {0} was started by an older ens (ens conduct did not stay in the terminal), so ens cannot change its program there and nothing was changed; choose the same program for a new conversation, or start a new ensemble with the program you want from the start screen.",
+    },
+    "refresh_scheduled_relaunch": {
+        "zh": "这一回合结束后，ens 会结束终端 {0} 里的指挥程序，在同一个终端里启动 {1}，再告诉新对话接着做合奏 {2}。在那之前不要再开始别的事。",
+        "en": "When this turn ends, ens ends the conductor's program in terminal {0}, starts {1} in the same terminal and tells the new conversation to continue ensemble {2}. Start nothing else before then.",
+    },
+    "shift_relaunch": {"zh": "同一终端换了程序", "en": "another program in the same terminal"},
+    "relaunch_terminal_note": {"zh": "ens 换班：结束了 {0}，在这里启动 {1}。上一班的对话可以这样接回：{2}",
+                               "en": "ens shift change: ended {0}, starting {1} here. The previous shift's conversation can be resumed with: {2}"},
+    "relaunch_exited": {"zh": "退出码 {0}", "en": "exit code {0}"},
+    "relaunch_no_wrapper": {"zh": "终端里的 ens conduct 没有接手", "en": "ens conduct in the terminal did not take it up"},
+    "relaunch_no_status": {"zh": "新程序启动后没看到它开始干活", "en": "the new program did not start working"},
+    "relaunch_unconfirmed": {
+        "zh": "终端 {0} 里已经换上了新的指挥程序，但没看到它开始干活，班数没有变；请到终端 {0} 看一眼，它若停在提问或报错上，照屏幕提示处理，要再试就在看板上点「换班」或运行 ens refresh --user -e {1}。",
+        "en": "Terminal {0} now runs the new conductor program, but it was not seen working, so the shift count did not change; look at terminal {0}, answer or fix what it shows, and to retry use Shift change on the board or run ens refresh --user -e {1}.",
+    },
+    "relaunch_failed_kept": {
+        "zh": "没在终端 {0} 换上新的指挥程序（{1}），原来的程序和对话都没动；要再试，在看板上点「换班」，或在别的终端运行 ens refresh --user -e {2}。",
+        "en": "Could not start the new conductor program in terminal {0} ({1}); the old program and conversation are untouched. To retry, use Shift change on the board or run ens refresh --user -e {2} from another terminal.",
+    },
+    "relaunch_failed_resumed": {
+        "zh": "终端 {0} 里新启动的指挥程序马上退出了（{1}），ens 已经用原来的程序接回原来的对话，班数没有变；先看终端 {0} 里的报错，再在看板上点「换班」或运行 ens refresh --user -e {2} 重试。",
+        "en": "The new conductor program in terminal {0} exited right away ({1}); ens resumed the old conversation with the old program and the shift count did not change. Read the error in terminal {0}, then retry with Shift change on the board or ens refresh --user -e {2}.",
+    },
+    "relaunch_failed_restarted": {
+        "zh": "终端 {0} 里新启动的指挥程序马上退出了（{1}），原来对话的编号找不到，ens 用原来的程序开了一段新对话、让它从看板接着做，班数没有变；先看终端 {0} 里的报错，再在看板上点「换班」或运行 ens refresh --user -e {2} 重试。",
+        "en": "The new conductor program in terminal {0} exited right away ({1}); the old conversation's id was unknown, so ens started the old program in a new conversation that continues from the board, and the shift count did not change. Read the error in terminal {0}, then retry with Shift change on the board or ens refresh --user -e {2}.",
+    },
+    "refresh_options_need_agent": {"zh": "--model 和 --effort 要和 --agent 一起给。", "en": "--model and --effort need --agent."},
+    "refresh_agent_help": {"zh": "下一班换成这个程序（要求指挥终端是新版 ens conduct 开的）", "en": "The next shift uses this program (the conductor terminal must have been opened by a current ens conduct)"},
+    "refresh_model_help": {"zh": "下一班用的模型", "en": "The next shift's model"},
+    "refresh_effort_help": {"zh": "下一班的思考强度", "en": "The next shift's effort"},
     "refresh_kept": {"zh": "按 --keep-conversation 保留原对话。", "en": "Kept the current conversation (--keep-conversation)."},
     "refresh_note_needed": {
         "zh": "换新对话之前，先把 ens 不知道的事写下来，用 --note 传入，没有要补的就加 --no-note。本次什么都没改。",
         "en": "Before the conversation is replaced, write down what ens cannot know and pass it with --note, or pass --no-note if there is nothing to add. Nothing was changed.",
     },
     "refresh_help": {
-        "zh": "不换合奏，在指挥自己的终端里给它换一段新对话：这一回合结束后场记发 /clear 或 /new，再让新对话从看板接着做",
-        "en": "Start a new conductor conversation in the conductor's own terminal without changing ensemble: after this turn the scribe sends /clear or /new and has the new conversation continue from the board",
+        "zh": "不换合奏，在指挥自己的终端里给它换一段新对话：这一回合结束后场记发 /clear 或 /new，或重新启动程序（也可以换成别的程序），再让新对话从看板接着做",
+        "en": "Start a new conductor conversation in the conductor's own terminal without changing ensemble: after this turn the scribe sends /clear or /new, or restarts the program (also another program), and has the new conversation continue from the board",
     },
     "refresh_user_help": {"zh": "你在合奏外的终端替指挥触发，须带 -e", "en": "You trigger it from a terminal outside the ensemble; needs -e"},
     "refresh_user_target": {"zh": "ens refresh --user 要用 -e 指定合奏。", "en": "ens refresh --user needs -e to name the ensemble."},
@@ -1108,8 +1200,12 @@ MESSAGES = {
     "bad_workspace": {"zh": '工作区只支持 inherit 和 worktree', "en": 'Choose inherit or worktree for --workspace.'},
     "reserved": {"zh": '{0} 是保留的名字，不能用作成员名', "en": '{0} is a reserved name.'},
     "invalid_name": {
-        "zh": '成员名字 {0!r} 不合规：只能用小写字母、数字、- 和 _，以字母或数字开头，最多 24 个字符',
-        "en": 'Invalid member name {0!r}. Use up to 24 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.',
+        "zh": '成员名字 {0!r} 不合规：只能用小写字母、数字、- 和 _，以字母或数字开头，最多 {1} 个字符',
+        "en": 'Invalid member name {0!r}. Use up to {1} lowercase letters, digits, hyphens or underscores. Start with a letter or digit.',
+    },
+    "name_too_long": {
+        "zh": '成员名字 {0!r} 有 {1} 个字符，上限是 {2}（终端名 ens-xxxx-名字 最长 32 个字符，hc 会拒绝更长的）。什么都没有创建；换成 {3!r} 之类更短的名字。',
+        "en": 'Member name {0!r} has {1} characters; the limit is {2} (the terminal is named ens-xxxx-<name> and hc accepts at most 32 characters). Nothing was created. Use a shorter name such as {3!r}.',
     },
     "empty_brief": {"zh": '任务说明是空的', "en": 'The task brief cannot be empty.'},
     "name_taken": {
@@ -1234,6 +1330,14 @@ MESSAGES = {
     "pending_posts": {
         "zh": '{0} {1}。从 {2} 起仍在等你处理。',
         "en": 'Posts {0} {1}. They have needed your attention since {2}.',
+    },
+    "unread_wake": {
+        "zh": '@conductor 有 {0} 条点名你的帖子（{1}）从 {2} 起没读，你的终端状态是 {3}，期间没有运行过 ens 命令。请先运行 ens read。',
+        "en": '@conductor {0} posts that mention you ({1}) have gone unread since {2}. Your terminal is {3} and you have run no ens command in that time. Run ens read now.',
+    },
+    "unread_user": {
+        "zh": '指挥有 {0} 条点名没读，最早从 {1} 起（{2}）。{3} 已经唤醒过一次，指挥还是没有动静。',
+        "en": 'The conductor has not read {0} mentions, the oldest since {1} ({2}). It was woken at {3} and still shows no activity.',
     },
     "escalate": {
         "zh": '{0}，{1} 经提醒仍未回复，hc 状态为 {2}。请检查配额或权限对话框。',
@@ -1722,6 +1826,32 @@ AGENT_MESSAGES = {
         "Run `ens guide`, then `ens status --carry-over -e {0}`, and continue the user's work from there. "
         "The user sees this same pane and the board of {0}."
     ),
+    "refresh_note_given": (
+        "The previous conductor left a handoff note: {0}, written {1} before this shift ({2}); {3} board posts "
+        "came after it. Read the whole file first: the carry-over summary shows only its first lines."
+    ),
+    "refresh_note_none": (
+        "No handoff note was recorded by the previous conductor, so the carry-over summary and the board are all "
+        "you have."
+    ),
+    "conductor_ctx_first": (
+        "@conductor [context] Your own conversation holds about {0} tokens{1}, over your first line ({2}). "
+        "Update your handoff note now, while there is still room to write it: the user's goal, each correction "
+        "the user made, open decisions, the state of the deliverable. Write it as a file and record it with "
+        "`ens handoff-note <path>`. {3} Then tell the user, in a sentence of its own, that a conductor shift change "
+        "is due: they start it with the Shift change control on the board. Keep working meanwhile; ens does not "
+        "change shifts by itself.{4}"
+    ),
+    "conductor_ctx_hard": (
+        "@conductor [context] Your own conversation holds about {0} tokens{1}, past the hard line ({2}). "
+        "The board now shows the user a line asking for a shift change, with the control next to it. {3} "
+        "If decisions or corrections came after your note, add them and run `ens handoff-note <path>` again now. "
+        "A shift change does not wait for the note: without one, the next conversation starts from the summary "
+        "ens builds from the board (`ens status --carry-over`). This is the last notice for this conversation."
+    ),
+    "conductor_ctx_no_note": "You have not recorded a handoff note in this ensemble yet.",
+    "conductor_ctx_next": " You get one more notice, and the user a line on the board, if it reaches {0}.",
+    "conductor_ctx_note": "Your recorded handoff note is {0}, from {1}; {2} posts came after it.",
     "cover_request": (
         "Before marking ready, also use `ens quip cover <motif>` for today's missing cover. Translate today's "
         "accepted tasks into two or three visual metaphors (objects, places, light or weather). The image provider "
@@ -1754,7 +1884,7 @@ Rules
 - Do not launch GUI apps, open windows, or run binaries that can raise system dialogs on the user’s machine unless the brief explicitly allows it. Prefer headless, simulated, or stubbed runs. If you need a real launch, ask the conductor first.
 - Do not stop, restart, overwrite, or reinstall apps, commands, or services on the user's machine outside the workspace unless the brief quotes the user's approval for that exact action. This includes Applications folders, ~/.local/bin, Homebrew, global package installs, and running apps and services. If the task seems to require it, post `[blocked]` and ask the conductor.
 - Communicate with the conductor and other members only on the board. Use `ens post "<text>"`. For long messages, quotes or line breaks, use `ens post - <<'EOF'`, then the text, then `EOF` on its own line. Never use hc send.
-- Run `ens read` after each step and before posting `[done]`. Repeat until you have read all mentions.
+- Run `ens read` when you start, after a commit or a long test run, and before posting `[done]`; repeat it before `[done]` until you have read all mentions. Do not run it after every command, in a loop, or inside a helper that wraps your shell commands: mentions of you are typed into your terminal as a notice when your turn ends (the conductor's urgent ones reach claude and codex members even while they work), so a read in the middle of work almost always finds nothing.
 - Put the `--task` option outside the message quotes, for example `ens post --task {task} "@conductor [done] Finished"`.
 - Start each post with @ followed by the one person who needs to act, for example `@conductor`. Each extra mention triggers another turn.
 - To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
@@ -1762,7 +1892,7 @@ Rules
 - Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours. To read post 12 in full, run `ens show 12`; `ens show E-n` gives a task's state, owner, brief and later post numbers.
 - Put long output (test logs, diffs, search results, reports) in a file, attach it with `ens post --attach <file>`, and post only the conclusion. Large evidence (screenshot bundles, zips) goes in the same way, so it survives your worktree: each file up to 40 MB, all attachments of the ensemble up to 500 MB. Do not cite paths in a temporary directory or your worktree instead: they disappear when you leave.
 - Do not re-read a large file that has not changed; read only the parts that did. The longer a conversation gets, the more old content can interfere with later judgment.
-- Post when finished or blocked, then end your turn. To wait for another mention, use `ens wait`, then `ens read` when notified. Do not poll the board.
+- Post when finished or blocked, then end your turn: the notice that wakes you arrives on its own. Use `ens wait` only when you must stay inside this turn for an answer, then `ens read` when notified. Do not poll the board.
 - For a decision only the user can make, post `@conductor [blocked] <question>`. The conductor will ask the user.
 - If you joined through a built-in preset (claude, codex, agy, pi, grok), use `ens model {name} --model M --effort E` to change your model or effort and keep your conversation. Using `--force` while working interrupts your turn.
 - Do not bring in other agents unless the brief allows it.{workspace_rule}
@@ -1783,6 +1913,8 @@ Task brief
                             "after that one are replayed onto {2}."),
     "land_skipped_notice": ("@{0} ens land could not land your branch and went on with the next member: {2}. Rebase onto {1}, "
                             "rerun the checks, and post a checkpoint again."),
+    "notice_wake": ("Wake-up: posts that mention you have gone unread since {0}, and you have run no ens command for a long time. "
+                    "Stop what you are doing, run ens read now, then continue. "),
     "notice_one": "{who} mentioned you in post #{seq}. Run ens read to see it.",
     "notice_many": "Mentions in posts {seqs} from {who}. Run ens read to see them.",
     "marker": "Ensemble {0}, member {1}.\n",
@@ -1829,8 +1961,11 @@ Task brief
                      "{2} done by a member on its first and only task."),
     "add_too_fine_advice": ("Each new member pays for starting up and rereading the code: merge small steps into one "
                             "task, or give the next task to a present member with `ens assign <name> \"<brief>\"`."),
-    "read_polling": ("Nothing new ({0} empty reads within {1} minutes). Do not poll: run `ens wait` to be woken when "
-                     "someone mentions you, or continue your task."),
+    "read_polling": ("Nothing new ({0} empty reads within {1} minutes). Do not poll. No one has written to you; a "
+                     "mention reaches you as a notice in your terminal when your turn ends. Keep working and read "
+                     "again after your next commit or before `[done]`. If you are waiting for an answer, end your "
+                     "turn, or run `ens wait`. If a helper of yours adds `ens read` to every shell command, remove "
+                     "it from the helper."),
     "post_long_delivery": "This delivery post is {0} characters, over the {1} the reader needs. It was posted.",
     "post_order": ("Next time write it in this order: can it be merged; commit IDs; checks and results; what was not "
                    "done or needs attention; what changed, one line each. Move long evidence into a file and attach "
@@ -2061,7 +2196,20 @@ MESSAGES.update({
 MESSAGES.update({
     "tickets_status": {"zh": '工单系统：{0}', "en": 'Ticket system: {0}'},
     "tickets_none": {"zh": '没有在 {0} 检测到工单系统。', "en": 'No ticket system was detected in {0}.'},
-    "tickets_unknown": {"zh": '工单系统 {1} 里没有 {0}。', "en": 'There is no {0} in the ticket system {1}.'},
+    "tickets_keep_outdated": {"zh": "（已过期：票现在是 {0}，写下时是 {1}）", "en": " (outdated: the ticket is {0} now, was {1} when written)"},
+    "tickets_keep_outdated_unknown": {"zh": "（可能已过期：票现在是 {0}，写下时的状态没有记录）", "en": " (probably outdated: the ticket is {0} now, its state when written was not recorded)"},
+    "tickets_unknown": {"zh": '工单系统 {1} 里没有名为 {0} 的记录，也没有名字相近的。',
+                        "en": 'There is no record named {0} in the ticket system {1}, and none with a similar name.'},
+    "tickets_unknown_closest": {"zh": '工单系统 {1} 里没有名为 {0} 的记录。名字相近的（可直接复制）：{2}',
+                                "en": 'There is no record named {0} in the ticket system {1}. Records with a similar name (copy one): {2}'},
+    "tickets_two_words": {"zh": '工单和状态要连着写成 工单=状态，中间没有空格。改成：{0}',
+                          "en": 'A ticket and its state are written as one word, TICKET=STATE. Use: {0}'},
+    "tickets_refused": {"zh": '{0} 现在不能写成 {1}：{2}', "en": '{0} cannot be set to {1} now: {2}'},
+    "tickets_not_linkable": {
+        "zh": '{0} 是 {1}，不是能关联任务的工单。任务只关联开发工单和决策票；{1} 的状态用 ens ticket {0}=状态 "原因" 改。',
+        "en": '{0} is a {1}, not a ticket a task can be linked to. Tasks link to implementation and decision tickets; set a {1} with ens ticket {0}=STATE "reason".'},
+    "tickets_user_words_ignored": {"zh": '这些状态都不需要用户验收，--user-accepted 的原话没有用到，没有记下。',
+                                   "en": 'None of these states needs the user’s acceptance, so the --user-accepted words were not needed and were not recorded.'},
     "tickets_cannot_start": {
         "zh": '{0} 的状态是 {1}，不能开始做。要做就先在票里改状态，或者去掉这个 --ticket。',
         "en": '{0} is {1}, which may not start. Change its state in the ticket first, or drop this --ticket.',
@@ -2177,12 +2325,26 @@ MESSAGES.update({
                             "en": 'The record type of {0} has no Assignee field, so --assignee cannot be used.'},
     "ticket_assignee_help": {"zh": '同时设这张票的 Assignee；给空字符串 "" 清掉它',
                              "en": 'Also set the ticket\'s Assignee; "" clears it'},
-    "tickets_set_reason": {"zh": 'ens ticket 要写原因。', "en": 'ens ticket needs a reason.'},
+    "tickets_set_reason": {"zh": 'ens ticket 要写原因：放在最后，或用 --reason "原因"。',
+                           "en": 'ens ticket needs a reason: put it last, or use --reason "the reason".'},
+    "ticket_reason_not_option": {
+        "zh": '工单的原因没有 --note 和 --why，用 --reason：`ens ticket 工单=状态 [工单=状态 ...] --reason "原因"`。',
+        "en": 'ens ticket has no --note or --why; the reason goes in --reason: `ens ticket TICKET=STATE [TICKET=STATE ...] --reason "the reason"`.'},
+    "ticket_reason_help": {"zh": '原因（写进看板）；也可以不用这个选项，写在最后一个位置参数',
+                           "en": 'The reason (posted on the board); or leave this out and put the reason last'},
+    "ticket_reason_arg": {"zh": '原因', "en": 'TEXT'},
+    "ticket_examples": {
+        "zh": ('例子：\n'
+               '  ens ticket 014=open 015=open --reason "用户说这两张先重开"\n'
+               '  ens ticket 014=done --reason "用户看过面板" --user-accepted "可以关"'),
+        "en": ('Examples:\n'
+               '  ens ticket 014=open 015=open --reason "the user said reopen both"\n'
+               '  ens ticket 014=done --reason "the user checked the panel" --user-accepted "ok to close"')},
     "ticket_set_action": {"zh": '改工单状态', "en": 'set a ticket’s state'},
     "ticket_set_help": {"zh": '改一张或几张工单的状态并说明原因（只有指挥能用）',
                         "en": 'Set the state of one or more tickets, with one reason (conductor only)'},
-    "ticket_set_words_help": {"zh": '工单=状态（可以几个），最后一个是原因（写进看板）',
-                              "en": 'TICKET=STATE (one or more), then the reason (posted on the board)'},
+    "ticket_set_words_help": {"zh": '工单=状态（可以几个）；原因写在最后（写进看板），或用 --reason',
+                              "en": 'TICKET=STATE (one or more); the reason goes last (posted on the board), or use --reason'},
     "ticket_words_arg": {"zh": '工单=状态 … 原因', "en": 'TICKET=STATE ... REASON'},
     "tickets_how_deliver": {
         "zh": '写明新状态（--ticket-state 工单=状态），或者保持原状并说明原因（--ticket-keep 工单="原因"），再运行 ens accept {0}。',
@@ -2227,18 +2389,22 @@ MESSAGES.update({
                          "en": 'Leave a linked ticket as it is, with the reason: TICKET=REASON (repeatable)'},
     "user_accepted_help": {"zh": '用户验收工单时说的原话；写 done 这类要用户验收的状态时必须给',
                            "en": 'The user’s words accepting the ticket; required for states such as done that need the user’s acceptance'},
-    "ask_ticket_help": {"zh": '问题关于哪张工单：在工单系统的提问里把这张票记为出处',
-                        "en": 'The ticket the question is about: the ticket system’s question names it as its source'},
+    "ask_ticket_help": {"zh": '问题关于哪张工单的内容：问题放进工单系统的提问里，用户在那里回答；不写则在看板回答',
+                        "en": 'The ticket whose content the question is about: it goes into the ticket system and the user answers there; without it the question is answered on the board'},
     "tickets_ask_where": {"zh": '这个问题在 {0} 等用户回答；用户答了，看板自动记下。',
                           "en": 'The question waits for the user in {0}; when the user answers, the board records it.'},
+    "tickets_ask_board": {"zh": '这个问题在合奏看板上回答（按钮或 ens answer）。要问的是某张工单的内容、想让用户在工单系统里答，加 --ticket 工单号 重问。',
+                          "en": 'The question is answered on the ensemble board (buttons or ens answer). If it is about a ticket\'s content and should be answered in the ticket system, ask again with --ticket ID.'},
+    "tickets_ask_board_linked": {"zh": '这个问题在合奏看板上回答（按钮或 ens answer）；任务关联的工单没有让它进工单系统，只有写明 --ticket 工单号 才会。要问的是工单内容，加 --ticket 重问。',
+                                 "en": 'The question is answered on the ensemble board (buttons or ens answer). The task\'s linked tickets do not send it to the ticket system; only --ticket ID does. If it is about a ticket\'s content, ask again with --ticket ID.'},
     "tickets_ask_failed": {"zh": '没能把问题放进工单系统：{0}。问题只在看板上。',
                            "en": 'Could not put the question into the ticket system: {0}. It is on the board only.'},
     "tickets_answer_elsewhere": {"zh": '{0} 要在 {1} 回答，回答后看板自动记下。',
                                  "en": '{0} is answered in {1}; the board records the answer automatically.'},
     "tickets_answered_via": {"zh": '工单系统', "en": 'ticket system'},
     "tickets_clarify": {
-        "zh": '用户在 {1} 对 {0} 要求澄清：「{2}」。问题仍开着：用 ens ask 换个问法再问。',
-        "en": 'In {1} the user asked to clarify {0}: “{2}”. The question stays open: ask again with ens ask.',
+        "zh": '用户在 {1} 对 {0} 要求澄清：「{2}」。问题仍开着：用 ens ask --ticket 换个问法再问。',
+        "en": 'In {1} the user asked to clarify {0}: “{2}”. The question stays open: ask again with ens ask --ticket.',
     },
     "ticket_arg": {"zh": '工单', "en": 'TICKET'},
     "ticket_pair_arg": {"zh": '工单=状态', "en": 'TICKET=STATE'},
@@ -2265,13 +2431,16 @@ AGENT_MESSAGES.update({
         "(`--assignee \"\"` removes it), keeps ens's record in step and posts one board line. It takes several "
         "`T=STATE` pairs with one reason and one `--user-accepted`, and works on tickets no task is linked to "
         "(tickets the user approved closing): do that yourself with `ens ticket`, in one call, instead of "
-        "adding a member for it.\n"
+        "adding a member for it. Write a ticket and its state as one word (`T-1=done`); `T-1 done` is refused "
+        "with the corrected command. When a name matches no record, the refusal lists records with similar "
+        "names, or says there is none.\n"
         "- The ticket files and record documents (Map, Spec, indexes) the project's board reads are the ones in "
         "your directory. A member in its own worktree edits a copy the board shows only after a merge, and "
         "goes around the rules above: do not ask such a member to change ticket states or record documents. "
         "Ticket states: `ens ticket`. Record documents: write them yourself, or add a member with "
         "`--workspace inherit`. `ens add` and `ens assign` warn when a brief looks like that; `ens accept` and "
-        "`ens land` name the record files a branch changes."
+        "`ens land` name the record files a branch changes. A brief that bans touching the records or only lists "
+        "them to read does not trigger the warning."
     ),
     "tickets_parent_settled": (
         "No other child of the parent is still advancing: ask the user what the parent's state should be "

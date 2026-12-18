@@ -35,7 +35,9 @@ context.json（状态目录里，投递进程每个场记周期写一次，看�
      "members": {名字: {"tokens": 数字或 null, "calls": ..., "compactions": ..., "measured_at": "...",
                         "window": 窗口大小或 null, "limit": 这位成员的第一道线或 null, "limit2": 第二道线或 null,
                         "limit_source": "env"、"file" 或 "base"（线是谁定的）, "limit_specs": 两道线的写法,
-                        以及内部用的 path、terminal、offset、recent、model、reminded、reminded2}}}
+                        以及内部用的 path、terminal、offset、recent、model、reminded、reminded2}},
+     "conductor": {同上，多 agent、conductor_first 和 limit_hard（指挥自己的两道线，见 conductor_lines），
+                   reminded、reminded_hard 是指挥自己那两条提醒发过没有}}
 
 顶层的 limit 只是给不认识成员自己的 limit 的旧读者：取各成员第一道线里最小的一个，没有就是 0。
 """
@@ -125,8 +127,13 @@ def session_file(m: dict, info: dict | None, *, deep: bool = False) -> Path | No
 
     deep 允许用 lsof 看 codex 进程打开了哪个文件（约 100 毫秒），只在投递进程里用，结果记进 context.json。
     """
-    fg = (info or {}).get("foreground") or {}
+    fg = dict((info or {}).get("foreground") or {})
     agent = m.get("agent")
+    if deep and fg.get("pid"):
+        # 看板开的指挥终端里，hc 报的前台进程是外层的 sh，程序本身在它下面（agents.agent_pid）
+        from . import agents
+
+        fg["pid"] = agents.agent_pid(fg["pid"], agent) or fg["pid"]
     if agent == "claude":
         sid = _uuid(m.get("session_id"))
         if not sid and fg.get("pid"):
@@ -441,7 +448,8 @@ def conductor_program(info: dict | None) -> str | None:
 def _conductor_entry(e: Ensemble, m: dict, info: dict | None, catalog: dict, *, deep: bool) -> dict | None:
     """指挥这一刻的对话长度，读法和成员一样；读不到返回 None。
 
-    结果放在 context.json 顶层的 conductor 下，不放进 members：场记的越线提醒是提醒指挥的，不提醒指挥自己。
+    结果放在 context.json 顶层的 conductor 下，不放进 members：成员的越线提醒（due_reminders）只看 members。
+    指挥自己的线另算（conductor_due），多记一个 limit_hard（看板用它决定要不要请用户换班）。
     """
     before = load(e).get("conductor") or {}
     if before.get("terminal") != m["terminal"]:  # 换过指挥或换过终端：上次的记录不是这位的
@@ -458,12 +466,91 @@ def _conductor_entry(e: Ensemble, m: dict, info: dict | None, catalog: dict, *, 
                  **scan(agent, path, before if before.get("path") == str(path) else None)}
     except OSError:
         return before or None
-    entry.update(path=str(path), terminal=m["terminal"], agent=agent)
+    same = before.get("path") == str(path)  # 同一段对话：提醒过的记号接着用；换了对话（换班、/clear）从头算
+    entry.update(path=str(path), terminal=m["terminal"], agent=agent,
+                 reminded=bool(same and before.get("reminded")), reminded_hard=bool(same and before.get("reminded_hard")))
     entry["window"] = catalog.get(entry.get("model") or "") if agent == "claude" else entry.get("window")
     got = lines.resolve(agent, [entry.get("model")], entry["window"])
     entry["limit"], entry["limit2"] = got["first"], got["second"]
     entry["limit_source"], entry["limit_specs"] = got["source"], got["specs"]
+    entry["conductor_first"], entry["limit_hard"] = conductor_lines(entry)
     return entry
+
+
+# 指挥自己的两道线 ------------------------------------------------------------
+#
+# 成员越线时场记提醒指挥换人；指挥越线时没人能替它换，只有用户能点「换班」（自动换班要等手动换过一两次再开放）。
+# 指挥的线不用成员的 limit、limit2，按窗口的比例另算（依据：长度研究 length-study.md 第 8 节建议 60% 检查点、
+# 85% 硬线，Claude 因为约在 735k 自动压缩取 70%；用成员的线回放历史，agy 指挥在 49% 就会请用户换班，
+# Claude 1M 的 800k 永远到不了，因为 Claude Code 约在 735k 自动压缩）：
+#   第一道线（conductor_first） 窗口的 60%：场记给指挥发一条：现在就更新并登记交接说明，告诉用户该换班了
+#   硬线（limit_hard）          窗口的 85%（claude 70%）：看板「等你处理的事」出一行给用户（看板读 context.json
+#                              自己判断），场记再给指挥发最后一条
+# 窗口读不到时退回成员的 limit 和 limit2。每道线每段对话只发一次；对话回到线以下（压缩）或换了对话（换班）后重新算。
+
+FIRST_SHARE = 0.6
+HARD_SHARE = {"claude": 0.7}
+HARD_DEFAULT = 0.85
+
+
+def _share(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    value = value / 100 if value > 1 else value
+    return value if 0 < value <= 1 else default
+
+
+def conductor_lines(entry: dict) -> tuple[int | None, int | None]:
+    """指挥的（第一道线, 硬线），token 数。ENSEMBLE_CONDUCTOR_FIRST_SHARE、ENSEMBLE_CONDUCTOR_HARD_SHARE 可改（0.9 或 90）。"""
+    window = entry.get("window")
+    if not window:
+        return entry.get("limit"), entry.get("limit2")
+    hard = _share("ENSEMBLE_CONDUCTOR_HARD_SHARE", HARD_SHARE.get(entry.get("agent") or "", HARD_DEFAULT))
+    first = min(_share("ENSEMBLE_CONDUCTOR_FIRST_SHARE", FIRST_SHARE), hard)
+    return round(window * first), round(window * hard)
+
+
+def conductor_due(entry: dict | None) -> int | None:
+    """指挥这次该收到哪条提醒：1（第一道线）、2（硬线）或 None。顺手更新 entry 里的 reminded、reminded_hard。
+
+    越过硬线时第一道线算一起提醒过了，只发硬线那一条。"""
+    if not entry or entry.get("tokens") is None:
+        return None
+    tokens, first, hard = entry["tokens"], entry.get("conductor_first"), entry.get("limit_hard")
+    due = None
+    if hard and tokens >= hard:
+        if not entry.get("reminded_hard"):
+            entry["reminded_hard"] = entry["reminded"] = True
+            due = 2
+    else:
+        entry["reminded_hard"] = False
+    if first and tokens > first:
+        if not entry.get("reminded"):
+            entry["reminded"] = True
+            due = due or 1
+    else:
+        entry["reminded"] = False
+    return due
+
+
+def conductor_text(entry: dict, which: int, note: dict | None, last_seq: int) -> str:
+    """给指挥的提醒，英文（只给 agent 看）。note 是 ensemble.json 的 handoff_note。"""
+    from .messages import agent_msg
+
+    tokens, window = entry["tokens"], entry.get("window")
+    share = f", {percent(tokens, window)}% of its {kilo(window)} window" if window else ""
+    if not note or not note.get("path"):
+        state = agent_msg("conductor_ctx_no_note")
+    else:
+        state = agent_msg("conductor_ctx_note", note["path"], time.strftime("%H:%M", time.localtime(note.get("time") or 0)),
+                          max(0, last_seq - int(note.get("seq") or 0)))
+    if which == 2:
+        return agent_msg("conductor_ctx_hard", kilo(tokens), share, kilo(entry["limit_hard"]), state)
+    hard = entry.get("limit_hard")
+    later = agent_msg("conductor_ctx_next", kilo(hard)) if hard else ""
+    return agent_msg("conductor_ctx_first", kilo(tokens), share, kilo(entry["conductor_first"]), state, later)
 
 
 def measure(e: Ensemble, name: str, m: dict) -> dict | None:

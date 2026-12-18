@@ -23,7 +23,7 @@ def test_scope_is_verbatim_and_changes_are_public(w):
                "--left-out", "nothing", stdin=request)
     for result in (out, w.ok("scope"), w.ok("status")):
         assert request in result and "Done when: Build passes" in result and "Left out: nothing" in result
-    args = ("--request", "Include @unknown", "--done-when", "New\ncriteria", "--left-out", "Art missing", "--left-out-user-said")
+    args = ("--request", "Include @unknown", "--done-when", "New\ncriteria", "--left-out", "Art missing, Include @unknown", "--left-out-user-said", "request")
     assert w.ens("scope", "--request", "partial")[0]
     assert not w.board()
     w.ok("scope", *args)

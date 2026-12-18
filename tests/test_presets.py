@@ -213,8 +213,10 @@ def test_agy_conversation_falls_back_to_the_open_log_when_the_db_is_closed(w, mo
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, f"p1\nn{log}\nn/x/crashes/crash_1.log\n", "")
                         if argv[0] == "lsof" else real_run(argv, **kw))
     assert agents._agy_conversation(4242) == cid
-    log.write_text(log.read_text() + "Sending user message to conversation a9c18f42-676a-427b-8b5d-03c9179a64a5 (items=1)\n")
-    assert agents._agy_conversation(4242) is None
+    # /clear 之后（2026-12-17 实测）日志写新编号，最后出现的就是现在这段对话
+    later = "a9c18f42-676a-427b-8b5d-03c9179a64a5"
+    log.write_text(log.read_text() + f"I1213 18:02:11.5 conversation_manager.go:1950] Streaming conversation {later}\n")
+    assert agents._agy_conversation(4242) == later
 
 
 @pytest.mark.parametrize("out", ["", "n/x/conversations/90f7c099-b870-4ff5-abea-0107d1940dd8.db\n"

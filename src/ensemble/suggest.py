@@ -5,6 +5,7 @@ English only: these lines are read by agents. Never echo the guessed word or any
 from __future__ import annotations
 
 import difflib
+import re
 
 # Guessed subcommand -> (what the agent probably wanted, the real command with an example).
 # The first word of each example is a real command; a test keeps this honest.
@@ -40,6 +41,24 @@ COMMAND_HINTS = {
 OPTION_HINTS = {
     ("read", "--all"): "ens read --since 0 prints every post",
 }
+
+
+# The values an option takes when it has no `choices` to read them from.
+OPTION_VALUES = {
+    ("add", "--workspace"): "worktree or inherit",
+    ("assign", "--workspace"): "worktree or inherit",
+}
+
+
+def missing_value_hint(command: str | None, option: str, following: str | None, values: str | None) -> str:
+    """One line for an option that got no value: which one, what follows it, what it takes."""
+    takes = values or OPTION_VALUES.get((command, option))
+    where = (f"it is followed directly by {following}" if following and following.startswith("-") and len(following) > 1
+             and not following.lstrip("-").isdigit() else "nothing follows it" if following is None else "")
+    text = f"{option} has no value" + (f" ({where})" if where else "")
+    if takes:
+        text += f"; it takes {takes}, for example {option} {re.split(r' or |, ', takes)[0]}"
+    return text + "."
 
 
 def command_hint(word: str, choices) -> str:

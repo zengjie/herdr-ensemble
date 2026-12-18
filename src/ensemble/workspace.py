@@ -42,6 +42,14 @@ def _common(cwd):
     return _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
+def is_repository(cwd):
+    try:
+        _git(cwd, "rev-parse", "--git-dir")
+    except EnsembleError:
+        return False
+    return True
+
+
 def has_head_commit(cwd):
     try:
         _git(cwd, "rev-parse", "--verify", "HEAD^{commit}")

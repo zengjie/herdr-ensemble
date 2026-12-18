@@ -140,6 +140,8 @@ const STR = {
     doneLine: (name, id) => `${name} 说 ${id} 做完了，等指挥检查`,
     decideLine: (name, first) => `${name} 有件事需要人来决定：${first}`,
     stallLine: (first) => `场记发现大家都停下了：${first}`,
+    conductorUnread: (n, since) => `指挥 ${n} 条点名没读（${since} 起）`,
+    conductorCtx: (pct) => `指挥的对话已到窗口的 ${pct}%，该换班了`,
     answeredLine: (q, first, asker) => `你答了 ${q}：${first}，${asker} 还没接着做`,
     answeredChat: (q, first, via, asker) => `你在对话里答了 ${q}：${first}（${via} 记下的），${asker} 还没接着做`,
     changeAnswer: "改答案", sending: "正在送出", seenFold: (n) => `看过的 ${n}`,
@@ -229,8 +231,9 @@ const STR = {
     condState: { working: "工作中", blocked: "在等你", done: "这一回合做完了", idle: "空闲", gone: "终端不在了" },
     saidAgree: (line) => `同意不做：${line}`, saidDecline: (line) => `不同意不做：${line}`, shiftSince: (n, since) => `第 ${n} 班 · 从 ${since} 起`, shiftJust: (n) => `第 ${n} 班，刚接班`,
     shiftBtn: "换班", goTerm: "去终端", shiftHead: (n) => `换班：第 ${n} 班写交接摘要，第 ${n + 1} 班开新对话接着做`, nextUses: "下一班用", sameAsNow: (p) => `和现在一样${p ? `（${p}）` : ""}`,
-    otherLater: "换成别的 agent：ens 还不支持，这一版只能换成同一个程序的新对话", cancel: "取消", startShift: "开始换班", shiftSending: "正在安排换班……",
-    shiftQueued: "已安排：指挥这一回合结束后换新对话", shiftFailed: (why) => `没换成：${why}`, noConductorProg: "不知道指挥用的是什么程序",
+    otherOld: "换成别的程序：这位指挥是旧版 ens 开的，只能换同一个程序的新对话；下一场合奏起就能换", otherHow: "换成别的程序时，ens 结束终端里的指挥程序，在同一个终端里启动选中的程序", cancel: "取消", startShift: "开始换班", shiftSending: "正在安排换班……",
+    shiftQueued: "已安排：指挥这一回合结束后换新对话", noteNone: "还没登记交接说明。换班不等它：新一班从 ens 按看板整理的摘要接着做",
+    noteAt: (at, n) => `交接说明 ${at} 登记，之后看板上又有 ${n} 条帖子。换班不等它更新：之后的事新一班从看板摘要里读`, shiftFailed: (why) => `没换成：${why}`, noConductorProg: "不知道指挥用的是什么程序",
     leftN: (n) => `离场 ${n}`, differs: "和团队设置不同", restingMember: "歇着", noMembers: "还没有成员",
     taskCounts: (a, b, c) => [a ? `在做 ${a}` : "", b ? `待检查 ${b}` : "", `已通过 ${c}`].filter(Boolean).join(" · "), noTasksYet: "任务：还没有",
     result: "成果", howOpen: "怎么打开", hideHow: "收起",
@@ -248,6 +251,8 @@ const STR = {
     unsetRole: "未设置：用指挥的程序", isDefault: "（默认）", defaultIs: (x) => `默认 ${x}`, defaultUnset: "默认未设置",
     teamRule: "指挥可以给某一位成员另选 agent 或模型；这样的成员在看板上带 ◆。改这里只影响之后加入的成员。",
     pickProgram: "程序", pickModel: "模型", pickEffort: "思考强度", programDefault: "程序默认",
+    moreModels: (n) => `更多 ${n}`, otherModel: "其他…", lessModels: "收起", modelIdLabel: "其他模型 id，回车确认", modelRead: (when) => `列表读于 ${when}`,
+    modelReading: "正在读取这个程序的模型列表…", modelNoList: "读不到这个程序的模型列表，可以直接输入模型 id", effortFixed: (x) => `由模型名决定：${x}`,
     common: "常改的", trustName: "自动信任目录", trustDesc: "成员刚启动问要不要信任工作目录时，ens 替你答「信任」",
     fastName: "快速验收要写理由", fastDesc: (n) => `指挥在 ${n} 秒内就接受一个任务时，必须写一句为什么`,
     autoShiftName: "指挥自动换班", autoShiftOff: "（默认关）", notYet: "暂未开放",
@@ -329,6 +334,8 @@ const STR = {
     doneLine: (name, id) => `${name} says ${id} is done. The conductor hasn't checked it yet.`,
     decideLine: (name, first) => `${name} needs a decision: ${first}`,
     stallLine: (first) => `The Scribe found everyone stopped: ${first}`,
+    conductorUnread: (n, since) => `Conductor: ${n} unread mentions (since ${since})`,
+    conductorCtx: (pct) => `The conductor's conversation is at ${pct}% of its window: time for a shift change`,
     answeredLine: (q, first, asker) => `You answered ${q}: ${first}. ${asker === "conductor" ? "The conductor" : asker} hasn't picked it up yet.`,
     answeredChat: (q, first, via, asker) => `You answered ${q} in chat: ${first} (recorded by ${via}). ${asker === "conductor" ? "The conductor" : asker} hasn't picked it up yet.`,
     changeAnswer: "Change answer", sending: "Sending…", seenFold: (n) => `Seen · ${n}`,
@@ -418,8 +425,9 @@ const STR = {
     condState: { working: "working", blocked: "waiting for you", done: "finished its turn", idle: "idle", gone: "terminal gone" },
     saidAgree: (line) => `Agreed to leave out: ${line}`, saidDecline: (line) => `Did not agree to leave out: ${line}`, shiftSince: (n, since) => `shift ${n} · since ${since}`, shiftJust: (n) => `shift ${n}, just started`,
     shiftBtn: "Shift change", goTerm: "Terminal", shiftHead: (n) => `Shift change: shift ${n} writes a handoff summary, shift ${n + 1} continues in a new conversation`, nextUses: "Next shift uses", sameAsNow: (p) => `Same as now${p ? ` (${p})` : ""}`,
-    otherLater: "Another agent: ens cannot do that yet; this version starts a new conversation of the same program", cancel: "Cancel", startShift: "Start shift change", shiftSending: "Arranging the shift change…",
-    shiftQueued: "Arranged: the conductor gets a new conversation after this turn", shiftFailed: (why) => `Not changed: ${why}`, noConductorProg: "The conductor's program is unknown",
+    otherOld: "Another program: this conductor was started by an older ens, so only a new conversation of the same program is possible; ensembles started from now on can switch", otherHow: "For another program, ens ends the conductor's program in its terminal and starts the chosen one in the same terminal", cancel: "Cancel", startShift: "Start shift change", shiftSending: "Arranging the shift change…",
+    shiftQueued: "Arranged: the conductor gets a new conversation after this turn", noteNone: "No handoff note recorded. The shift change does not wait for one: the next shift starts from the summary ens builds from the board",
+    noteAt: (at, n) => `Handoff note recorded ${at}, ${n} ${n === 1 ? "post" : "posts"} since. The shift change does not wait for an update: the next shift reads later events in the board summary`, shiftFailed: (why) => `Not changed: ${why}`, noConductorProg: "The conductor's program is unknown",
     leftN: (n) => `${n} left`, differs: "Differs from the team settings", restingMember: "Resting", noMembers: "No members yet",
     taskCounts: (a, b, c) => [a ? `${a} in progress` : "", b ? `${b} to check` : "", `${c} accepted`].filter(Boolean).join(" · "), noTasksYet: "Tasks: none yet",
     result: "Result", howOpen: "How to open", hideHow: "Hide",
@@ -436,6 +444,8 @@ const STR = {
     unsetRole: "Not set: the conductor's program", isDefault: "(default)", defaultIs: (x) => `default ${x}`, defaultUnset: "default not set",
     teamRule: "The conductor can choose another agent or model for one member; such members carry a ◆ on the board. Changes here apply to members added later.",
     pickProgram: "Program", pickModel: "Model", pickEffort: "Reasoning effort", programDefault: "Program default",
+    moreModels: (n) => `More ${n}`, otherModel: "Other…", lessModels: "Less", modelIdLabel: "Another model id, Enter to confirm", modelRead: (when) => `List read ${when}`,
+    modelReading: "Reading this program's model list…", modelNoList: "Could not read this program's model list; type a model id instead", effortFixed: (x) => `Set by the model name: ${x}`,
     common: "Common", trustName: "Trust folders automatically", trustDesc: "When a new member asks whether to trust its folder, ens answers trust for you",
     fastName: "Fast acceptance needs a reason", fastDesc: (n) => `When the conductor accepts a task within ${n} seconds, it must say why`,
     autoShiftName: "Automatic conductor shift change", autoShiftOff: "(off by default)", notYet: "Not available yet",
@@ -548,6 +558,12 @@ function clock(time) {
   return String(time ?? "").slice(11, 16);
 }
 
+// epoch 秒 → 本地的 HH:MM（ensemble.json 里 handoff_note.time 是 epoch 秒）
+function localClock(sec) {
+  const d = new Date((Number(sec) || 0) * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 // 一小时内写相对时间，更早写 HH:MM（日期由分隔条交代）
 function relOrClock(time) {
   const d = parseTime(time);
@@ -642,6 +658,7 @@ class BoardHistory {
     this.blocked = new Map();
     this.context = new Map();
     this.stall = null;
+    this.unread = null; // 场记最近一条「指挥没读点名」的帖子；指挥读过它记的位置之后，看板不再显示
   }
 
   append(batch) {
@@ -669,6 +686,7 @@ class BoardHistory {
       if (["accept", "return", "scope"].includes(p.kind)) this.changes.push([p.seq, p.kind]);
       if (p.kind === "accept" || p.kind === "return") this.reports.delete(p.task);
       if (p.kind === "handoff_request" || p.kind === "rotate") this.context.delete(p.member);
+      if (p.kind === "conductor_unread_user") this.unread = p;
       if (isScribe(p.agent)) {
         if (tagOf(p) === "stall") this.stall = p;
         const note = tagOf(p) === "context" && contextNote(p);
@@ -813,6 +831,16 @@ export default class EnsembleBoard extends View {
       this.optInputs[name] = input;
     }
     this.optEditing = new Set();
+    // 「其他模型 id」输入框：设置面板和开始页共用一个，回车时交给画面最近一次登记的处理函数（modelBlock 每帧登记）
+    this.modelMore = null; // 展开了全部模型的那一块的键
+    this.modelTarget = null;
+    this.modelRefreshing = new Set();
+    this.modelRefreshed = new Set(); // 这次打开后已经重读过列表的程序
+    this.modelInput = InputState.new();
+    this.modelInput.on("submit", (_e, cx) => {
+      const text = this.modelInput.value().trim();
+      if (text && this.modelTarget) { this.modelTarget(cx, text); this.modelInput.set_value(""); }
+    });
     if (!checking()) cx.timer.every(30000, (cx) => { if (herdrWindow()?.visible) cx.notify(); }); // 只为刷新相对时间
 
     // 开的是指定的一场，或者一个 Space 的合奏 tab（上次在这个 tab 里看的那场）：先用上次的快照把画面拼出来，再去后台读
@@ -1408,7 +1436,7 @@ export default class EnsembleBoard extends View {
 
   // 设置面板和成员详情放在哪：面板够宽（900 点起）时放在页面右边、并排，页面照常看得见，
   // 自己的宽度按读长文合适的 520 到 720 点、页面至少留 440 点；不够宽时占满整个看板，顶上一行「返回」。
-  // 不用绝对定位盖在页面上：真窗口里绝对定位的面板跑到了左边、后面的页面整个不见了（12-17 用户截图）。
+  // 不用绝对定位盖在页面上：真窗口里绝对定位的面板会跑到左边，后面的页面整个不见。
   sideWidth() {
     const w = this.size.width;
     return w >= 900 ? Math.max(520, Math.min(720, w - 440)) : null;
@@ -1455,6 +1483,7 @@ export default class EnsembleBoard extends View {
         const r = await this.runEns(this.root, ["settings", "--json", "--default"], 15000);
         if (r.code === 0) {
           this.startData = JSON.parse(r.stdout);
+          for (const a of this.startData.choices?.stale ?? []) this.refreshModels(cx, a, this.startData.choices);
           if (!this.startChoice) this.startChoice = { team: "default", ...this.startData.start };
         }
       } catch { /* 选择器用内置的 claude */ }
@@ -1469,7 +1498,7 @@ export default class EnsembleBoard extends View {
     const c = this.startChoice ?? { agent: "claude", team: "default" };
     const args = ["conduct", "--agent", c.agent];
     if (c.model) args.push("--model", c.model);
-    if (c.effort) args.push("--effort", c.effort);
+    if (c.effort && !this.effortInName(this.startData?.choices ?? {}, c.agent, c.model)) args.push("--effort", c.effort);
     args.push("--team", c.team === "conductor" ? "conductor" : "default");
     if (folder) args.push("--cwd", folder);
     return [...args, "--", goal];
@@ -1545,6 +1574,57 @@ export default class EnsembleBoard extends View {
     return root.child(this.withSide(t, page, this.settingsOpen ? this.settingsPanel(t, narrow) : null));
   }
 
+  // 模型一块，设置面板的角色选择器和开始页共用：
+  // 默认只露「程序默认」、现在选的、再加几个常用的（role 表里的，没有就取程序列表的前三个），其余收在一个「更多 N」后面；
+  // 展开后是全部模型加一个输入框，列表里没有的 id 在这里输入。悬停不挪东西，展开只在点了之后。
+  // 返回要放进一列的元素；pickModel(cx, id) 选了某个模型（undefined 是程序默认）。
+  modelBlock(t, key, agent, ch, current, pickModel, chipFn) {
+    const few = ch.models?.[agent] ?? [];
+    const listed = ch.listed?.[agent] ?? [];
+    const all = [...new Set([...few, ...listed])];
+    const base = (few.length ? few : listed.slice(0, 3));
+    const shown = [...new Set([...(current ? [current] : []), ...base])];
+    const open = this.modelMore === key;
+    const out = [];
+    const chips = [chipFn(`${key}-none`, W.programDefault, !current, (cx) => pickModel(cx, undefined)),
+      ...(open ? [...new Set([...(current ? [current] : []), ...all])] : shown).map((m) => chipFn(`${key}-${m}`, m, current === m, (cx) => pickModel(cx, m)))];
+    const hidden = all.filter((m) => !shown.includes(m)).length;
+    chips.push(chipFn(`${key}-more`, open ? W.lessModels : hidden ? W.moreModels(hidden) : W.otherModel, open,
+      (cx) => { this.modelMore = open ? null : key; this.modelInput.set_value(""); this.refreshModels(cx, agent, ch); cx.notify(); }));
+    out.push(h_flex().gap(4).flex_wrap().children(chips));
+    if (open) {
+      this.modelTarget = (cx, text) => pickModel(cx, text);
+      const at = ch.listed_at?.[agent];
+      const note = this.modelRefreshing.has(agent) ? W.modelReading : !listed.length && !few.length ? W.modelNoList : at ? W.modelRead(String(at).slice(5, 16).replace("T", " ")) : "";
+      out.push(v_flex().gap(3).child(div().text_size(11).text_color(t.dim).child(W.modelIdLabel))
+        .child(div().w_full().max_w(300).child(Input.new(this.modelInput)))
+        .children(note ? [div().text_size(10.5).text_color(t.dim).child(note)] : []));
+    }
+    return out;
+  }
+
+  // 展开「更多」时，列表没有或太旧就让 ens 重读（agy models 约 2 秒）；每个程序每次打开只读一次，读不到也不挡面板
+  refreshModels(cx, agent, ch) {
+    if (checking() || this.modelRefreshed.has(agent) || !(ch.stale ?? []).includes(agent)) return;
+    this.modelRefreshed.add(agent);
+    this.modelRefreshing.add(agent);
+    cx.spawn(async (cx) => {
+      try { await this.runEns(this.dir ?? this.root, ["model-list", agent, "--refresh", "--json"], 30000); } catch { /* 读不到：留着旧列表 */ }
+      this.modelRefreshing.delete(agent);
+      if (this.startOpen || !this.dir) this.loadStart(cx, true);
+      this.loadSettings(cx);
+      cx.notify();
+    });
+  }
+
+  // 这个模型名是否已经带了思考强度（agy 的 gemini-4-neon-high）：带了就不再单选强度，也不能写 --effort
+  effortInName(ch, agent, model) {
+    const re = ch.effort_in_model?.[agent];
+    if (!re || !model) return null;
+    const m = new RegExp(re).exec(model);
+    return m ? m[0].replace(/^-/, "") : null;
+  }
+
   startConductorMenu(t) {
     const ch = this.startData?.choices ?? {};
     const last = this.startData?.start;
@@ -1565,17 +1645,17 @@ export default class EnsembleBoard extends View {
     const chip = (id, text, on, fn) => div().flex().id(id).h(22).px(8).items_center().rounded(5).text_size(11.5).cursor_pointer()
       .bg(on ? t.selected : t.chrome).border(1).border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(on ? t.selected : t.hover)).on_click((e, cx) => fn(cx)).child(text);
-    const models = ch.models?.[c.agent] ?? [];
-    if (models.length) {
-      box.child(head(W.startModel)).child(h_flex().px(8).pb(4).gap(4).flex_wrap()
-        .child(chip("start-model-none", W.programDefault, !c.model, (cx) => set(cx, { model: undefined })))
-        .children(models.map((m) => chip(`start-model-${m}`, m, c.model === m, (cx) => set(cx, { model: m })))));
-    }
-    const efforts = ch.efforts?.[c.agent] ?? [];
-    if (efforts.length) {
-      box.child(head(W.startEffort)).child(h_flex().px(8).pb(4).gap(4).flex_wrap()
-        .child(chip("start-effort-none", W.programDefault, !c.effort, (cx) => set(cx, { effort: undefined })))
-        .children(efforts.map((x) => chip(`start-effort-${x}`, W.effortNames[x] ?? x, c.effort === x, (cx) => set(cx, { effort: x })))));
+    if (c.agent) {
+      const inName = this.effortInName(ch, c.agent, c.model);
+      box.child(head(W.startModel)).child(v_flex().px(8).pb(4).gap(6).children(this.modelBlock(t, "start-model", c.agent, ch, c.model,
+        (cx, m) => set(cx, { model: m, ...(this.effortInName(ch, c.agent, m) ? { effort: undefined } : {}) }), chip)));
+      const efforts = ch.efforts?.[c.agent] ?? [];
+      if (inName) box.child(head(W.startEffort)).child(div().px(8).pb(4).text_size(11.5).text_color(t.dim).child(W.effortFixed(inName)));
+      else if (efforts.length) {
+        box.child(head(W.startEffort)).child(h_flex().px(8).pb(4).gap(4).flex_wrap()
+          .child(chip("start-effort-none", W.programDefault, !c.effort, (cx) => set(cx, { effort: undefined })))
+          .children(efforts.map((x) => chip(`start-effort-${x}`, W.effortNames[x] ?? x, c.effort === x, (cx) => set(cx, { effort: x })))));
+      }
     }
     return box;
   }
@@ -2104,6 +2184,20 @@ export default class EnsembleBoard extends View {
   youItems() {
     if (this.meta?.ended) return [];
     const items = [], dir = this.dir;
+    // 指挥没读点名：场记唤醒过一次还没动静。指挥读了看板（读过的位置越过那些点名）这一行就没了。
+    const flag = this.history?.unread, boss = this.members.conductor;
+    if (flag && boss && !boss.dismissed && (boss.last_read_seq ?? 0) < flag.unread_last) {
+      items.push({ id: "conductor-unread", text: W.conductorUnread(flag.unread_count, (flag.unread_since ?? "").slice(11, 16)),
+        at: parseTime(flag.unread_since), button: W.openTerminal,
+        act: () => { if (dir === this.dir) this.goTerminal("conductor", boss.terminal); } });
+    }
+    // 指挥的对话到了硬线：只有用户能换班（自动换班还没开放），所以放在这里，按钮就地展开换班面板。
+    // 换了班（context.json 里指挥的旧记录被清掉）或对话压缩回线以下时，这一行自己没了。
+    const ctx = boss && !boss.dismissed && boss.terminal ? this.ctxInfo("conductor") : null;
+    if (ctx && ctx.tokens >= ctx.hard) {
+      items.push({ id: "conductor-context", text: W.conductorCtx(ctx.pct), at: null, button: `${W.shiftBtn} ▾`,
+        act: () => { if (dir !== this.dir) return; this.shiftAt = "attention"; this.shiftMenu = !this.shiftMenu; this.shiftNote = null; } });
+    }
     for (const { name, m, st } of this.sortedMembers()) {
       const sp = this.startupPrompt(m, st);
       if ((!sp && st !== "blocked") || this.trustKey(m, st)) continue;
@@ -2320,9 +2414,12 @@ export default class EnsembleBoard extends View {
       rows.push(this.foldRow(t, "att-more", this.showAllAttention ? W.less : W.more(items.length - 4), this.showAllAttention,
         () => { this.showAllAttention = !this.showAllAttention; }));
     }
+    // 「该换班了」那一行的按钮在这里就地展开换班面板（和指挥一块里的同一个面板，只画一处）
+    const shiftHere = this.shiftMenu && this.shiftAt === "attention" && items.some((it) => it.id === "conductor-context");
+    if (shiftHere) rows.push(this.shiftMenuView(t));
     const total = items.length + trusts.length + cards.length;
     // 没有问题卡片时高度是算得出来的（26 加每行 30），写成明确值并加 transition，出现、消失、多一行少一行时下面的内容滑过去
-    const fixedH = expanded || trusts.length ? null : 18 + 38 * (qRows.length + shown.length) + (items.length > 4 ? 34 : 0);
+    const fixedH = expanded || trusts.length || shiftHere ? null : 18 + 38 * (qRows.length + shown.length) + (items.length > 4 ? 34 : 0);
     // 和概览的其他块同一条左边：左边一道红线标出这一块，不加底色和外框，内容最清楚但不是页面上最重的东西
     return v_flex().id("attention").flex_none().w_full().gap(8).pl(12).border_l(2).border_color(t.blocked)
       .when(fixedH != null, (el) => el.h(fixedH).overflow_hidden().transition("height", 160))
@@ -3507,7 +3604,7 @@ export default class EnsembleBoard extends View {
   // 谁在干活：指挥一行，下面成员一行小块（状态点、名字、当前任务）；离场的折成「离场 N」
   whoBlock(t) {
     const box = v_flex().gap(6).child(this.blockTitle(t, W.whoWorks)).child(this.conductorLine(t));
-    if (this.shiftMenu) box.child(this.shiftMenuView(t));
+    if (this.shiftMenu && this.shiftAt !== "attention") box.child(this.shiftMenuView(t));
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
     const left = Object.entries(this.members).filter(([n, m]) => n !== "conductor" && m.dismissed);
     const chips = h_flex().gap(6).flex_wrap();
@@ -3554,36 +3651,55 @@ export default class EnsembleBoard extends View {
         .child(div().flex_1())
         .children(!ended && st !== "gone" && this.ctxInfo("conductor") ? [this.ctxBadge(t, "conductor")] : [])
         .children(ended ? [] : [
-          button("shift-btn", `${W.shiftBtn} ▾`, () => { this.shiftMenu = !this.shiftMenu; this.shiftNote = null; }, Boolean(m.terminal)),
+          button("shift-btn", `${W.shiftBtn} ▾`, (cx) => {
+            this.shiftMenu = this.shiftAt === "attention" || !this.shiftMenu; this.shiftAt = "conductor"; this.shiftNote = null;
+            if (this.shiftMenu && m.wrapper && !this.startData && !checking()) this.loadStart(cx); // 可换的程序来自 ens settings --json
+          }, Boolean(m.terminal)),
           button("conductor-term", `${W.goTerm} ›`, (cx) => this.goTerminal("conductor", m.terminal, cx), Boolean(m.terminal) && st !== "gone"),
         ]))
       .child(div().pl(15).text_size(12).text_color(t.muted)
         .child([what, shift].filter(Boolean).join(" · ")));
   }
 
-  // 换班：下一班用哪个 agent。ens refresh 只能在同一个程序里开新对话，所以别的 agent 这一版只写明还不能选。
+  // 换班：下一班用哪个程序。「和现在一样」在最上；指挥终端是新版 ens conduct 开的（名册里有 wrapper）时，
+  // 再列出本机装了的其他程序，选了就让 ens 在同一个终端里结束现在的程序、启动选中的（ens refresh --agent）。
   shiftMenuView(t) {
     const n = Number(this.meta?.conductor_shift) || 1;
-    const prog = String(this.members.conductor?.conductor_program ?? "").replace(/-code$/, "");
+    const m = this.members.conductor ?? {};
+    const prog = String(m.conductor_program ?? "").replace(/-code$/, "");
     const busy = this.shiftState === "sending";
+    const canSwitch = Boolean(m.wrapper);
+    const ch = this.startData?.choices ?? {};
+    const others = canSwitch ? (ch.installed ?? ch.agents ?? []).filter((a) => a !== prog) : [];
+    const pick = others.includes(this.shiftPick) ? this.shiftPick : null;
+    const row = (id, label, selected, fn) => h_flex().id(id).h(26).px(8).gap(6).items_center().rounded(5).text_size(12)
+      .bg(selected ? t.selected : t.surface).cursor_pointer().hover((s) => s.bg(selected ? t.selected : t.hover))
+      .on_click((e, cx) => { fn(); cx.notify(); })
+      .child(selected ? div().size(7).flex_none().rounded(4).bg(t.accent) : div().size(7).flex_none().rounded(4).border(1.5).border_color(t.dim))
+      .child(label);
     const box = v_flex().p(10).gap(8).rounded(7).bg(t.surface).border(1).border_color(t.border)
       .child(div().text_size(12).child(W.shiftHead(n)))
       .child(div().text_size(11.5).text_color(t.dim).child(W.nextUses))
-      .child(h_flex().h(26).px(8).gap(6).items_center().rounded(5).bg(t.selected).text_size(12)
-        .child(div().size(7).rounded(4).bg(t.accent)).child(W.sameAsNow(prog || W.noConductorProg)))
-      .child(div().text_size(11).text_color(t.dim).child(W.otherLater));
+      .child(row("shift-same", W.sameAsNow(prog || W.noConductorProg), !pick, () => { this.shiftPick = null; }));
+    for (const a of others) box.child(row(`shift-${a}`, a, pick === a, () => { this.shiftPick = a; }));
+    box.child(div().text_size(11).text_color(t.dim).child(canSwitch ? W.otherHow : W.otherOld));
+    // 交接说明的状态：换班不等它（对话很满时指挥可能写不动），没有或旧了要说出来
+    const note = this.meta?.handoff_note;
+    const lastSeq = this.posts.at(-1)?.seq ?? 0;
+    box.child(div().id("shift-note-state").text_size(11).text_color(t.muted)
+      .child(note?.path ? W.noteAt(localClock(note.time), Math.max(0, lastSeq - (note.seq ?? 0))) : W.noteNone));
     const act = (id, text, solid, fn, enabled = true) => div().flex().id(id).h(26).px(10).items_center().rounded(5).text_size(12)
       .bg(solid ? t.solid : t.chrome).text_color(solid ? t.solid_foreground : t.muted).opacity(enabled ? 1 : 0.5)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(solid ? t.solid : t.hover)).on_click((e, cx) => fn(cx)))
       .child(text);
     box.child(h_flex().gap(8).justify_end()
       .child(act("shift-cancel", W.cancel, false, (cx) => { this.shiftMenu = false; cx.notify(); }))
-      .child(act("shift-start", busy ? W.shiftSending : W.startShift, true, (cx) => this.startShift(cx), !busy)));
+      .child(act("shift-start", busy ? W.shiftSending : W.startShift, true, (cx) => this.startShift(cx, pick), !busy)));
     if (this.shiftNote) box.child(div().text_size(11.5).text_color(this.shiftState === "failed" ? t.blocked : t.muted).child(this.shiftNote));
     return box;
   }
 
-  startShift(cx) {
+  startShift(cx, agent = null) {
     if (this.shiftState === "sending" || !this.dir) return;
     const dir = this.dir, id = dir.split("/").pop();
     this.shiftState = "sending";
@@ -3591,12 +3707,14 @@ export default class EnsembleBoard extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       let r = null, why = "";
-      try { r = await this.runEns(dir, ["refresh", "--user", "-e", id, "--no-note"], 20000); } catch (e) { why = String(e?.message ?? e); }
+      const args = ["refresh", "--user", "-e", id, "--no-note", ...(agent ? ["--agent", agent] : [])];
+      try { r = await this.runEns(dir, args, 20000); } catch (e) { why = String(e?.message ?? e); }
       if (this.dir !== dir) return;
       const ok = r && r.code === 0;
       this.shiftState = ok ? "queued" : "failed";
       const out = String((ok ? r.stdout : r?.stderr || r?.stdout) ?? why).trim().split("\n").filter(Boolean);
       this.shiftNote = ok ? (out.at(-1) || W.shiftQueued) : W.shiftFailed(out[0] || why || "?");
+      if (ok) this.shiftPick = null;
       cx.notify();
     });
   }
@@ -3610,7 +3728,9 @@ export default class EnsembleBoard extends View {
     const at = e.measured_at ? parseTime(e.measured_at) : null;
     if (at && Date.now() - at.getTime() > 30 * 60000) return null;
     const tone = e.limit2 && tokens > e.limit2 ? "hard" : e.limit && tokens > e.limit ? "warn" : null;
-    return { pct: Math.round(tokens / win * 100), tokens, win, tone };
+    // 指挥的硬线：投递进程写的 limit_hard（窗口的 85%，claude 70%，context.py 的 conductor_lines）；旧的 context.json 没有时按同样的规则算
+    const hard = Number(e.limit_hard) || Math.round(win * (e.agent === "claude" ? 0.7 : 0.85));
+    return { pct: Math.round(tokens / win * 100), tokens, win, tone, hard };
   }
 
   // 进度条加数字：条是固定宽度的轨道，里面的填充按百分比；数字在右边，也是固定宽度（右对齐，「5%」「100%」都不挪条）。
@@ -3618,7 +3738,9 @@ export default class EnsembleBoard extends View {
   ctxBadge(t, name, wide = 0) {
     const c = this.ctxInfo(name);
     if (!c) return null;
-    const color = c.tone === "hard" ? t.blocked : c.tone === "warn" ? t.ansi3 : t.dim;
+    // 没越线时填充用强调色、数字用 muted：用 dim 的话，浅色的条放在 border 色的轨道上几乎看不出（成员平时只有 10% 到 20%）
+    const color = c.tone === "hard" ? t.blocked : c.tone === "warn" ? t.ansi3 : t.accent;
+    const textColor = c.tone ? color : t.muted;
     const track = wide || 34;
     const fill = Math.min(track, Math.max(c.pct > 0 ? 2 : 0, Math.round(track * Math.min(c.pct, 100) / 100)));
     const bar = div().w(track).h(wide ? 6 : 4).flex_none().rounded_full().bg(t.border)
@@ -3626,7 +3748,7 @@ export default class EnsembleBoard extends View {
     return h_flex().id(`ctx-${name}`).flex_none().gap(5).items_center()
       .tooltip(`${W.dContext}: ${W.ctxOfWindow(W.num(c.tokens), W.num(c.win), c.pct)}`)
       .child(bar)
-      .children(wide ? [] : [div().w(28).flex_none().text_size(11).text_color(color).when(c.tone, (el) => el.font_semibold()).child(`${c.pct}%`)]);
+      .children(wide ? [] : [div().w(28).flex_none().text_size(11).text_color(textColor).when(c.tone, (el) => el.font_semibold()).child(`${c.pct}%`)]);
   }
 
   memberChip(t, { name, m, st }) {
@@ -3795,6 +3917,7 @@ export default class EnsembleBoard extends View {
         } catch (e) { why = String(e?.message ?? e); }
       }
       this.settingsData = got;
+      for (const a of Object.values(got)[0]?.choices?.stale ?? []) this.refreshModels(cx, a, Object.values(got)[0].choices); // 列表没有或太旧：后台重读，面板不等
       this.settingsLoading = false;
       this.settingsLoadError = Object.keys(got).length ? null : why || "?";
       this.fillOptionInputs();
@@ -3811,6 +3934,17 @@ export default class EnsembleBoard extends View {
       const v = data.options?.[name]?.value;
       this.optInputs[name].set_value(v == null ? "" : String(scale ? Math.round(v / scale * 100) / 100 : v));
     }
+  }
+
+  // 选角色的模型。模型名已带强度的程序（agy）不能再配强度，所以先清掉原来的强度再写模型：面板不写 ens add 会拒绝的组合
+  setRoleModel(cx, role, agent, row, model, ch) {
+    const calls = [];
+    if (model === undefined) calls.push(["reset", `team.${role}.model`]);
+    else {
+      if (row?.effort && this.effortInName(ch, agent, model)) calls.push(["reset", `team.${role}.effort`]);
+      calls.push(["set", `team.${role}.model`, model]);
+    }
+    this.runSetting(cx, calls);
   }
 
   applySetting(cx, key, value) {
@@ -3830,7 +3964,11 @@ export default class EnsembleBoard extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       let r = null, why = "";
-      try { r = await this.runEns(dir, ["settings", ...args, "--user", ...this.settingsArgs(layer)], 15000); } catch (e) { why = String(e?.message ?? e); }
+      // args 是一次调用的参数，或几次调用的列表（按顺序写，第一次失败就停）
+      for (const call of Array.isArray(args[0]) ? args : [args]) {
+        try { r = await this.runEns(dir, ["settings", ...call, "--user", ...this.settingsArgs(layer)], 15000); } catch (e) { why = String(e?.message ?? e); r = null; }
+        if (!r || r.code !== 0) break;
+      }
       this.settingsBusy -= 1;
       const ok = r && r.code === 0;
       this.settingsMessage = ok ? (after ?? null) : { error: true, text: W.setFailed(String(r?.stderr || r?.stdout || why).trim().split("\n")[0] || "?") };
@@ -3913,12 +4051,14 @@ export default class EnsembleBoard extends View {
     box.child(line(W.pickProgram, (ch.agents ?? []).map((a) => chip(`pa-${role}-${a}`, a, a === agent,
       (cx) => this.applySetting(cx, `team.${role}.agent`, a)))));
     if (agent) {
-      const models = ch.models?.[agent] ?? [];
-      if (models.length) box.child(line(W.pickModel, [
-        chip(`pm-${role}-none`, W.programDefault, !row.model, (cx) => this.resetSetting(cx, `team.${role}.model`)),
-        ...models.map((m) => chip(`pm-${role}-${m}`, m, row.model?.value === m, (cx) => this.applySetting(cx, `team.${role}.model`, m)))]));
+      const model = row?.model?.value;
+      box.child(v_flex().gap(4).child(div().text_size(11).text_color(t.dim).child(W.pickModel))
+        .child(v_flex().gap(6).children(this.modelBlock(t, `pm-${role}`, agent, ch, model,
+          (cx, m) => this.setRoleModel(cx, role, agent, row, m, ch), chip))));
       const efforts = ch.efforts?.[agent] ?? [];
-      if (efforts.length) box.child(line(W.pickEffort, [
+      const inName = this.effortInName(ch, agent, model);
+      if (inName) box.child(line(W.pickEffort, [div().text_size(11.5).text_color(t.dim).child(W.effortFixed(inName))]));
+      else if (efforts.length) box.child(line(W.pickEffort, [
         chip(`pe-${role}-none`, W.programDefault, !row.effort, (cx) => this.resetSetting(cx, `team.${role}.effort`)),
         ...efforts.map((x) => chip(`pe-${role}-${x}`, x, row.effort?.value === x, (cx) => this.applySetting(cx, `team.${role}.effort`, x)))]));
     }

@@ -690,3 +690,22 @@ def test_land_queue_checks_names_first(w, repo):
     assert not (repo / "a").exists()
     out = w.ok("land", "a")
     assert "已合入" in out and "排队" not in out
+
+
+def test_a_codex_member_in_the_shared_git_directory_is_warned_about_commit_approvals(w, repo):
+    """The Codex sandbox keeps .git of the shared directory read-only, so every commit there asks the user.
+    One line says so and names the worktree; the member is still added."""
+    w.start()
+    out = w.ok("add", "shared", "--agent", "codex", "--workspace", "inherit", "实现 x")
+    assert "shared 是 Codex" in out and "每次提交都要用户批准" in out and "--workspace worktree" in out
+    assert w.members()["shared"]["workspace"] == str(repo)
+    out = w.ok("add", "own", "--agent", "codex", "--workspace", "worktree", "实现 y")
+    assert "每次提交" not in out  # a worktree has its .git directories opened to the sandbox
+    out = w.ok("add", "other", "--agent", "claude", "--workspace", "inherit", "实现 z")
+    assert "每次提交" not in out  # only Codex's sandbox does this
+
+
+def test_a_codex_member_outside_a_git_repository_gets_no_commit_warning(w):
+    w.start()
+    out = w.ok("add", "plain", "--agent", "codex", "--workspace", "inherit", "实现 x")
+    assert "每次提交" not in out

@@ -97,7 +97,7 @@ def _arrived(cwd, head, current):
 def _ens_wrote(e, state, cwd):
     """ens 自己写进工单文件、文件里还是 ens 写的那个状态的工单，返回它们相对仓库根的路径。
 
-    ens 写工单时已经记在任务上（ticket_wrote）。文件里的状态或 Assignee 和记的一致才算 ens 写的；
+    ens 每次写工单都记在 ticket-writes.json（不论工单有没有关联任务），关联了任务的还记在任务上（ticket_wrote）。文件里的状态或 Assignee 和记的一致才算 ens 写的；
     被改成别的，说明有人又动过，这条仍然报。"""
     from . import tickets
     current = tickets.system(e)
@@ -108,17 +108,19 @@ def _ens_wrote(e, state, cwd):
     if state["prefix"]:
         root = root.parents[len(state["prefix"].strip("/").split("/")) - 1]
     paths = set()
+    records = [*e._read("ticket-writes.json", {}).items()]
     for task in e.tasks()["tasks"]:
-        for tid, wrote in (task.get("ticket_wrote") or {}).items():
-            try:
-                t = adapter.find(found, tid)
-                if not t or t.get("missing") or t["state"] != wrote["state"]:
-                    continue
-                if wrote.get("assignee") and "assignee" in t and (t["assignee"] or "") != wrote["assignee"]:
-                    continue
-                paths.add(Path(t["path"]).resolve().relative_to(root).as_posix())
-            except (OSError, ValueError, UnicodeError):
+        records.extend((task.get("ticket_wrote") or {}).items())
+    for tid, wrote in records:
+        try:
+            t = adapter.find(found, tid)
+            if not t or t.get("missing") or t["state"] != wrote["state"]:
                 continue
+            if wrote.get("assignee") and "assignee" in t and (t["assignee"] or "") != wrote["assignee"]:
+                continue
+            paths.add(Path(t["path"]).resolve().relative_to(root).as_posix())
+        except (OSError, ValueError, UnicodeError):
+            continue
     return paths
 
 

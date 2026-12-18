@@ -125,6 +125,18 @@ def _layer_data(e: Ensemble | None, layer: str) -> dict:
     return data or empty()
 
 
+def _check_effort_in_name(role: str, row: dict, field: str, value: str) -> None:
+    """A model name that already carries a thinking level (agy) cannot sit next to an effort: ens add refuses that pair."""
+    from . import modellist
+
+    agent = value if field == "agent" else row.get("agent")
+    if field == "agent":
+        return  # model and effort of the old program are dropped by the caller
+    model, effort = (value, row.get("effort")) if field == "model" else (row.get("model"), value)
+    if agent and effort and modellist.has_effort(agent, model):
+        raise EnsembleError(msg("settings_model_effort", agent, model, effort, role))
+
+
 def set_value(e: Ensemble | None, layer: str, key: str, value: str) -> tuple[str | None, str]:
     """Set one field. Returns (old value, new value)."""
     role, field = parse_key(key)
@@ -142,6 +154,7 @@ def set_value(e: Ensemble | None, layer: str, key: str, value: str) -> tuple[str
             # A model or effort chosen for another program does not carry over.
             row.pop("model", None)
             row.pop("effort", None)
+        _check_effort_in_name(role, row, field, value)
         row[field] = value
         _write(path, data)
     return old, value

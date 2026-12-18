@@ -115,6 +115,61 @@ def note_request(e: Ensemble, request: str, by: str) -> dict | None:
     return entry
 
 
+EXCLUSION_KINDS = ("instruction", "correction", "preference", "decision")
+COVERAGE = 0.5  # 「不做的部分」那行的内容词里，至少这一比例要出现在所引的原话里
+_PAREN = __import__("re").compile(r"[（(][^）)]*[）)]")
+_STOP = frozenset("a an and are as at be but by for from in is it of on or so that the this to we with".split())
+_WORD = __import__("re").compile(r"[a-z0-9][a-z0-9._-]*|[\u3400-\u9fff]+")
+
+
+def _tokens(text: str) -> set[str]:
+    """拉丁词和数字串各算一个，汉字取相邻两字。括号里的话（理由、出处）不算内容。"""
+    out: set[str] = set()
+    for word in _WORD.findall(_PAREN.sub(" ", text.casefold())):
+        if word[0] < "\u3400":
+            if len(word) > 1 and word not in _STOP:
+                out.add(word)
+        elif len(word) == 1:
+            out.add(word)
+        else:
+            out.update(word[i:i + 2] for i in range(len(word) - 1))
+    return out
+
+
+def check_exclusion(e: Ensemble, line: str, refs: list, request: str | None) -> tuple[list[dict], str | None]:
+    """指挥说「不做的部分」是用户亲口说的，引了 ens said 的条目号（或 request，即同一条命令的 --request）。
+    返回 (证据, 不成立的原因)；原因为 None 才算数。检查是机械的：条目要存在、没撤下、是用户的话
+    （不是 ens scope 自动记的要求）、而且那一行的内容词至少有一半出现在所引原话里。
+    它拦得住凭空写的一行，判断不了意思：证据逐条写进范围帖，由用户看。"""
+    entries = {x["n"]: x for x in said_entries(e)}
+    evidence: list[dict] = []
+    for ref in refs:
+        if ref == "request":
+            if not (request or "").strip():
+                return evidence, msg("left_out_said_no_request")
+            evidence.append({"n": "request", "quote": request.strip(), "by": CONDUCTOR, "at": ops.now(), "ago": 0})
+            continue
+        x = entries.get(ref)
+        if x is None:
+            return evidence, msg("left_out_said_missing", ref)
+        if x.get("retired"):
+            return evidence, msg("left_out_said_retired", ref)
+        if x["kind"] not in EXCLUSION_KINDS:
+            return evidence, msg("left_out_said_kind", ref)
+        try:
+            ago = max(0, int(time.time() - time.mktime(time.strptime(x["at"], "%Y-%m-%d %H:%M:%S"))))
+        except ValueError:
+            ago = 0
+        evidence.append({"n": ref, "quote": x["quote"], "by": x["by"], "at": x["at"], "ago": ago})
+    wanted = _tokens(line)
+    if wanted:
+        have = set().union(*(_tokens(x["quote"]) for x in evidence)) if evidence else set()
+        share = len(wanted & have) / len(wanted)
+        if share < COVERAGE:
+            return evidence, msg("left_out_said_mismatch", int(share * 100), int(COVERAGE * 100))
+    return evidence, None
+
+
 def retire(e: Ensemble, n: int, why: str, by: str) -> dict:
     why = why.strip()
     if not why:

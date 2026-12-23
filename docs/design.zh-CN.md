@@ -107,6 +107,8 @@ Antigravity 的 monitor 是一个每隔几分钟醒一次、判断 swarm 是否�
 
 为了不吵：同一个原因最多提醒 3 次；有问题在等用户决定时，它不出声；连续 5 轮没有变化，它就睡下，直到有新帖子，或成员、任务有变化才醒。场记自己发的帖子不算新进展。它是脚本，不花钱，也不会自己卡在配额上。
 
+场记也看指挥自己。指挥应当只做快速回答：看板、`ens` 命令、成员的帖子能答的就答；要读代码、追查程序怎么运行、定细节的，交给成员。有两条提醒管这件事。一条是指挥终端连续工作 10 分钟没跑 `ens` 命令。它漏掉过一位指挥：那位每一两分钟跑一次 `ens read`，中间读了 20 多个源文件，还替成员把实现细节定了下来。所以第二条数指挥读了什么：场记从指挥程序自己的对话记录（claude、codex、agy、pi）里，数它在上一次 `ens` 命令之后读或搜指挥工作目录里文件的次数，不算工单记录、交接说明和图片音视频。满 6 次发一条提醒（`option.conductor_research_reads`），30 分钟内最多一次。6 是在一台机器的历史上回放 16 段指挥对话定的：它在那位指挥第一段连读时就会提醒，接着写任务说明的段落 298 段里只有 5 段过线。两条提醒都不拦任何操作，场记巡查按合奏统计两条提醒的次数。
+
 ## 成员：入场、换模型、离场
 
 入场。`ens add` 把任务说明发到看板上，建好任务，再用 `hc run --bg --parent <调用者的终端> --outlive-parent --no-notify` 启动成员。成员是邀请它的那位的子终端，所以 Herdr 侧栏把它列在指挥下面；父程序重启时它继续运行。第一条消息是任务说明，前面加一小段规矩，而且它是启动命令的一部分，不是事后再送：`hc` 手册提醒，往还在启动的 agent 发送文字可能丢失。
@@ -154,7 +156,7 @@ Antigravity 的 monitor 是一个每隔几分钟醒一次、判断 swarm 是否�
 | claude，1M 窗口 | 400000 / 800000 | 说法分三群：Hacker News 上有人说 15 到 20 万就能感到质量下降（个人感受，https://news.ycombinator.com/item?id=47367129）；有文档站估计 1M 窗口的阈值约 40 万（https://nstarx.github.io/claude_internals/1m-context-window.html）；有二手总结说评测在约 512K 以内稳定、70 万以上开始下降（https://dotzlaw.com/insights/claude-code-14-context-lifecycle/）；另有第三方说法称约 96.7 万自动压缩。本场合奏里一位成员在 70 万时仍正常交付。 | 低到中：都是个人意见。 |
 | claude，窗口小于 1M | 窗口的 60% / 85% | 没有专门依据，沿用 codex 的比例。 | 低 |
 | codex | 窗口的 60% / 85% | 多篇社区指南说，在约 60% 时手动压缩或另开会话，比等自动压缩（约 90% 到 95%）效果好（https://codex.danielvaughan.com/2026/05/14/codex-cli-context-health-monitoring-compaction-telemetry-long-session-quality/）；openai/codex issue #4106 有人报告约 22 万 token 时自动压缩后质量下降（https://github.com/openai/codex/issues/4106）。 | 低到中 |
-| agy | 120000 / 250000 | Google AI 开发者论坛 2026 年 11 月有帖子报告：Gemini 4 系列在 Antigravity 里超过约 12.8 万 token 后，不加总结地丢掉最早的对话（自 11 月 17 日起），同一帖子说此前 30 万以上没问题（https://discuss.ai.google.dev/t/gemini-4-family-silently-drops-context-beyond-128k-tokens-in-antigravity-since-nov-17/201849）；另有帖子抱怨自动压缩过于激进且不能调（https://wezzard.com/post/2026/11/making-antigravity-cli-usable-7276/）。 | 低：只有一处报告，两处说法也有出入。实测 agy 1.5.30 的窗口是 512000，两道线都低于它。 |
+| agy | 120000 / 250000，第二道线最多到窗口的 85% | Google AI 开发者论坛 2026 年 11 月有帖子报告：Gemini 4 系列在 Antigravity 里超过约 12.8 万 token 后，不加总结地丢掉最早的对话（自 11 月 17 日起），同一帖子说此前 30 万以上没问题（https://discuss.ai.google.dev/t/gemini-4-family-silently-drops-context-beyond-128k-tokens-in-antigravity-since-nov-17/201849）；另有帖子抱怨自动压缩过于激进且不能调（https://wezzard.com/post/2026/11/making-antigravity-cli-usable-7276/）。 | 低：只有一处报告，两处说法也有出入。实测 agy 1.5.30 的窗口是 512000，两道线都低于它；有些对话报 256000、在约 99% 时压缩，所以第二道线最多到窗口的 85%。 |
 | grok | 窗口的 50% / 80%，窗口取自 grok 会话里读到的值（实测 grok 1.0.112 是 256000，即 128000 / 204800；之前按报道写的 50 万不对） | 没有找到社区给出的阈值。Grok CLI 默认在窗口的 85% 自动压缩（第三方指南：https://aibusinessweekly.net/p/grok-context-window、https://tokenade.net/en/articles/reduce-grok-cli-token-usage），第二道线定在它之前。 | 很低：基本是按通用比例定的。 |
 | pi 和其他程序 | 窗口的 50%（最多 500000）/ 85% | 没有任何社区数据。读不到窗口就不提醒。 | 无 |
 

@@ -169,7 +169,7 @@ def test_fresh_posts_carry_over_summary_and_links_back(w):
                  "Left out: Sound, the user said so (stated by the user)",
                  "Questions still waiting for the user (1):", "- Q-2 Which font?",
                  "Questions the user answered (1, latest last):", "- Q-1 Which color? → Blue",
-                 "Tasks not accepted (1):", "- E-1 claimed dev", f"Full board: {old.board_path}",
+                 "Tasks not accepted (1):", "- E-1 claimed dev", f"to read recent posts run `ens read --since N`): {old.board_path}",
                  "Conductor's handoff note:", "  User wants it calmer.", "  Build at /tmp/x"):
         assert part in text, part
     assert len(text.splitlines()) <= 61

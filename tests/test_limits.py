@@ -127,6 +127,19 @@ def test_changed_lines_are_posted_once_with_the_reason_and_remembered_in_the_sta
     assert len(limits_posts(w)) == 4
 
 
+def test_a_line_that_only_gained_the_window_cap_wording_is_not_posted(w, home, monkeypatch):
+    """12-22 #2431：[limits] 写「120000 → 120000，250000 → 250000」，只是多了「(最多到窗口的 85%)」。"""
+    d, path, term = setup_delivery(w, home, monkeypatch)
+    d.check_context(0)
+    seen = json.loads((w.root / "context-limits-seen.json").read_text())
+    seen["claude:claude-test"]["specs"] = [["abs", 400_000], ["abs", 800_000, 0.85]]  # 记下时第二道线带着上限的写法
+    (w.root / "context-limits-seen.json").write_text(json.dumps(seen))
+    d.check_context(10)
+    assert not limits_posts(w)
+    seen = json.loads((w.root / "context-limits-seen.json").read_text())
+    assert seen["claude:claude-test"]["specs"] == [["abs", 400_000], ["abs", 800_000]]  # 记的值跟上了，下次不再比出差别
+
+
 def test_ens_limits_lists_lines_sources_and_when_they_changed(w, home, monkeypatch):
     out = w.ok("limits", term=None)
     assert "还没有记录" in out and "claude，窗口 1M 的模型" in out and "400000" in out and "800000" in out
@@ -141,3 +154,12 @@ def test_ens_limits_lists_lines_sources_and_when_they_changed(w, home, monkeypat
     d.check_context(10)
     assert "环境变量 ENSEMBLE_CONTEXT_LIMIT" in w.ok("limits", term=None)
     assert "Built-in" in w.ens("limits", term=None, env={"ENSEMBLE_LANG": "en"})[1]
+
+
+def test_agy_second_line_stays_below_a_smaller_window(w):
+    """agy 有时给一段对话报 256000 的窗口，并在约 99% 自己压缩。12-22 一位成员在 255732 token 时才收到第二道线提醒
+    （「占窗口的 100%」），下一次调用就压缩了。第二道线最多到窗口的 85%。"""
+    assert lines("agy", 512_000) == (120_000, 250_000, "base")
+    assert lines("agy", 256_000) == (120_000, 217_600, "base")
+    assert limits.spec_text(limits.base("agy", None)[1]) == "250000（最多到窗口的 85%）"
+    assert "250000（最多到窗口的 85%）" in limits.report()

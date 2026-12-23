@@ -324,6 +324,12 @@ def setup_delivery(w, home, monkeypatch, limit=None, window=1_000_000):
         catalog(home, {"claude-test": window})
     w.start()
     term = w.add("dev")
+    # dev 之前已经做完过一项任务：它是长期在场的成员，交了任务也会收到提醒（只有一项任务的见 test_context_quiet.py）
+    e = store.Ensemble(w.dir)
+    tasks = e.tasks()
+    tasks["tasks"].insert(0, {"id": "E-0", "title": "earlier", "owner": "dev", "state": "accepted",
+                              "brief_seq": None, "result_seq": None, "blocked_by": []})
+    e.save_tasks(tasks)
     sid = w.members()["dev"]["session_id"]
     path = claude_session(home, sid, [assistant("m1", (1, 50000, 0))])
     return delivery.Delivery(store.Ensemble(w.dir), Hc()), path, term
@@ -405,7 +411,7 @@ def test_first_line_waits_for_done_second_line_is_immediate_each_once_per_crossi
     d.check_context(40)
     assert len(scribe(w)) == 2
     second = scribe(w)[1]["text"]
-    for words in ("85%", "自动压缩", "丢细节", "现在就让它写交接说明换人", "超过了 800000", "占窗口的 85%"):
+    for words in ("85%", "自动压缩", "丢细节", "现在就让它写交接说明换人", "超过了第二道线 800000", "占窗口的 85%"):
         assert words in second or words == "85%", words
     assert "让它继续" not in second
     d.check_context(50)
@@ -489,7 +495,11 @@ def test_reminder_is_in_english_in_an_english_ensemble(w, home, monkeypatch):
     claude_session(home, w.members()["dev"]["session_id"], [assistant("m1", (1, 5000, 0))])
     d = delivery.Delivery(store.Ensemble(w.dir), Hc())
     d.check_context(0)
-    report_done(w, d, term)
+    report_done(w, d, term, "done")  # dev 只有一项任务：[done] 之后不提醒，[checkpoint] 也不提醒第一道线
+    w.ok("accept", "E-1")
+    w.ok("assign", "dev", "Another thing")
+    d.deliver_once()
+    report_done(w, d, term, "checkpoint", now=10)  # 有了第二项任务，[checkpoint] 才提醒
     [post] = [p for p in w.board() if p["agent"] == "Scribe"]
     assert "ens rotate dev" in post["text"] and "environment variable ENSEMBLE_CONTEXT_LIMIT" in post["text"]
     assert "task boundary" in post["text"] and not any("一" <= c <= "鿿" for c in post["text"])

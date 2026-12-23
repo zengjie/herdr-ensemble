@@ -482,6 +482,31 @@ def test_user_question_reminder_counts_scope_updates_as_contact(w, monkeypatch):
     assert "since your last recorded contact with the user" in reminder["text"]
 
 
+def test_user_question_reminder_counts_recorded_user_words_as_contact(w, monkeypatch):
+    """12-22 #2488：用户在指挥终端说了话、ens said 都记了，场记仍说「10 小时没联系用户」。"""
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(ops, "now", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+    monkeypatch.setenv("ENSEMBLE_USER_QUESTION_POSTS", "2")
+    w.start()
+    e = store.Ensemble(w.dir)
+    hc = Hc()
+    d = delivery.Delivery(e, hc)
+    info = hc.get("t1")
+    now += 7300
+    w.ok("said", "先别推送", "--kind", "instruction")
+    now += 3000
+    w.ok("post", "One")
+    w.ok("post", "Two")
+    d.check_user_questions("t1", info)
+    assert not user_question_reminders(w)
+    now += 7300
+    d.check_user_questions("t1", info)
+    reminder, = user_question_reminders(w)
+    assert "since your last recorded contact with the user" in reminder["text"]
+    assert "2h 51m since" in reminder["text"]
+
+
 def test_user_question_reminder_waits_for_answer_and_counts_new_posts(w, monkeypatch):
     now = 1_800_000_000
     monkeypatch.setattr(time, "time", lambda: now)

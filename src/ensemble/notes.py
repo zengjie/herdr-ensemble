@@ -71,9 +71,31 @@ def temp_dirs() -> list[str]:
     return [tempfile.gettempdir(), os.environ.get("TMPDIR"), "/tmp", "/var/folders"]  # realpath turns /tmp into its real folder
 
 
+def agent_scratch_base() -> Path:
+    """Where agy keeps one folder per conversation (tests replace this)."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "brain"
+
+
+def in_agent_scratch(path: Path) -> bool:
+    """True for a file under <agy brain>/<conversation id>/scratch/, the folder agy gives each
+    conversation for its own working output (screenshots, reports). It is not a temporary
+    directory by name, so members that saved there were refused with attach_outside. Only that
+    one subfolder qualifies: the rest of the conversation folder and the rest of ~/.gemini
+    (credentials, settings, history) stay refused."""
+    try:
+        parts = path.relative_to(Path(os.path.realpath(agent_scratch_base()))).parts
+    except ValueError:
+        return False
+    return len(parts) > 2 and parts[1] == "scratch"
+
+
 def _roots(e: Ensemble, who: str) -> list[Path]:
     """Folders an attachment may come from: the caller's workspace (the ensemble folder for the
-    conductor), the ensemble state directory and the system temporary directories."""
+    conductor), the ensemble state directory and the system temporary directories. The file is
+    copied into notes/, which every member and the conductor can read, so a private file (home
+    dotfiles, SSH keys, keychains, browser profiles, other agents' config) must not get in
+    this way; the folders above are where a program writes its own working output. agy's
+    per-conversation scratch folder is allowed too (see in_agent_scratch)."""
     members, meta = e.members(), e.meta()
     workspace = meta.get("cwd") if who == CONDUCTOR else (members.get(who) or {}).get("workspace")
     places = [workspace, str(e.path), *temp_dirs()]
@@ -98,8 +120,9 @@ def check(e: Ensemble, who: str, files: list[str] | None) -> list[Path]:
         if size > MAX_BYTES:
             raise EnsembleError(msg("attach_too_big", raw, size_text(size), size_text(MAX_BYTES)))
         roots = _roots(e, who)
-        if not any(path.is_relative_to(root) for root in roots):
-            raise EnsembleError(msg("attach_outside", raw, msg("separator").join(str(r) for r in roots)))
+        if not (any(path.is_relative_to(root) for root in roots) or in_agent_scratch(path)):
+            allowed = [str(r) for r in roots] + [str(agent_scratch_base() / "<id>" / "scratch")]
+            raise EnsembleError(msg("attach_outside", raw, msg("separator").join(allowed)))
         sources.append(path)
     if sources:
         held = _held(e)

@@ -53,6 +53,14 @@ def chinese_output(monkeypatch):
     monkeypatch.setenv("ENSEMBLE_LANG", "zh")
 
 
+@pytest.fixture(autouse=True)
+def no_network_probe(monkeypatch):
+    """场记的恢复探测默认「连不上」，测试不碰网络；要测恢复的测试自己换成假的。"""
+    from ensemble import model_check
+
+    monkeypatch.setattr(model_check, "probe_host", lambda host, timeout=5.0: False)
+
+
 FAKE_HC = Path(__file__).parent / "fake_hc.py"
 
 
@@ -113,6 +121,11 @@ class World:
         assert code == 0, f"ens {' '.join(map(str, argv))} 失败: {err}"
         return out
 
+    def said(self, words, kind="decision"):
+        """Record what the user said with `ens said` and return the --user-accepted source for it."""
+        self.ok("said", "--kind", kind, words)
+        return f"said:{json.loads((self.dir / 'said.json').read_text())['entries'][-1]['n']}"
+
     # 状态目录 ------------------------------------------------------------
     @property
     def dir(self):
@@ -158,6 +171,15 @@ class World:
     def start(self, title="测试合奏"):
         self.ok("new", title)
         return self
+
+    def give_brief(self, task_id, seq=1):
+        """让任务看起来已派出去（有任务说明）：--item-send 不接受没有说明的任务。"""
+        path = self.dir / "tasks.json"
+        data = json.loads(path.read_text())
+        for t in data["tasks"]:
+            if t["id"] == task_id:
+                t["brief_seq"] = seq
+        path.write_text(json.dumps(data))
 
     def add(self, name, agent="claude", brief="实现 x", **kw):
         """请一位成员入场，返回它的终端地址。"""

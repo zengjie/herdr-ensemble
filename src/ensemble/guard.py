@@ -9,9 +9,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import ops, store, workspace
+from . import agyswarm, ops, store, workspace
 from .messages import msg, using_language
 from .store import CONDUCTOR, EnsembleError
+
+
+SWARM_EVERY = 600  # agy swarm 成员改的文件，隔多久汇总成一帖
 
 
 def _git(cwd, *args):
@@ -94,6 +97,34 @@ def _arrived(cwd, head, current):
     return changed
 
 
+def _repo_root(state, cwd):
+    root = Path(cwd).resolve()
+    if state["prefix"]:
+        root = root.parents[len(state["prefix"].strip("/").split("/")) - 1]
+    return root
+
+
+def _protocol_files(e, state, cwd, paths):
+    """The question and reply files of the project's ticket system (for example the sidebar's .scratch question and
+    reply files). The conductor and the sidebar write them while a question is asked or answered, so they are not
+    changes to the directory that the conductor should be told about."""
+    from . import tickets
+    current = tickets.system(e)
+    if not current or not hasattr(current[0], "is_protocol_file"):
+        return set()
+    adapter, found = current
+    root, project = _repo_root(state, cwd), Path(found.get("root") or cwd).resolve()
+    out = set()
+    for path in paths:
+        try:
+            rel = (root / path).resolve().relative_to(project).as_posix()
+        except (OSError, ValueError):
+            continue
+        if adapter.is_protocol_file(found, rel):
+            out.add(path)
+    return out
+
+
 def _ens_wrote(e, state, cwd):
     """ens 自己写进工单文件、文件里还是 ens 写的那个状态的工单，返回它们相对仓库根的路径。
 
@@ -104,9 +135,7 @@ def _ens_wrote(e, state, cwd):
     if not current:
         return set()
     adapter, found = current
-    root = Path(cwd).resolve()
-    if state["prefix"]:
-        root = root.parents[len(state["prefix"].strip("/").split("/")) - 1]
+    root = _repo_root(state, cwd)
     paths = set()
     records = [*e._read("ticket-writes.json", {}).items()]
     for task in e.tasks()["tasks"]:
@@ -149,6 +178,7 @@ def check(e):
             changed.update(_arrived(cwd, head, current["head"]))
             changed.difference_update(state["dirty"])
             with e.lock(), using_language(meta.get("lang", "zh")):
+                held = False
                 members = e.members()
                 shared = any(n != CONDUCTOR and not m["dismissed"] and m["workspace"] == cwd
                              for n, m in members.items())
@@ -156,16 +186,27 @@ def check(e):
                 path = state["prefix"] + grant.get("file", "")
                 wrote = _ens_wrote(e, state, cwd)
                 changed -= wrote
+                changed -= _protocol_files(e, state, cwd, changed)
                 # ens 写的工单不记进「已有改动」：之后有人把它改成别的，那次改动还要报
                 current["dirty"] = [p for p in current["dirty"] if p not in wrote]
                 if path in changed and grant.get("until", 0) >= time.time():
                     changed.remove(path)
                     e._write("allow-edit.json", {})
+                if changed and not shared and not e.meta().get("ended") and agyswarm.running(e):
+                    # agy swarm 成员（inherit）直接改指挥的目录：攒着，十分钟一帖，不点名
+                    state["swarm_files"] = sorted({*state.get("swarm_files", []), *changed})
+                    changed, held = set(), True
+                due = time.time() - state.get("swarm_posted", 0) >= SWARM_EVERY
+                if state.get("swarm_files") and due and not e.meta().get("ended"):
+                    files = ", ".join(json.dumps(p, ensure_ascii=False) for p in state.pop("swarm_files"))
+                    ops._append(e, members, msg("scribe"), msg("guard_swarm", files), kind="guard_swarm", notify=[])
+                    state["swarm_posted"] = time.time()
+                    held = True
                 if changed and not shared and not e.meta().get("ended"):
                     files = ", ".join(json.dumps(p, ensure_ascii=False) for p in sorted(changed))
                     ops._append(e, members, msg("scribe"), msg("guard_notice", files),
                                 kind="guard", notify=[CONDUCTOR])
-                if current["head"] != state["head"] or current["dirty"] != state["dirty"]:
+                if held or current["head"] != state["head"] or current["dirty"] != state["dirty"]:
                     state.update(current)
                     e._write("guard.json", state)
     except (OSError, subprocess.SubprocessError):

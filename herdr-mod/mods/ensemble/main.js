@@ -56,7 +56,7 @@ const pitchOf = (score, k) => {
 };
 // 设置面板「高级」里的数字项：名字、显示时除以多少（「该问问用户：时间」按小时显示）
 const NUMBER_OPTIONS = [
-  ["stall_after", 1], ["stopped_after", 1], ["stopped_report_after", 1], ["conductor_work_after", 1],
+  ["stall_after", 1], ["stopped_after", 1], ["stopped_report_after", 1], ["conductor_work_after", 1], ["conductor_research_reads", 1],
   ["user_question_after", 3600], ["user_question_posts", 1], ["user_question_tasks", 1], ["fast_accept_seconds", 1], ["shift_hard_line", 1],
   ["member_limit", 1], ["check", 0],
 ];
@@ -112,6 +112,22 @@ const STR = {
     saidTip: (time, by) => `${time} 由${by === "user" ? "你" : by === "conductor" ? "指挥" : ` ${by} `}记下`,
     saidAnswerTip: (q, time) => `你在看板上回答 ${q}（${time}）`,
     saidMore: (n) => `还有 ${n} 条更早的，运行 ens said 查看全部`,
+    unverified: (n) => `未验证 ${n} 项`, unverifiedMore: (n) => `还有 ${n} 项，运行 ens unverified 查看`,
+    unverifiedTip: (task, reason) => `来自 ${task}。${reason}`,
+    verifyYourself: (n) => `${n} 项要你亲自验证`, verifyShow: "看清单", verifyHide: "收起",
+    // 工单系统里等你回答、不是 ens ask 问的问题（指挥直接写进工单系统的）
+    ticketWaiting: (n, where) => `${n} 个问题在 ${where}等你回答`, ticketWaitingHint: (where) => `这个问题只能在 ${where}回答；答了以后它就从这里消失`,
+    // 每项一行用户能照着做的检查（E-165）：打开什么、做什么、看到什么算通过，两个按钮关掉它
+    checkTip: (item, task, again) => `没验证的是：${item}。来自 ${task}${again ? `，之后又出现在 ${again}` : ""}。照着做一遍，点「看过，没问题」或「有问题」关掉这一项。`,
+    checkOpen: (x) => `打开：${x}`, checkOpenNone: "打开：没写，成果里也没记打开方式",
+    checkPass: (x) => `通过：${x}`, checkPassNone: "通过：指挥没写；照上面做一遍，没看到不对就算通过",
+    checkOk: "看过，没问题", checkBad: "有问题", checkCancel: "取消", checkSending: "正在记下……",
+    checkFailed: (why) => `没记下：${why}。可以再点一次。`,
+    checkNone: "这些都不用验证了", checkNoneAgain: (n) => `再点一次：${n} 项都关掉`,
+    problemPlaceholder: "写下你看到的问题，会转给指挥……",
+    ideas: (n) => `建议和以后可做的 ${n} 条`, ideasMore: (n) => `还有 ${n} 条，运行 ens unverified 查看`,
+    ideasTip: "可选的事、要等你先做决定或以后做出来才能验的事。不算等你处理。",
+    ideaTip: (task, item) => `来自 ${task}。原来没验证的是：${item}`,
     deliverable: "成果", deliverableTip: (open, time) => `打开方式：${open}\n${time} 记录`,
     ticketSystem: "工单系统", ticketSystemTip: "任务关联的工单在这个系统里。运行 ens tickets 查看工单状态和不一致的地方",
     answerElsewhere: (where) => `这个问题在 ${where}回答，答完这里自动记下`,
@@ -141,7 +157,11 @@ const STR = {
     decideLine: (name, first) => `${name} 有件事需要人来决定：${first}`,
     stallLine: (first) => `场记发现大家都停下了：${first}`,
     conductorUnread: (n, since) => `指挥 ${n} 条点名没读（${since} 起）`,
+    // 场记发现 agent 向模型服务发的请求连续失败或没有进展（model-check.json）：几位同时失败也只一行
+    modelFailing: (names, n, cause) => `${names}${n > 1 ? `等 ${n} 位` : ""} 连不上模型：${cause}`,
     conductorCtx: (pct) => `指挥的对话已到窗口的 ${pct}%，该换班了`,
+    autoShiftFailed: (pct) => `自动换班没换成，指挥的对话已到 ${pct}%`,
+    autoShiftImpossible: (pct) => `这里没法自动换班，指挥的对话已到 ${pct}%`,
     answeredLine: (q, first, asker) => `你答了 ${q}：${first}，${asker} 还没接着做`,
     answeredChat: (q, first, via, asker) => `你在对话里答了 ${q}：${first}（${via} 记下的），${asker} 还没接着做`,
     changeAnswer: "改答案", sending: "正在送出", seenFold: (n) => `看过的 ${n}`,
@@ -234,6 +254,12 @@ const STR = {
     otherOld: "换成别的程序：这位指挥是旧版 ens 开的，只能换同一个程序的新对话；下一场合奏起就能换", otherHow: "换成别的程序时，ens 结束终端里的指挥程序，在同一个终端里启动选中的程序", cancel: "取消", startShift: "开始换班", shiftSending: "正在安排换班……",
     shiftQueued: "已安排：指挥这一回合结束后换新对话", noteNone: "还没登记交接说明。换班不等它：新一班从 ens 按看板整理的摘要接着做",
     noteAt: (at, n) => `交接说明 ${at} 登记，之后看板上又有 ${n} 条帖子。换班不等它更新：之后的事新一班从看板摘要里读`, shiftFailed: (why) => `没换成：${why}`, noConductorProg: "不知道指挥用的是什么程序",
+    swarmLine: (title, n, w, posts) => `agy swarm${title ? `「${title}」` : ""} · ${n} 位成员，${w} 位在工作 · 它自己的看板 ${posts} 帖`,
+    swarmHold: (p) => `换班暂缓：指挥在带 agy swarm，换掉对话 swarm 就没人协调了。等 swarm 结束，最晚到窗口的 ${p}%`,
+    swarmOrphan: (title, n, at) => `agy swarm${title ? `「${title}」` : ""}没有协调者了：${n} 位成员还在等一段已经换掉的指挥对话，${at} 后没有动静。要停掉它们，去 agy 里结束`,
+    swarmOrphans: (k, n, at) => `${k} 个 agy swarm 没有协调者了：共 ${n} 位成员还在等已经换掉的指挥对话，${at} 后没有动静。要停掉它们，去 agy 里结束`,
+    swarmOrphanTip: (names, folder) => `还在等的成员：${names}。swarm 的文件在 ${folder}`,
+    swarmWarn: "swarm 成员直接改主目录里的文件，发版前确认", swarmTip: (names) => `直接改主目录的成员：${names}。要看细节，去指挥的终端（agy 里按 alt+s 打开 swarm 看板）`,
     leftN: (n) => `离场 ${n}`, differs: "和团队设置不同", restingMember: "歇着", noMembers: "还没有成员",
     taskCounts: (a, b, c) => [a ? `在做 ${a}` : "", b ? `待检查 ${b}` : "", `已通过 ${c}`].filter(Boolean).join(" · "), noTasksYet: "任务：还没有",
     result: "成果", howOpen: "怎么打开", hideHow: "收起",
@@ -255,15 +281,16 @@ const STR = {
     modelReading: "正在读取这个程序的模型列表…", modelNoList: "读不到这个程序的模型列表，可以直接输入模型 id", effortFixed: (x) => `由模型名决定：${x}`,
     common: "常改的", trustName: "自动信任目录", trustDesc: "成员刚启动问要不要信任工作目录时，ens 替你答「信任」",
     fastName: "快速验收要写理由", fastDesc: (n) => `指挥在 ${n} 秒内就接受一个任务时，必须写一句为什么`,
-    autoShiftName: "指挥自动换班", autoShiftOff: "（默认关）", notYet: "暂未开放",
-    autoShiftDesc: (p) => `指挥的对话到窗口的 ${p}% 时，场记安排新一班接手。先用指挥那一行的「换班」手动换，看过一两场后再开放`,
+    autoShiftName: "指挥自动换班",
+    autoShiftDesc: (p) => `指挥的对话到硬线（窗口的 ${p}%，claude 70%）时，场记请它写好交接说明，等这一回合结束自己换班，最晚 10 分钟。关掉时看板请你换班，并每隔一段时间再提醒指挥`,
     langName: "语言", langDesc: "看板和给你的报告用哪种语言", langs: { zh: "中文", en: "English" },
     advanced: "高级", changedN: (n) => n ? `· ${n} 项改过` : "", groupScribe: "场记的提醒", groupScribeDesc: "多久没动静才提醒、提醒谁", groupMembers: "成员和检查",
     opt: { stall_after: ["没人在动", "所有人都歇着多久，提醒指挥", "秒"], stopped_after: ["成员停下", "成员停下多久没发帖，提醒它", "秒"],
       stopped_report_after: ["再告诉指挥", "提醒之后还没恢复，多久告诉指挥", "秒"], conductor_work_after: ["指挥埋头太久", "指挥连续干活多久没读看板，提醒它", "秒"],
+      conductor_research_reads: ["指挥自己查", "指挥两次 ens 命令之间读或搜了多少次项目文件，提醒它交给成员", "次"],
       user_question_after: ["该问问用户：时间", "离上次问你多久，提醒指挥来问你", "小时"], user_question_posts: ["该问问用户：帖子", "或者攒了多少条帖子", "条"],
       user_question_tasks: ["该问问用户：任务", "或者验收了多少个任务", "个"], fast_accept_seconds: ["快速验收的界限", "多快接受算「快速」", "秒"],
-      shift_hard_line: ["换班硬线", "自动换班开放后生效：到这一比例时不等空闲，立刻换班", "%"],
+      shift_hard_line: ["换班硬线", "指挥的对话到这一比例时自动换班（关着时请你换班）；没改过时 claude 用 70%", "%"],
       member_limit: ["成员上限", "同时在场的成员最多几位（不含指挥）", "位"], check: ["检查命令", "验收前跑的命令", ""] },
     resetTo: (v) => `恢复 ${v}`, envSet: (name) => `由环境变量 ${name} 决定`, resetAll: "恢复默认", saveDefault: "存为以后的默认",
     settingsNote: "改了会影响指挥做法的设置时，场记会在看板上告诉指挥一句。", settingsLoading: "正在读设置……",
@@ -306,6 +333,20 @@ const STR = {
     saidTip: (time, by) => `Recorded ${time} by ${by === "user" ? "you" : by}`,
     saidAnswerTip: (q, time) => `Your answer to ${q} on the board (${time})`,
     saidMore: (n) => `${n} older entries: run ens said to see all`,
+    unverified: (n) => `${n} unverified`, unverifiedMore: (n) => `${n} more: run ens unverified`,
+    unverifiedTip: (task, reason) => `From ${task}. ${reason}`,
+    verifyYourself: (n) => `${n} item${n === 1 ? "" : "s"} for you to check yourself`, verifyShow: "Show list", verifyHide: "Hide",
+    ticketWaiting: (n, where) => `${n} question${n === 1 ? "" : "s"} waiting for you in ${where}`, ticketWaitingHint: (where) => `You can only answer this in ${where}; it leaves this list once answered`,
+    checkTip: (item, task, again) => `Not verified: ${item}. From ${task}${again ? `, again in ${again}` : ""}. Do it once, then click "Looked, fine" or "Something is wrong" to close it.`,
+    checkOpen: (x) => `Open: ${x}`, checkOpenNone: "Open: not written, and the result has no way to open it recorded",
+    checkPass: (x) => `Pass: ${x}`, checkPassNone: "Pass: not written by the conductor; do the steps above, and it passes if nothing looks wrong",
+    checkOk: "Looked, fine", checkBad: "Something is wrong", checkCancel: "Cancel", checkSending: "Recording…",
+    checkFailed: (why) => `Not recorded: ${why}. You can click again.`,
+    checkNone: "None of these need checking", checkNoneAgain: (n) => `Click again: close all ${n}`,
+    problemPlaceholder: "What did you see? It goes to the conductor…",
+    ideas: (n) => `${n} suggestion${n === 1 ? "" : "s"} and follow-up${n === 1 ? "" : "s"}`, ideasMore: (n) => `${n} more: run ens unverified`,
+    ideasTip: "Optional things, and checks that wait for your decision or for later work. Not waiting for you.",
+    ideaTip: (task, item) => `From ${task}. Not verified: ${item}`,
     deliverable: "Result", deliverableTip: (open, time) => `How to open it: ${open}\nRecorded ${time}`,
     ticketSystem: "Ticket system", ticketSystemTip: "Tasks are linked to tickets in this system. Run ens tickets to see their states and disagreements",
     answerElsewhere: (where) => `Answer this in ${where}; the answer is recorded here automatically`,
@@ -335,7 +376,10 @@ const STR = {
     decideLine: (name, first) => `${name} needs a decision: ${first}`,
     stallLine: (first) => `The Scribe found everyone stopped: ${first}`,
     conductorUnread: (n, since) => `Conductor: ${n} unread mentions (since ${since})`,
+    modelFailing: (names, n, cause) => `${names}${n > 1 ? ` and ${n - 1} more` : ""}: cannot reach the model: ${cause}`,
     conductorCtx: (pct) => `The conductor's conversation is at ${pct}% of its window: time for a shift change`,
+    autoShiftFailed: (pct) => `Automatic shift change failed; conductor at ${pct}%`,
+    autoShiftImpossible: (pct) => `No automatic shift change here; conductor at ${pct}%`,
     answeredLine: (q, first, asker) => `You answered ${q}: ${first}. ${asker === "conductor" ? "The conductor" : asker} hasn't picked it up yet.`,
     answeredChat: (q, first, via, asker) => `You answered ${q} in chat: ${first} (recorded by ${via}). ${asker === "conductor" ? "The conductor" : asker} hasn't picked it up yet.`,
     changeAnswer: "Change answer", sending: "Sending…", seenFold: (n) => `Seen · ${n}`,
@@ -428,6 +472,12 @@ const STR = {
     otherOld: "Another program: this conductor was started by an older ens, so only a new conversation of the same program is possible; ensembles started from now on can switch", otherHow: "For another program, ens ends the conductor's program in its terminal and starts the chosen one in the same terminal", cancel: "Cancel", startShift: "Start shift change", shiftSending: "Arranging the shift change…",
     shiftQueued: "Arranged: the conductor gets a new conversation after this turn", noteNone: "No handoff note recorded. The shift change does not wait for one: the next shift starts from the summary ens builds from the board",
     noteAt: (at, n) => `Handoff note recorded ${at}, ${n} ${n === 1 ? "post" : "posts"} since. The shift change does not wait for an update: the next shift reads later events in the board summary`, shiftFailed: (why) => `Not changed: ${why}`, noConductorProg: "The conductor's program is unknown",
+    swarmLine: (title, n, w, posts) => `agy swarm${title ? ` "${title}"` : ""} · ${plural(n, "member", "members")}, ${w} working · ${plural(posts, "post", "posts")} on its own board`,
+    swarmHold: (p) => `Shift change on hold: the conductor is coordinating an agy swarm, which would lose its coordinator. Waiting for the swarm to end, at most until ${p}% of the window`,
+    swarmOrphan: (title, n, at) => `agy swarm${title ? ` "${title}"` : ""} has no coordinator: ${plural(n, "member is", "members are")} still waiting for a conductor conversation that was replaced, nothing since ${at}. To stop them, end them in agy`,
+    swarmOrphans: (k, n, at) => `${k} agy swarms have no coordinator: ${plural(n, "member is", "members are")} still waiting for conductor conversations that were replaced, nothing since ${at}. To stop them, end them in agy`,
+    swarmOrphanTip: (names, folder) => `Members still waiting: ${names}. The swarm's files are in ${folder}`,
+    swarmWarn: "Swarm members edit files in the main directory directly; check before releasing", swarmTip: (names) => `Members that edit the main directory directly: ${names}. For details go to the conductor's terminal (alt+s in agy opens the swarm board)`,
     leftN: (n) => `${n} left`, differs: "Differs from the team settings", restingMember: "Resting", noMembers: "No members yet",
     taskCounts: (a, b, c) => [a ? `${a} in progress` : "", b ? `${b} to check` : "", `${c} accepted`].filter(Boolean).join(" · "), noTasksYet: "Tasks: none yet",
     result: "Result", howOpen: "How to open", hideHow: "Hide",
@@ -448,15 +498,16 @@ const STR = {
     modelReading: "Reading this program's model list…", modelNoList: "Could not read this program's model list; type a model id instead", effortFixed: (x) => `Set by the model name: ${x}`,
     common: "Common", trustName: "Trust folders automatically", trustDesc: "When a new member asks whether to trust its folder, ens answers trust for you",
     fastName: "Fast acceptance needs a reason", fastDesc: (n) => `When the conductor accepts a task within ${n} seconds, it must say why`,
-    autoShiftName: "Automatic conductor shift change", autoShiftOff: "(off by default)", notYet: "Not available yet",
-    autoShiftDesc: (p) => `When the conductor's conversation reaches ${p}% of its window, the scribe arranges the next shift. Use Shift change on the conductor row for now; this opens after one or two ensembles have been watched`,
+    autoShiftName: "Automatic conductor shift change",
+    autoShiftDesc: (p) => `At the hard line (${p}% of the window, 70% for claude) the scribe asks the conductor for its handoff note and changes the shift itself when the turn ends, within 10 minutes. When off, the board asks you, and the conductor is reminded again at growing intervals`,
     langName: "Language", langDesc: "Language of the board and the reports to you", langs: { zh: "中文", en: "English" },
     advanced: "Advanced", changedN: (n) => n ? `· ${n} changed` : "", groupScribe: "Scribe reminders", groupScribeDesc: "How long a silence lasts before a reminder, and to whom", groupMembers: "Members and checks",
     opt: { stall_after: ["Nobody moving", "How long everyone rests before the conductor is reminded", "s"], stopped_after: ["Member stopped", "How long a member stops without posting before it is reminded", "s"],
       stopped_report_after: ["Then tell the conductor", "How long after the reminder before the conductor is told", "s"], conductor_work_after: ["Conductor heads down", "How long the conductor works without reading the board before it is reminded", "s"],
+      conductor_research_reads: ["Conductor researching", "How many project file reads or searches between two ens commands before the conductor is told to hand it to a member", "reads"],
       user_question_after: ["Ask the user: time", "How long since it last asked you before the conductor is reminded to ask", "h"], user_question_posts: ["Ask the user: posts", "Or how many posts piled up", "posts"],
       user_question_tasks: ["Ask the user: tasks", "Or how many tasks were accepted", "tasks"], fast_accept_seconds: ["Fast acceptance limit", "How quick an acceptance counts as fast", "s"],
-      shift_hard_line: ["Shift change hard line", "Once automatic shift changes open: at this share the shift changes at once", "%"],
+      shift_hard_line: ["Shift change hard line", "At this share the shift changes automatically (or you are asked, when that is off); unchanged, claude uses 70%", "%"],
       member_limit: ["Member limit", "How many members can be present at once (not counting the conductor)", ""], check: ["Check command", "The command run before acceptance", ""] },
     resetTo: (v) => `Reset to ${v}`, envSet: (name) => `Set by the environment variable ${name}`, resetAll: "Reset to defaults", saveDefault: "Save as default for new ensembles",
     settingsNote: "When a change affects what the conductor should do, the scribe tells the conductor in one line on the board.", settingsLoading: "Reading the settings…",
@@ -601,9 +652,10 @@ function stripLead(text) {
 }
 
 // 场记的 [context] 提醒（src/ensemble/messages.py 的 ctx_reminder）：读出成员名、对话长度和提醒线。格式对不上时是 null，帖子照原文画。
-const CTX_ZH = /^(\S+?) 的对话已有约 (\d+) token.*?超过了 (\d+)/s;
-const CTX_EN = /^(\S+?)[’']s conversation now holds about (\d+) tokens.*?over (\d+)/s;
-const CTX_SECOND = /超过了 \d+，到了窗口的|over \d+, \d+% of its window/; // 第二道线的提醒（ctx_reminder2）在线的数值后面多这一句
+const CTX_ZH = /^(\S+?) 的对话已有约 (\d+) token.*?超过了(?:第二道线)? (\d+)/s;
+const CTX_EN = /^(\S+?)[’']s conversation now holds about (\d+) tokens.*?over (?:the second line, )?(\d+)/s;
+// 第二道线的提醒（ctx_reminder2）：现在写「超过了第二道线 N」/ "over the second line, N"；12-22 以前的帖子在线的数值后面多一句「到了窗口的 85%」
+const CTX_SECOND = /超过了第二道线 \d+|over the second line, \d+|超过了 \d+，到了窗口的|over \d+, \d+% of its window/;
 function contextNote(p) {
   const text = stripLead(p.text);
   const m = CTX_ZH.exec(text) ?? CTX_EN.exec(text);
@@ -729,6 +781,8 @@ export default class EnsembleBoard extends View {
     this.context = null; // context.json：{ limit, members: { 名字: { tokens, calls, compactions, measured_at } } }；文件不存在时是 null
     this.said = []; // said.json 的 entries：用户说过的话，只追加；旧合奏没有这个文件
     this.deliverable = null; // deliverable.json 的 current：成果在哪、怎么打开、什么状态
+    this.unverified = []; // deliverable.json 的 open_unverified：验收时留着没验证的项，成果块里列出
+    this.suggestions = []; // deliverable.json 的 suggestions：建议和以后可做的事，成果块里收成一行，不算等用户处理
     this.saidOpen = false; // 范围下面「用户说过」那一行展开了没有
     this.history = null;
     this.open = new Set(); // 展开了的帖子序号
@@ -769,6 +823,17 @@ export default class EnsembleBoard extends View {
     this.tab = "overview"; // 现在显示哪一页：overview 概览，feed 动态
     this.envLang = "en"; // 没选中合奏时用的语言：ENSEMBLE_LANG、LC_ALL、LANG（在 Herdr 的环境里读一次）
     this.showAllAttention = false;
+    this.ticketQuestions = null; // ticket-questions.json：工单系统里等用户回答、不是 ens ask 问的问题 { where, questions: [{ id, text }] }
+    this.agySwarm = null; // agy-swarm.json：场记写的、指挥对话里正在跑的 agy swarm { at, swarm: { title, members, working, posts, inherit: [名字] } }；没有时是 null
+    this.modelCheck = null; // model-check.json：场记查到模型请求失败或没有进展的 agent { failing: [{ name, terminal, kind, cause_text: { zh, en }, since }] }
+    this.ticketOpen = false; // 「N 个问题在 … 等你回答」的清单展开了没有
+    this.verifyOpen = false; // 「N 项要你亲自验证」的清单展开了没有
+    this.verifyAll = false; // 清单超过 6 项时，是否全部列出
+    this.pendingChecks = {}; // 点了「看过，没问题」「有问题」「这些都不用验证了」、还没在 deliverable.json 里看到的：{ U-n 或 "*": { how, ids } }
+    this.checkError = {};
+    this.problemFor = null; // 点了「有问题」、输入框展开在哪一项下面
+    this.checkNoneArmed = false; // 点过一次「这些都不用验证了」
+    this.ideasOpen = false; // 成果块里「建议和以后可做的」展开了没有
     this.showGone = false;
     this.showAccepted = false;
     this.showDropped = false;
@@ -799,6 +864,16 @@ export default class EnsembleBoard extends View {
       return input;
     };
     this.inputs = { zh: makeInput("zh"), en: makeInput("en") };
+    // 「有问题」的输入框：同样两种语言各一个，回车发送
+    const makeProblem = (lang) => {
+      const input = InputState.new({ placeholder: STR[lang].problemPlaceholder });
+      input.on("submit", (_e, cx) => { if (this.problemFor) this.sendCheck(this.problemFor, "problem", input.value(), cx); });
+      input.on("change", (_e, cx) => cx.notify());
+      input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+      input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+      return input;
+    };
+    this.problemInputs = { zh: makeProblem("zh"), en: makeProblem("en") };
     // 开始页的输入框：同样两种语言各一个；回车开始，Shift+回车换行
     const makeGoal = (lang) => {
       const input = TextareaState.new({ placeholder: STR[lang].startPlaceholder });
@@ -901,6 +976,10 @@ export default class EnsembleBoard extends View {
 
   get answerInput() {
     return this.inputs[this.lang];
+  }
+
+  get problemInput() {
+    return this.problemInputs[this.lang];
   }
 
   // 没有合奏可看时的语言：ENSEMBLE_LANG（zh 或 en），再看 LC_ALL、LANG 里第一个非空的（以 zh 开头用中文），都没有就是英文
@@ -1055,8 +1134,11 @@ export default class EnsembleBoard extends View {
     this.tasks = [];
     this.posts = [];
     this.context = null;
+    this.agySwarm = null;
     this.said = [];
     this.deliverable = null;
+    this.unverified = [];
+    this.suggestions = [];
     this.tune = null;
     this.history = null;
     this.selectedPost = null;
@@ -1084,6 +1166,8 @@ export default class EnsembleBoard extends View {
       this.context = snap.context ?? null;
       this.said = Array.isArray(snap.said) ? snap.said : [];
       this.deliverable = snap.deliverable ?? null;
+      this.unverified = snap.unverified ?? [];
+      this.suggestions = Array.isArray(snap.suggestions) ? snap.suggestions : [];
       this.tune = snap.tune ?? null;
       this.dataAt = snap.at ?? null;
       this.fromSnapshot = true;
@@ -1099,7 +1183,7 @@ export default class EnsembleBoard extends View {
     for (const keep of [60, 20]) {
       try {
         const posts = this.posts.slice(-keep).map((p) => ({ ...p, text: String(p.text ?? "").slice(0, 4000) }));
-        localStorage.setItem(`snapshot:${id}`, JSON.stringify({ at: this.dataAt, meta: this.meta, members: this.members, tasks: this.tasks, posts, context: this.context, said: this.said, deliverable: this.deliverable, tune: this.tune }));
+        localStorage.setItem(`snapshot:${id}`, JSON.stringify({ at: this.dataAt, meta: this.meta, members: this.members, tasks: this.tasks, posts, context: this.context, said: this.said, deliverable: this.deliverable, unverified: this.unverified, suggestions: this.suggestions, tune: this.tune }));
         return;
       } catch { /* 下一轮再说 */ }
     }
@@ -1138,12 +1222,15 @@ export default class EnsembleBoard extends View {
         this.tab = "overview";
       }
       if (!dir) { this.error = null; this.loaded = true; return; }
-      const [meta, members, tasks, context, said, deliverable, score, team] = await Promise.all([
+      const [meta, members, tasks, context, said, deliverable, score, team, ticketQs, modelQs, swarmQs] = await Promise.all([
         readTextFile(`${dir}/ensemble.json`), readTextFile(`${dir}/members.json`), readTextFile(`${dir}/tasks.json`),
         readTextFile(`${dir}/context.json`).catch(() => null), readTextFile(`${dir}/said.json`).catch(() => null),
         readTextFile(`${dir}/deliverable.json`).catch(() => null), readTextFile(`${dir}/score.json`).catch(() => null),
-        readTextFile(`${dir}/settings.json`).catch(() => null)]);
+        readTextFile(`${dir}/settings.json`).catch(() => null), readTextFile(`${dir}/ticket-questions.json`).catch(() => null), readTextFile(`${dir}/model-check.json`).catch(() => null), readTextFile(`${dir}/agy-swarm.json`).catch(() => null)]);
       this.teamSettings = team == null ? null : parseJson(team, this.teamSettings);
+      this.ticketQuestions = ticketQs == null ? null : parseJson(ticketQs, this.ticketQuestions);
+      this.modelCheck = modelQs == null ? null : parseJson(modelQs, this.modelCheck);
+      this.agySwarm = swarmQs == null ? null : parseJson(swarmQs, this.agySwarm);
       if (dir !== this.dir) return;
       if (meta == null) { // 目录没了：有快照或旧画面就继续画它，没有才算找不到
         this.missing = true;
@@ -1163,6 +1250,8 @@ export default class EnsembleBoard extends View {
       // 用户说过的话和成果：旧合奏没有这两个文件；读到半截的坏文件时留着上一次的
       this.said = said == null ? [] : parseJson(said, { entries: this.said })?.entries ?? [];
       this.deliverable = deliverable == null ? null : parseJson(deliverable, { current: this.deliverable })?.current ?? null;
+      this.unverified = deliverable == null ? [] : parseJson(deliverable, { open_unverified: this.unverified })?.open_unverified ?? [];
+      this.suggestions = deliverable == null ? [] : parseJson(deliverable, { suggestions: this.suggestions })?.suggestions ?? [];
       // 谱的音高：score.json 还没有（早先的合奏、旧版 ens）时请 ens 按记录写一份，每个目录只请一次
       this.tune = score == null ? null : parseJson(score, this.tune);
       if (score == null) this.writeScore(dir);
@@ -2191,11 +2280,24 @@ export default class EnsembleBoard extends View {
         at: parseTime(flag.unread_since), button: W.openTerminal,
         act: () => { if (dir === this.dir) this.goTerminal("conductor", boss.terminal); } });
     }
-    // 指挥的对话到了硬线：只有用户能换班（自动换班还没开放），所以放在这里，按钮就地展开换班面板。
+    // 模型请求失败或没有进展（场记每分钟查，model-check.json 的 failing）：离场的 agent 不算；按钮打开第一位的终端
+    const failing = (this.modelCheck?.failing ?? []).filter((f) => this.members[f.name] && !this.members[f.name].dismissed);
+    if (failing.length) {
+      const causes = [...new Set(failing.map((f) => f.short?.[this.lang] ?? f.short?.zh ?? ""))].filter(Boolean).join(this.lang === "zh" ? "；" : "; ");
+      const first = failing.reduce((a, f) => (f.since < a ? f.since : a), failing[0].since), lead = failing[0];
+      items.push({ id: "model-failing", text: W.modelFailing(this.whoName(lead.name), failing.length, causes), at: new Date(first * 1000), button: W.openTerminal,
+        act: () => { if (dir === this.dir && lead.terminal) this.goTerminal(lead.name, lead.terminal); } });
+    }
+    // 指挥的对话到了硬线：自动换班关着、换不了或没换成时，只有用户能换班，所以放在这里，按钮就地展开换班面板。
+    // 场记正在自动换班（ensemble.json 的 auto_shift 对的是这段对话，状态 waiting、requested、done）时不画：
+    // 那是场记自己的事，换成了动态里有一条换班帖。
     // 换了班（context.json 里指挥的旧记录被清掉）或对话压缩回线以下时，这一行自己没了。
     const ctx = boss && !boss.dismissed && boss.terminal ? this.ctxInfo("conductor") : null;
-    if (ctx && ctx.tokens >= ctx.hard) {
-      items.push({ id: "conductor-context", text: W.conductorCtx(ctx.pct), at: null, button: `${W.shiftBtn} ▾`,
+    const auto = this.meta?.auto_shift, mine = ctx && auto && auto.path === ctx.path;
+    if (ctx && ctx.tokens >= ctx.hard && !(mine && ["waiting", "requested", "done"].includes(auto.state))) {
+      const text = mine && auto.state === "failed" ? W.autoShiftFailed(ctx.pct) : mine && auto.state === "impossible"
+        ? W.autoShiftImpossible(ctx.pct) : W.conductorCtx(ctx.pct);
+      items.push({ id: "conductor-context", text, at: null, button: `${W.shiftBtn} ▾`,
         act: () => { if (dir !== this.dir) return; this.shiftAt = "attention"; this.shiftMenu = !this.shiftMenu; this.shiftNote = null; } });
     }
     for (const { name, m, st } of this.sortedMembers()) {
@@ -2206,7 +2308,149 @@ export default class EnsembleBoard extends View {
         at: since ? new Date(since) : null, button: W.openTerminal,
         act: () => { if (dir === this.dir && this.members[name]?.terminal === m.terminal) this.peek(m.terminal); } });
     }
+    // 工单系统里等你回答的问题（ticket-questions.json，场记每分钟读一次）：只列 ens 没有自己问过的，ens ask --ticket 问的有自己的卡片。
+    // 每个问题算一件；按钮展开问题清单，答要去工单系统的侧栏（这里不能答）
+    const waiting = this.ticketQuestions?.questions ?? [];
+    if (waiting.length) {
+      const where = this.ticketQuestions.where?.[this.lang] ?? this.ticketQuestions.where?.zh ?? "";
+      items.push({ id: "ticket-questions", text: W.ticketWaiting(waiting.length, where), at: parseTime(this.ticketQuestions.since ?? null), count: waiting.length,
+        button: this.ticketOpen ? W.verifyHide : W.verifyShow,
+        act: () => { if (dir === this.dir) this.ticketOpen = !this.ticketOpen; } });
+    }
+    // 验收时留给用户亲自验证的项（deliverable.json 的 open_unverified 里归用户的）：只占一行，清单点了才展开
+    // 点了按钮、还在送出的项不再算（「点了就变」）；送出失败时它回来，下面写着原因
+    const toCheck = this.userChecks().filter((x) => !this.pendingChecks?.[x.id]);
+    if (toCheck.length || (this.verifyOpen && this.userChecks().length)) {
+      const latest = toCheck.reduce((a, x) => (String(x.at ?? "") > a ? String(x.at ?? "") : a), "");
+      items.push({ id: "verify-yourself", text: W.verifyYourself(toCheck.length || this.userChecks().length), at: parseTime(latest),
+        button: this.verifyOpen ? W.verifyHide : W.verifyShow,
+        act: () => { if (dir === this.dir) this.verifyOpen = !this.verifyOpen; } });
+    }
     return items;
+  }
+
+  // 归用户的未验证项：owner 是 "user"；没有 owner 的旧项，说明里写了用户、你或请的也算（和 unverified.owner_of 一致）
+  userUnverified() {
+    const open = Array.isArray(this.unverified) ? this.unverified : [];
+    return open.filter((x) => x.owner === "user" || (!x.owner && /用户|你|请|\buser\b|\byou\b/i.test(String(x.reason ?? ""))));
+  }
+
+  // 留给用户的检查，每项一行（E-165）。同类检查（真机 iPhone……）较旧的项 ens 已经关掉（unverified.settle），
+  // 所以这里每项都是最新版本的步骤。点了「这些都不用验证了」、还在送出时一项都不列
+  userChecks() {
+    return this.pendingChecks?.["*"] ? [] : this.userUnverified();
+  }
+
+  // 一项检查给用户看的三样：打开什么（没写就用成果的打开方式）、做什么、看到什么算通过（和 unverified.check_of 一致）
+  checkOf(x) {
+    const c = x.check && typeof x.check === "object" ? x.check : { open: "", do: x.reason ?? "", pass: "" };
+    const d = this.deliverable;
+    return { open: c.open || d?.open || d?.where || "", do: c.do || x.reason || "", pass: c.pass || "" };
+  }
+
+  // 用户的三个按钮：看过，没问题（ok）、有问题（problem，带用户的话，点名转给指挥）、这些都不用验证了（all）。
+  // 和回答问题走同一条路：运行这一场的 bin/ens（ens unverified ... --user），再读一次文件看项还在不在
+  sendCheck(id, how, text, cx, dir = this.dir) {
+    text = (text ?? "").trim();
+    if (checking() || dir !== this.dir || this.fromSnapshot || this.missing || this.error || this.meta?.ended) return;
+    if (how === "problem" && !text) return;
+    const key = how === "all" ? "*" : id;
+    if (this.pendingChecks[key]) return;
+    const ids = how === "all" ? this.userUnverified().map((x) => x.id) : [id];
+    if (!ids.length) return;
+    const pending = this.pendingChecks[key] = { how, ids };
+    delete this.checkError[key];
+    if (how === "problem") { this.problemFor = null; this.problemInput.set_value(""); }
+    this.checkNoneArmed = false;
+    cx.notify();
+    const eid = dir.split("/").pop();
+    const args = how === "all" ? ["unverified", "--all", "--user", "-e", eid]
+      : ["unverified", "--user", "-e", eid, ...(how === "problem" ? [`--problem=${text}`] : []), "--", id];
+    cx.spawn(async (cx) => {
+      const message = await this.runCard(dir, args, 15000);
+      if (this.pendingChecks[key] !== pending) return;
+      await this.reload();
+      if (this.pendingChecks[key] !== pending) return;
+      delete this.pendingChecks[key];
+      if (this.dir === dir && this.userUnverified().some((x) => ids.includes(x.id))) {
+        this.checkError[key] = message || STR[this.lang].uncertain;
+        if (how === "problem") { this.problemFor = id; this.problemInput.set_value(text); }
+      }
+      cx.notify();
+    });
+  }
+
+  // 「N 个问题在 … 等你回答」展开后的清单：每个问题一行（问题正文第一行），最后一行说去哪答
+  ticketListView(t) {
+    const data = this.ticketQuestions ?? {};
+    const where = data.where?.[this.lang] ?? data.where?.zh ?? "";
+    const list = v_flex().gap(4).pl(10);
+    for (const q of (data.questions ?? []).slice(0, 6)) {
+      { const first = String(q.text ?? q.id).split("\n")[0]; list.child(div().text_size(12).text_color(t.foreground).child(first.length > 80 ? `${first.slice(0, 80)}…` : first)); }
+    }
+    return list.child(div().text_size(11.5).text_color(t.blocked).child(W.ticketWaitingHint(where)));
+  }
+
+  // 「N 项要你亲自验证」展开后的清单：每项写打开什么、做什么、看到什么算通过，下面两个按钮；最后一行「这些都不用验证了」
+  verifyListView(t) {
+    const line = (x) => String(x ?? "").replace(/\s+/g, " ");
+    const dir = this.dir;
+    const all = this.userChecks();
+    if (this.pendingChecks["*"]) return div().pl(10).text_size(12).text_color(t.muted).child(W.checkSending);
+    const shown = this.verifyAll ? all : all.slice(0, 6);
+    const btn = (id, label, solid, onClick) => div().flex().id(id).h(24).px(9).flex_none().rounded(6).items_center().text_size(12)
+      .cursor_pointer().when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium())
+      .when(!solid, (el) => el.bg(t.raised).border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => { onClick(cx); cx.notify(); }).child(label);
+    const box = v_flex().id("verify-list").gap(10).pl(10).children(shown.map((x) => {
+      const c = this.checkOf(x);
+      const again = (x.also ?? []).map((a) => a.task).join(", ");
+      const err = this.checkError[x.id];
+      const card = v_flex().id(`verify-${x.id}`).gap(3).text_size(12).tooltip(W.checkTip(line(x.item), x.task, again))
+        .child(h_flex().gap(8).items_start()
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(x.release ? `${x.id} · ${x.release}` : x.id))
+          .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(line(c.do))))
+        .child(div().text_size(11.5).text_color(t.muted).child(c.open ? W.checkOpen(line(c.open)) : W.checkOpenNone))
+        .child(div().text_size(11.5).text_color(t.muted).child(c.pass ? W.checkPass(line(c.pass)) : W.checkPassNone));
+      if (err) card.child(div().text_size(11.5).text_color(t.blocked).child(W.checkFailed(err)));
+      if (this.pendingChecks[x.id]) return card.child(div().text_size(11.5).text_color(t.muted).child(W.checkSending));
+      if (this.problemFor === x.id) {
+        const empty = !(this.problemInput.value() ?? "").trim();
+        return card.child(h_flex().gap(6).items_center().pt(2)
+          .child(div().id(`problem-box-${x.id}`).flex_1().min_w(0).h(28).px(8).flex().items_center().rounded(6).border(1)
+            .border_color(this.typing ? t.accent : t.border).bg(t.background).cursor_text()
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .child(Input.new(this.problemInput).h_full().text_size(12).text_color(t.foreground)))
+          .child(btn(`problem-send-${x.id}`, W.send, true, (cx) => { if (!empty) this.sendCheck(x.id, "problem", this.problemInput.value(), cx, dir); }))
+          .child(btn(`problem-cancel-${x.id}`, W.checkCancel, false, () => { this.problemFor = null; this.problemInput.set_value(""); })));
+      }
+      return card.child(h_flex().gap(6).items_center().flex_wrap().pt(2)
+        .child(btn(`check-ok-${x.id}`, W.checkOk, true, (cx) => this.sendCheck(x.id, "ok", "", cx, dir)))
+        .child(btn(`check-bad-${x.id}`, W.checkBad, false, () => {
+          this.problemFor = x.id;
+          this.problemInput.set_value("");
+          delete this.checkError[x.id];
+        })));
+    }));
+    if (all.length > 6) {
+      box.child(this.foldRow(t, "verify-more", this.verifyAll ? W.less : W.more(all.length - 6), this.verifyAll,
+        () => { this.verifyAll = !this.verifyAll; }));
+    }
+    // 整张清单一个按钮：点两次才关掉全部（4 秒内再点），记成用户的决定
+    const armed = this.checkNoneArmed;
+    box.child(div().id("check-none").text_size(11.5).text_color(armed ? t.blocked : t.dim).cursor_pointer()
+      .hover((st) => st.text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => {
+        if (this.checkNoneArmed) { this.sendCheck(null, "all", "", cx, dir); return; }
+        this.checkNoneArmed = true;
+        cx.timer.after(4000, (cx) => { if (this.checkNoneArmed) { this.checkNoneArmed = false; cx.notify(); } });
+        cx.notify();
+      })
+      .child(armed ? W.checkNoneAgain(all.length) : W.checkNone));
+    if (this.checkError["*"]) box.child(div().text_size(11.5).text_color(t.blocked).child(W.checkFailed(this.checkError["*"])));
+    return box;
   }
 
   // 指挥手上的事：不要求用户动手，但用户想知道看过没有。每件的 key 带上它依据的帖子序号，所以同一个任务再交一次报告就是新的一件。
@@ -2261,7 +2505,7 @@ export default class EnsembleBoard extends View {
   // 「等你处理」的件数：终端在等批准的成员加没回答的问题（和提示区里标「等你」的是同一批）
   needsCount() {
     if (this.meta?.ended) return 0;
-    return this.youItems().length + this.trustItems().length + this.questionState().open.length;
+    return this.youItems().reduce((n, it) => n + (it.count ?? 1), 0) + this.trustItems().length + this.questionState().open.length;
   }
 
   // 「只看等我处理的事」要显示的帖子：没回答的问题，和在等批准的成员最后发的那条
@@ -2417,9 +2661,13 @@ export default class EnsembleBoard extends View {
     // 「该换班了」那一行的按钮在这里就地展开换班面板（和指挥一块里的同一个面板，只画一处）
     const shiftHere = this.shiftMenu && this.shiftAt === "attention" && items.some((it) => it.id === "conductor-context");
     if (shiftHere) rows.push(this.shiftMenuView(t));
-    const total = items.length + trusts.length + cards.length;
+    const verifyHere = this.verifyOpen && shown.some((it) => it.id === "verify-yourself");
+    if (verifyHere) rows.push(this.verifyListView(t));
+    const ticketHere = this.ticketOpen && shown.some((it) => it.id === "ticket-questions");
+    if (ticketHere) rows.push(this.ticketListView(t));
+    const total = items.reduce((n, it) => n + (it.count ?? 1), 0) + trusts.length + cards.length;
     // 没有问题卡片时高度是算得出来的（26 加每行 30），写成明确值并加 transition，出现、消失、多一行少一行时下面的内容滑过去
-    const fixedH = expanded || trusts.length || shiftHere ? null : 18 + 38 * (qRows.length + shown.length) + (items.length > 4 ? 34 : 0);
+    const fixedH = expanded || trusts.length || shiftHere || verifyHere || ticketHere ? null : 18 + 38 * (qRows.length + shown.length) + (items.length > 4 ? 34 : 0);
     // 和概览的其他块同一条左边：左边一道红线标出这一块，不加底色和外框，内容最清楚但不是页面上最重的东西
     return v_flex().id("attention").flex_none().w_full().gap(8).pl(12).border_l(2).border_color(t.blocked)
       .when(fixedH != null, (el) => el.h(fixedH).overflow_hidden().transition("height", 160))
@@ -3604,6 +3852,7 @@ export default class EnsembleBoard extends View {
   // 谁在干活：指挥一行，下面成员一行小块（状态点、名字、当前任务）；离场的折成「离场 N」
   whoBlock(t) {
     const box = v_flex().gap(6).child(this.blockTitle(t, W.whoWorks)).child(this.conductorLine(t));
+    for (const row of this.swarmRows(t)) box.child(row);
     if (this.shiftMenu && this.shiftAt !== "attention") box.child(this.shiftMenuView(t));
     const present = this.sortedMembers().filter((x) => x.name !== "conductor");
     const left = Object.entries(this.members).filter(([n, m]) => n !== "conductor" && m.dismissed);
@@ -3619,6 +3868,31 @@ export default class EnsembleBoard extends View {
     box.child(chips);
     if (this.termNote) box.child(div().text_size(12).text_color(t.ansi3).child(this.termNote.text));
     return box;
+  }
+
+  // 指挥对话里正在跑的 agy swarm：一行概况，成员直接改主目录时下面一行提醒。场记至少每 30 秒写一次 agy-swarm.json，
+  // 三分钟没更新（场记没在跑）或合奏已结束就不画，不猜。没有可点的东西：细节在指挥的终端里。
+  // 换班换掉了带 swarm 的那段对话（agy-swarm.json 的 orphans，场记只列 30 分钟没动静的）：给用户一行 t.ansi3，几个都合成一行。
+  swarmRows(t) {
+    if (!this.agySwarm || this.meta?.ended || !(Date.now() / 1000 - Number(this.agySwarm.at || 0) < 180)) return [];
+    const rows = [];
+    const found = this.agySwarm.swarm;
+    if (found) {
+      const names = Array.isArray(found.inherit) ? found.inherit : [];
+      rows.push(div().id("agy-swarm").px(10).text_size(11.5).text_color(t.muted).tooltip(W.swarmTip(names.join("、") || "-"))
+        .child(W.swarmLine(String(found.title ?? ""), Number(found.members) || 0, Number(found.working) || 0, Number(found.posts) || 0)));
+      if (names.length) rows.push(div().px(10).text_size(11.5).text_color(t.ansi3).child(W.swarmWarn));
+    }
+    const lost = Array.isArray(this.agySwarm.orphans) ? this.agySwarm.orphans.filter((o) => o && typeof o === "object") : [];
+    if (lost.length) {
+      const n = lost.reduce((a, o) => a + (Number(o.members) || 0), 0);
+      const at = localClock(Math.max(...lost.map((o) => Number(o.last) || 0)));
+      const names = lost.flatMap((o) => (Array.isArray(o.names) ? o.names : [])).join("、") || "-";
+      rows.push(div().id("agy-swarm-orphan").px(10).text_size(11.5).text_color(t.ansi3)
+        .tooltip(W.swarmOrphanTip(names, lost.map((o) => String(o.folder ?? "")).join("; ")))
+        .child(lost.length === 1 ? W.swarmOrphan(String(lost[0].title ?? ""), n, at) : W.swarmOrphans(lost.length, n, at)));
+    }
+    return rows;
   }
 
   stateDot(t, st) {
@@ -3658,7 +3932,18 @@ export default class EnsembleBoard extends View {
           button("conductor-term", `${W.goTerm} ›`, (cx) => this.goTerminal("conductor", m.terminal, cx), Boolean(m.terminal) && st !== "gone"),
         ]))
       .child(div().pl(15).text_size(12).text_color(t.muted)
-        .child([what, shift].filter(Boolean).join(" · ")));
+        .child([what, shift].filter(Boolean).join(" · ")))
+      .children(this.swarmHoldRow(t));
+  }
+
+  // 自动换班在等 swarm（ensemble.json 的 auto_shift 状态 waiting、带 swarm_hold，场记写的）：指挥一行下面一句，说为什么还没换
+  swarmHoldRow(t) {
+    const auto = this.meta?.auto_shift;
+    if (this.meta?.ended || !auto || auto.state !== "waiting" || !auto.swarm_hold) return [];
+    const ctx = this.ctxInfo("conductor");
+    const cap = Number(auto.swarm_cap) || 0;
+    const pct = ctx?.win && cap ? Math.round(cap * 100 / ctx.win) : 95;
+    return [div().id("swarm-hold").pl(15).text_size(11.5).text_color(t.ansi3).child(W.swarmHold(pct))];
   }
 
   // 换班：下一班用哪个程序。「和现在一样」在最上；指挥终端是新版 ens conduct 开的（名册里有 wrapper）时，
@@ -3730,7 +4015,7 @@ export default class EnsembleBoard extends View {
     const tone = e.limit2 && tokens > e.limit2 ? "hard" : e.limit && tokens > e.limit ? "warn" : null;
     // 指挥的硬线：投递进程写的 limit_hard（窗口的 85%，claude 70%，context.py 的 conductor_lines）；旧的 context.json 没有时按同样的规则算
     const hard = Number(e.limit_hard) || Math.round(win * (e.agent === "claude" ? 0.7 : 0.85));
-    return { pct: Math.round(tokens / win * 100), tokens, win, tone, hard };
+    return { pct: Math.round(tokens / win * 100), tokens, win, tone, hard, path: e.path };
   }
 
   // 进度条加数字：条是固定宽度的轨道，里面的填充按百分比；数字在右边，也是固定宽度（右对齐，「5%」「100%」都不挪条）。
@@ -3807,12 +4092,32 @@ export default class EnsembleBoard extends View {
   // 成果：在哪、一句现状；怎么打开点了才显示
   resultBlock(t) {
     const d = this.deliverable;
-    if (!d) return null;
+    const open = Array.isArray(this.unverified) ? this.unverified : [];
+    if (!d && !open.length && !this.suggestions?.length) return null;
     const line = (x) => String(x ?? "").replace(/\s+/g, " ");
-    const box = v_flex().gap(4).child(this.blockTitle(t, W.result))
-      .child(div().text_size(12.5).truncate().tooltip(line(d.where)).child(line(d.where)));
-    if (d.state) box.child(div().text_size(12).text_color(t.muted).child(line(d.state)));
-    if (d.open) {
+    const box = v_flex().gap(4).child(this.blockTitle(t, W.result));
+    if (d) box.child(div().text_size(12.5).truncate().tooltip(line(d.where)).child(line(d.where)));
+    if (d?.state) box.child(div().text_size(12).text_color(t.muted).child(line(d.state)));
+    if (open.length) {
+      // 验收时留着没验证的项：黄色小标题，最多三行，每行一项（悬停看来自哪个任务、为什么留着）
+      box.child(div().text_size(12).text_color(t.ansi3).child(W.unverified(open.length)));
+      open.slice(0, 3).forEach((x, i) => box.child(h_flex().id(`unverified-${i}`).gap(6).text_size(12).tooltip(W.unverifiedTip(x.task, line(x.reason)))
+        .child(div().flex_none().text_color(t.dim).child(x.id))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(line(x.item)))));
+      if (open.length > 3) box.child(div().text_size(11).text_color(t.dim).child(W.unverifiedMore(open.length - 3)));
+    }
+    // 建议和以后可做的事（E-165）：不算等你处理，收成一行，点了才列出
+    const ideas = Array.isArray(this.suggestions) ? this.suggestions : [];
+    if (ideas.length) {
+      box.child(this.foldRow(t, "ideas", W.ideas(ideas.length), this.ideasOpen, () => { this.ideasOpen = !this.ideasOpen; }).tooltip(W.ideasTip));
+      if (this.ideasOpen) {
+        ideas.slice(0, 12).forEach((x) => box.child(h_flex().id(`idea-${x.id}`).gap(6).pl(16).text_size(12).tooltip(W.ideaTip(x.task, line(x.item)))
+          .child(div().flex_none().text_color(t.dim).child(x.id))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(line(x.reason)))));
+        if (ideas.length > 12) box.child(div().pl(16).text_size(11).text_color(t.dim).child(W.ideasMore(ideas.length - 12)));
+      }
+    }
+    if (d?.open) {
       box.child(div().id("how-open").text_size(12).text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((e, cx) => { this.howOpen = !this.howOpen; cx.notify(); }).child(this.howOpen ? W.hideHow : `${W.howOpen} ›`));
       if (this.howOpen) box.child(div().p(8).rounded(6).bg(t.surface).text_size(12).font_family("Menlo").child(line(d.open)));
@@ -4092,8 +4397,11 @@ export default class EnsembleBoard extends View {
     const fast = o.fast_accept_statement?.value !== false;
     sec.child(this.settingRow(t, "set-fast", W.fastName, W.fastDesc(o.fast_accept_seconds?.value ?? 120),
       this.toggle(t, "tg-fast", fast, true, (cx) => this.applySetting(cx, "option.fast_accept_statement", String(!fast))), !fast));
-    sec.child(this.settingRow(t, "set-autoshift", W.autoShiftName, W.autoShiftDesc(o.shift_line?.value ?? 60),
-      this.toggle(t, "tg-autoshift", false, false, () => {}), null, `${W.autoShiftOff} ${W.notYet}`));
+    // 自动换班（option.auto_shift，默认开）：到硬线时场记请指挥登记交接说明，在这一回合结束时自己换班。
+    const autoShift = o.auto_shift?.value !== false;
+    sec.child(this.settingRow(t, "set-autoshift", W.autoShiftName, W.autoShiftDesc(o.shift_hard_line?.value ?? 85),
+      this.toggle(t, "tg-autoshift", autoShift, true, (cx) => this.applySetting(cx, "option.auto_shift", String(!autoShift))),
+      !autoShift));
     const lang = o.lang?.value ?? this.lang;
     sec.child(this.settingRow(t, "set-lang", W.langName, W.langDesc,
       h_flex().gap(4).children(["zh", "en"].map((l) => div().flex().id(`lang-${l}`).h(24).px(8).items_center().rounded(5).text_size(12).cursor_pointer()
@@ -4133,7 +4441,7 @@ export default class EnsembleBoard extends View {
       .child(div().text_size(12).font_medium().text_color(t.muted).child(title))
       .children(desc ? [div().text_size(11).text_color(t.dim).child(desc)] : [])
       .children(NUMBER_OPTIONS.filter(([n]) => names.includes(n)).map(([n, sc]) => row(n, sc)));
-    sec.child(group(W.groupScribe, W.groupScribeDesc, ["stall_after", "stopped_after", "stopped_report_after", "conductor_work_after",
+    sec.child(group(W.groupScribe, W.groupScribeDesc, ["stall_after", "stopped_after", "stopped_report_after", "conductor_work_after", "conductor_research_reads",
       "user_question_after", "user_question_posts", "user_question_tasks", "fast_accept_seconds", "shift_hard_line"]));
     sec.child(group(W.groupMembers, "", ["member_limit", "check"]));
     return sec;
@@ -4169,6 +4477,8 @@ export default class EnsembleBoard extends View {
     if (tag === "blocked" || tag === "returned" || p.kind === "return") return null;
     if (p.agent === "conductor" && !(p.mentions ?? []).length && (!p.kind || p.kind === "scope")) return null;
     if (p.kind === "conductor_shift") return "shift";
+    // 自动换班没换成或做不到：要用户手动换班，完整显示（成功的换班帖和手动换班一样折成「指挥换班 N 次」）
+    if (p.kind === "auto_shift_failed" || p.kind === "auto_shift_impossible") return null;
     if (p.kind === "accept" || tag === "accepted" || p.kind === "land" || tag === "land") return "accepted";
     if (p.kind === "dismiss") return "left";
     if (isScribe(p.agent)) return "scribe";

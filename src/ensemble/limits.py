@@ -37,7 +37,8 @@ CAP_OTHER = 500_000  # 其他程序的第一道线最多到这个数
 
 # 内置基础值 ---------------------------------------------------------------------------------------
 #
-# 线的写法：["abs", n] 绝对 token 数；["ratio", r] 窗口的比例；["ratio", r, 上限] 比例，但不超过上限。
+# 线的写法：["abs", n] 绝对 token 数；["ratio", r] 窗口的比例；["ratio", r, 上限] 比例，但不超过上限；
+# ["abs", n, r] 绝对数，但不超过窗口的比例 r（窗口读不到时就是 n）。
 # 可靠程度都是「低到中」或更低：下面写的是依据，不是实测。
 
 
@@ -70,7 +71,10 @@ def base(program: str, window: int | None) -> tuple[list, list, str]:
         # 另有帖子抱怨自动压缩过于激进且不能调（wezzard.com/post/2026/11/making-antigravity-cli-usable-7276/）。
         # 只有一处报告，彼此还有出入。可靠程度：低。
         # 实测 agy 1.5.30 的窗口是 512000（/context 写 Auto-compact at 512.0k），两道线都低于它；线是绝对数，不随窗口变。
-        return ["abs", 120_000], ["abs", 250_000], "agy"
+        # 但 agy 有时给一段对话报 256000 的窗口（会话库 gen_metadata 字段 4；本机约 2000 段对话里有 19 段），并在约 99%
+        # 自己压缩：12-22 一位 agy 成员在 255732 token、窗口 256000 时收到第二道线提醒（「占窗口的 100%」），
+        # 下一次调用就压缩到了 18517。所以第二道线最多到窗口的 85%：512000 时还是 250000，256000 时是 217600。
+        return ["abs", 120_000], ["abs", 250_000, 0.85], "agy"
     if program == "grok":
         # 窗口的 50% 和 80%，窗口取自 grok 自己写在 signals.json 里的 contextWindowTokens（实测 grok 1.0.112 是 256000，
         # 即 128000 和 204800；不是写死的数）。没有找到社区给出的阈值；
@@ -166,7 +170,7 @@ def _tokens(spec: list | None, window: int | None) -> int | None:
     if not spec or spec == DISABLED:
         return None
     if spec[0] == "abs":
-        return spec[1]
+        return min(spec[1], int(window * spec[2])) if len(spec) > 2 and window else spec[1]
     if not window:
         return None
     n = int(window * spec[1])
@@ -206,7 +210,7 @@ def spec_text(spec: list | None) -> str:
     if spec == DISABLED:
         return msg("limit_off")
     if spec[0] == "abs":
-        return str(spec[1])
+        return str(spec[1]) + (msg("limit_abs_cap", f"{spec[2] * 100:g}") if len(spec) > 2 else "")
     text = msg("limit_ratio", f"{spec[1] * 100:g}")
     return text + (msg("limit_cap", spec[2]) if len(spec) > 2 else "")
 
@@ -239,7 +243,10 @@ def track(seen_now: dict[str, dict]) -> list[str]:
         before = old.get(key)
         if before is None:
             new[key] = {**now, "since": stamp}
-        elif (before.get("specs"), before.get("source")) != (now["specs"], now["source"]):
+        elif _same_lines(before, now):
+            if (before.get("specs"), before.get("source")) != (now["specs"], now["source"]):
+                new[key] = {**now, "since": before.get("since", stamp)}  # 只是写法变了（例如多了窗口上限的说明），不打扰
+        else:
             notes.append(msg("limits_changed", key, spec_text(before["specs"][0]), spec_text(before["specs"][1]),
                              spec_text(now["specs"][0]), spec_text(now["specs"][1]), _reason(before.get("source"), now["source"])))
             new[key] = {**now, "since": stamp}
@@ -252,6 +259,17 @@ def track(seen_now: dict[str, dict]) -> list[str]:
         except OSError:
             pass
     return notes
+
+
+def _same_lines(before: dict, now: dict) -> bool:
+    """两道线的数值和来源都没变；只有第三项（窗口上限的写法）不同时算没变。
+    12-22 一场合奏里 [limits] 写「120000 → 120000，250000 → 250000」，用户无事可做。"""
+    def core(entry):
+        return [list(spec[:2]) if spec else spec for spec in entry.get("specs") or []], entry.get("source")
+    try:
+        return core(before) == core(now)
+    except TypeError:
+        return False
 
 
 def _reason(before: str | None, now: str) -> str:

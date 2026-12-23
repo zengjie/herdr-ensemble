@@ -136,3 +136,23 @@ def test_the_usage_log_keeps_the_parser_sentence_without_values(w):
     assert "argument --since: invalid int value" in lines
     assert not any("私人" in line for line in lines)
     assert not any("私人" in json.dumps(e, ensure_ascii=False) for e in argument_errors(w))
+
+
+def test_board_tail_names_the_command_that_reads_recent_posts(w):
+    w.start()
+    code, _, err = w.ens("board", "--tail", "10")
+    assert code == 2 and "ens read --since N" in err
+    assert w.ens("board", "-n", "10")[2].count("ens read --since N") == 1
+
+
+def test_said_invalid_kind_prints_the_valid_kinds_and_an_example(w):
+    w.start()
+    code, _, err = w.ens("said", "--kind", "feedback", "quote")
+    assert code == 2 and 'ens said --kind correction "<quote>"' in err
+    assert "feedback" not in err.split("Use instruction")[1]
+
+
+def test_deliverable_status_is_an_alias_of_state(w):
+    w.start()
+    assert w.ens("deliverable", "main", "--open", "run it", "--status", "works")[0] == 0
+    assert "works" in w.ens("deliverable")[1]

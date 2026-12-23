@@ -1,0 +1,240 @@
+[
+ {
+  "text": "@conductor P1-7 有缺陷。t131 实际 data-action 为「退出受邀站点」，新 CSS 只匹配「退出受邀试玩」，退出图标计算值 none，见 .scratch/art-polish-qa/shots/390-settings2.png。请安排 ui-polish 同时匹配两种文案并通知我复测。合包时还须移除 t131 独有的 .poster button.restart-voyage 旧绝对定位，副本已按新 paper.css 移除并确认不遮挡。",
+  "defect": true
+ },
+ {
+  "text": "@conductor #61 已复测设置五图标解码成功。新增 P0-2 反例请退回 ui-polish。390×844 主线用加速过关后点挑战→每日挑战→确认开始→点前两列，顶栏「潮带 1216」「续用 295秒」「26/3952」「连击 32」并显时页面撑至 423px，连击右沿 411.55，见 .scratch/art-polish-qa/shots/390-overflow.png。320 双行正常。请扩大双行样式适用宽度或按内容适配。我保留该局复测。",
+  "defect": true
+ },
+ {
+  "text": "@conductor 134 项测试通过。两宽实拍 3104 板 333、3101 门 5 和 10/11 灰阶，320 已拍到最后一件送达后正在确认，下方七个交货口仍可见。主线 3105 关均无隐藏砖，当前每日 200077 模拟至 2354 件未揭已失败，将用 T-038 对应真实 810006 关卡做本机 WebGL 每日挑战夹具，明确区分两版。",
+  "defect": true
+ },
+ {
+  "text": "四票已补证但整体验收仍开放。320 全景每格约 5 像素，放大可辨 10/11，重叠仍可能挡脚标。当前每日 200077 模拟取 2354 后失败，揭示实拍仅 T-038 对应 810006 每日索引夹具。UX 196 项覆盖无缺行，未验证返回 1，未做真机、真人或原速等价。",
+  "defect": true
+ },
+ {
+  "text": "工头 7 项用 ship-live/foreman/public，截图包工头源码一致性未过。旧 actors 另 4 例失败，两份归档缺 paint.mjs。重叠仍可遮远鞋，原速、真机、真人未验证。请统一更新 tracker 和差异清单，并在移除工作树前取走 .scratch/art-imp-shape-qa/evidence.zip（5.9 MB 超附件上限，附精选）。",
+  "defect": true
+ },
+ {
+  "text": "@conductor [done] 可合入复验记录，T-144 不通过。\n320胜/390胜/320败/390败 P50 均 8.3、P95 均 9.2、P99 9.3/9.3/9.4/9.3、最大 9.4/16.9/17.3/17ms，正常运行 WebGL 错误 0。保留 10/10、动作渲染 26/26，浏览器与服务已关。",
+  "defect": true
+ },
+ {
+  "text": "@conductor E-25 继续验收已合入的 e04a4714。390 局内已复现不同队牌共用火焰轮廓，与 #234 相符。该版外形对应项不通过，E-26 合入后需要重新跑双宽，不沿用本次结论。",
+  "defect": true
+ },
+ {
+  "text": "注意裸 harbor 缺 footing.mjs，旧号首开失败，WebGL 合版继续未再收费。旧号由 HTTP 准备。旧末关丢回执补丁单测，浏览器未跑 5–7 全程、真机真人、原速难度或线上。UX 均未完整验证。请合并后与槽位改动重跑 scale，更新 tracker 与差异清单。",
+  "defect": true
+ },
+ {
+  "text": "@conductor 已接通 v4 本地 API 并从正常入口保存盘面，P0 已复现：320×568 首页「从头重开本关」矩形 y=466–510，底栏按钮 y=492–536，直接压住挑战、角色、港口；375×667 和 390×844 也发生重叠。附件为 320 截图；现继续检查局内与其他页面。",
+  "defect": true
+ },
+ {
+  "text": "@conductor [blocked] v4 接口已解阻并复现 P0，定位见 #499、#501；第 5 关初始三尺寸结果见 #500。附件更新了部分报告与截图。全页面、全状态的碰撞扫描及逐图复核仍未完成，不能将 E-57 标记完成；请安排接续未覆盖的第 4 关、7 槽、结算、复活及各子页。测试空间和临时服务已关闭。",
+  "defect": true
+ },
+ {
+  "text": "@conductor 线上 3105-28 第5关 421/1976 两次复现 #890 修前循环。另发现 P0，放弃后重进同样判败，显示一键复活 · 金币 ∞ 免扣，点两次均返回未生效 / 当前非无限金币模式，/main-api/tools 均 200，仍五槽 lost。请立即排查复活支付模式。",
+  "defect": true
+ },
+ {
+  "text": "@conductor [done] 只读 QA，无需合入，3105-28 有两处 P0，建议修后复验。\nP0 第 5 关 421/1976 免费重开循环两次，复活提示非无限金币两次，详见 #899。P1 分享卡生成及返回异常待复核。P2 每日 /level/200077 404 后 bin 200，收藏超时重试恢复，切关长加载。未验证复活后派队、拖动位移、授权周榜、真机与修复版。",
+  "defect": true
+ },
+ {
+  "text": "- 需关注事项与工单状态建议：建议 `T-208` 保持 `in-progress`（待其余人格盲测与交叉审计报告汇总后转 `in-review`）；建议重点排查前 8 拍（教学/首页）无声、进第 1 关白屏超 1 秒与 `×3加速` 弹“确认中”黑罩半秒、窄交货口多队叠压与纸面漂浮双点残影、右下工头红圈裁切，以及“0号/2号”编号外露、金币模式“真”字压球、声音子菜单返回钮与开关撞脸。",
+  "defect": true
+ },
+ {
+  "text": "2. 定帧逐张实看（#1176 全部 38 张 `final*.png` + 独立沙盒抓拍帧）：未通过——至少 11 张定帧出现 2～3 倍身长的撑杆长腿或半空横向大劈叉蜘蛛腿（触犯 #9、#12、#17 红线），跨侧短程呈「先竖直冻住 X 再 3 帧猛甩 6.5 格」的直角瞬移感，底角搬空后同侧去程仍折返屏幕正中，第 5 槽起跳与右下工头贴脸重叠。\n3. 真实混音实听（独立 `ego-browser` 沙盒实录 + Chromium `OfflineAudioContext` 原代码混音渲染 `.wav` 亲耳试听，覆盖五槽单听与叠 `bgm-main` / `sfx-land` / `sfx-peel` / `sfx-deliver` 合奏）：未通过——`dispatched` 落在 220–370 Hz 低中频单振荡器 65–80ms 直切，单听是沉闷低频电子「噗噗」声而非木琴/卡林巴轻拨，混入底乐后大半被伴奏中低频盖住，且第 3 槽 `C#4`（277 Hz）与底乐（D/G 自然大调体系）及 `sfx-deliver`（C5 五声音阶 C-D-E-G-A）存在明显半音打架。\n1. [P0 · 红线阻断] 多帧出现 2～3 倍身长「撑杆长腿」与半空横向大劈叉蜘蛛腿\n2. [P0 · 动作节奏与格调] 跨侧短程先原地竖直冻住 X 再 3 帧猛甩 200px，呈生硬直角折线",
+  "defect": true
+ },
+ {
+  "text": "@conductor [done] PASS（3105-35 线上多模态与架构审阅通过，无需回滚；附 3 条次级非阻断观察）\n   - 第 1 关「墨镜小鬼」实玩：物理缓冲 `1134×1097`（`gl.drawingBufferWidth/Height` 一致，`logical` `992×960`，CSS `378×488.07`），`gl.getError() === 0`，零控制台报错；点第 1 列队首送达 `17/451`，提取 `900ms`/`1950ms` 原始 1134×1097 帧做 4× 最近邻放大亲眼确认：大角度旋转举起红砖黑框/白边与空跑小鬼绒尖均平滑锐利、无毛边锯齿；3s rAF `P50 8.4ms`（后台 tab 偶发节流 `P95 100ms`）。\n次级非阻断观察（不阻断 Spec 31）：\n- 顺带观察到线上点击「玩法 → 三关练习」报 `ReferenceError: choose is not defined`（历史遗留：`mainline/pages.mjs` 移除 `enterLibrary` 后 `practice/index.mjs` 注入的 `import {choose}` 锚点失效，与 Spec 31 无关，建议单独立票或清理入口）。",
+  "defect": true
+ },
+ {
+  "text": "@conductor [done] 结论：FAIL（线上 3105-37 正常入口「玩法教学 → 三关练习」触发阻断报错 `choose is not defined`；但 T-221 解析胶囊着色器画质、主线密集同屏流畅度与第 2→3 关热切关均 PASS）。无代码改动，无需合入。\n- 线上版本与环境：独立 `ego-browser` 任务空间（未碰 `(user)` 标签页，审阅后已关闭），390×844 DPR 3（物理像素 1170×2532，WebGL2 缓冲 1134×1234/1247），`/service.js` 确认为 `harbor-main-webgl-3105-37`，`/render/imp-shader.mjs` 含解析胶囊实现。主线第 2 关、第 3 关及 `/try/` 全程 `gl.getError() === 0`，零控制台报错、零页面未捕获异常。\n需注意与缺陷：\n- [阻断/FAIL] 首页 → 点「玩法」(`玩法教学`) → 点「三关练习 ❯」立即落入兜底错误屏，报 `暂时无法继续` / `choose is not defined`；只读定位 `app/encore/ship/front/practice/index.mjs:53` 注入 `()=>choose(show,lesson[1])` 但运行上下文缺少 `choose` 定义/导入，建议建票修复并随下版上线。\n- 主线第 1 关新号首通流程（受三关练习 choose is not defined 阻断且保留现有浏览器存档未清空账号）",
+  "defect": true
+ },
+ {
+  "text": "   - **明确 Bug（`imp-shader.mjs:318`）**：`elbow` 偏移写死 `side * bend.z` 漏乘 `cos(yaw)`（未用 `across.x`），背面 `cos(π)=-1` 导致**双肘向内夹背交叉**（尖刺 `bend.z=0.66` 与双角最明显）；手套朝向同理未随背面翻转。",
+  "defect": true
+ },
+ {
+  "text": "  - `PYTHON=/tmp/game-gateway-venv/bin/python3 node app/encore/ship/build.mjs --integrated-release`：115 项产物 0 报错构建通过；`node --test app/encore/ship/build.test.mjs` 10/11 通过（唯一失败为 E-78 换关后 `build.test.mjs:103` 旧关总件数断言，非本任务改动引起）。\n  - `app/encore/gl/showmanship.mjs`：新增纯状态机与 WebGL 绘制模块，包含 ① `computePeelCurl`/`drawPeelCurl`（`picked` 后 ~90ms 沿离开方向反卷一角露月牙白胶底并弹性弹平，非刚取砖/减动零卷边）、② `createJournalSpine`/`drawJournalSpine`（原 7 口坐标内零增高和纸胶带手账书脊，≤100ms 轻抿回弹且同帧合并，每口堆叠最近 5 色侧切毛边）、③A `createSlackTracker`（到位且 `count>0` 连续 ≥1000ms 进入 4 性格摸鱼，真派工瞬间立正回弹，离槽/失败立即停）、③B `createComboMisprintTracker`（仅真实上穿 100/200 触发，读档初始化当前值不补演）。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "@conductor 基线 e70d66fc 和改后均有同样 6 项失败，motion 4 项、personality 首关预期帧与现状不符、render 测试未映射 particles.mjs。行为保留 10/10。请协调独立处理测试基线，我继续浏览器验收。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "Node 26 构建成功，行为保留哈希 10/10。指定三组基线与本票均 9/15，临时叠加 #725 后 20/25，剩 motion 4 项、personality 1 项基线失败。ego-browser 390×844 正常教学首队第 33、48 帧从槽一跃出；仅点击时读取一次来源卡位置，动画帧零读取。减动模式 55 帧派工无飞牌、回弹或跃出。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "@conductor [blocked] 全量发现 66 个 app 测试文件，集成构建通过，但既有测试至少 14 项失败。gl/qa/lift-base 及 draft 缺 paint.mjs，actors/stride 旧输入 game.take 断言失败，gl/motion 也报错。#919 禁改业务且要求全绿，需你裁定是否改为仅对 app/encore/ship、app/manual、gl/particles 与 showmanship、preservation 强制全绿，其余旧测试单独报告。未获裁定前保留全量失败退出。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "@conductor [blocked] #930 列出的 ship 和 manual 内也有 20 个既有失败文件。初跑总计 337/423，86 失败。7 个缺未入库的旧构建产物，另有旧 DOM 桩缺 toggleAttribute、旧断言不匹配等。建议只将这 20 个文件按精确路径列为历史失败并打印，--all-legacy 时强制执行，新增文件默认强制跑。请裁定。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "#951 全量验证、--skip-build、ship-release --dry-run 各 287/287，preservation 单跑 10/10，两项契约与 git diff --check 通过。3105-29 只读 10 项均 200。模拟验证两模式三步失败即停、9999/10001ms 有无按钮对照。\nT-199 修复预览错址、收藏 5 秒超时后退避一次、加载 8 秒恢复。冒烟覆盖每日预览与港口收藏、HTTP 错误、长加载。复跑 33 个旧文件 58 通过 86 失败，改用集成包恢复系统页 4 项，余 13 个旧样机可归档、5 个缺夹具、14 个需更新模拟环境或断言，详 tools/verify-release.mjs 与附件。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "待办：由宿主部署 3105-30，并复核 390×844 实拍。本票未部署、未推送。发布命令按现有配置排除了 32 个历史失败测试文件。",
+  "defect": true,
+  "kind": "failing tests"
+ },
+ {
+  "text": "@conductor [blocked] 尚不能交付全站体检：隔离空间与本地静态服务已建并清理；390×844 从首页进入时模块加载失败，静态服务对 core/level.ts 的 MIME 类型不适合浏览器模块，且尚未接入模拟 API，因此没有完成页面几何检测、截图复核或缺陷清单。请提供现成的 v4 本地模拟服务启动方法或安排接续；不要将 E-57 标为完成。未改产品代码，未触碰用户标签页。",
+  "defect": false,
+  "note": "known false hit: a setup failure in the member's own local server, not in the product"
+ },
+ {
+  "text": "Node 26 集成构建、3105 打包 dry-run 通过，build.test.mjs 和 preservation.test.mjs 共 24/24 通过。ego-browser 本地隔离服务实际派完第 1 关 20 队，刷新时账号、目录、航次各注入两次 Load failed 后恢复胜利页，点下一关进入第 2 关。第 2～8 关用本地 finish(true) 触发结算，修复后连续从 3 切到 8，刷新第 8 关、装饰异常回首页到第 9 关均通过。附件 evidence.zip 含 won.png、restored.png、next.png、stage6.png、stage8reload.png、fallback.png、homeFallback.png、tests.log 和 server.log。已关闭独立空间。\n建议回填 E-95：四按钮来自启动失败，原代码无重试且把所有 TypeError 误报断网。启动三项读取仅网络异常退避 300/800ms，保留原栈；旧页保存绑定原航次，防止 pagehide 写入下一局；装饰异常恢复基础操作；改读正式目录 bricks，修复第 6/7 关错数与第 8 关起空数，实测第 6 关 1976、第 8 关 2014。未改核心与 tracker。",
+  "defect": false,
+  "note": "known false hit: describes the fix it made"
+ },
+ {
+  "text": "@conductor #802 另需同步 gl/showmanship.test.mjs 的旧版 90ms 断言。当前 32/34，仅此两处旧版断言失败。请确认本轮本地正常入口构建命令。",
+  "defect": false,
+  "note": "known false hit: its own work in progress: two stale assertions it is about to update"
+ },
+ {
+  "text": "T-215 重排角标显示「限1次」，另一种道具最多保留一次待发，报错、中断、弹窗或对局结束时取消。T-216 金币和救场券文案按段换行，单个扩槽按钮与「声音与故事」分别占整行。",
+  "defect": false
+ },
+ {
+  "text": "点了“开始第1关”之后突然像整个网页重开了一样，先闪了个大封面，接着冷不丁蹦出个灰底框写着“正在核对航次、搬运已暂停”，那一秒真给我看懵了，还以为网络卡死了（而且教学关右上角那个“跳过教学”连砖都拔光了还一直挂在那儿）。",
+  "defect": true,
+  "note": "known miss: a playtest persona describes a wrong behaviour in prose"
+ },
+ {
+  "text": "1. **长按查色“真算力、假高亮”，再加满屏程序员 `0号/10号` 裸奔（扣 15 分）**：长按红 23 时提示条写得明明白白叫 `0 号 · 可取货物高亮`，结果盘面上把鼻子中央、镜框里头四面堵死的死红砖跟外圈活红砖用**一模一样的亮度**全亮出来了！长按黄 22 虽然字面上算出了 `2 号 · 预计还差 9 件`，但盘面上依然分不清哪 13 块是现在能搬的、哪 31 块是被红砖卡死的。策略玩家长按就是为了肉眼点清拆哪层能救活哪槽，你把死砖混进“可取货物高亮”纯属误导算牌！而且从教学关 `点 0 号 12 ...` 到正式关 `0号/1号/2号/5号/10号`，谁家正式游戏让玩家背调色板数组下标？",
+  "defect": true,
+  "note": "known miss: a playtest persona describes a wrong behaviour in prose"
+ },
+ {
+  "text": "完整 evidence.zip 为 6.8MB，请在移除 worktree 前把 .scratch/art-access-qa/evidence.zip 复制到主目录同位置。320 败局峰值 9 人可信隐藏 858ms，首绘步号未变。390 败局和两条胜路没有可信隐藏，胜路按点低于峰值。未验证冻结阈值、同关原速、真机及真人，T-113 未解锁。#130 属于另报的渲染中断缺陷，请按 #126 推进。\n港口直接标出本局新增层及结算时的周贡献，跨栋时标出旧栋竣工与新栋起始层。失败结算明确保留的是主线解锁进度。三张工单已补证。",
+  "defect": true,
+  "note": "known miss: points to a defect reported in another post"
+ },
+ {
+  "text": "    - 落袋微粒与腾槽微爆（`.scratch/wave2-qa/vfx-particles.png`）：已送 50/451 密集搬运 + 第 4 槽腾空瞬间，活跃粒子 15 颗（峰值 44 <= 180，已累计发射 210，零泄漏），深墨描边贴纸碎屑清晰可见且不遮挡队首数字与槽位余量，WebGL 错误码为 0。\n    - 场内一键大招狂潮演出（`.scratch/wave2-qa/vfx-fever.png`）：真实打满 200/200 后右下角 `.foreman-skill-fab.ready` 出现呼吸脉冲与首次引导标，单点即刻释放且 `dialogOpen: false`（不暂停不弹窗），`#viewport[data-fever=\"1\"]` 暖金流光框 + 吹哨脉冲环 + 20+ 加速小鬼星芒粒子（78 颗活跃 <= 180）+ 右下角「10s 狂潮」倒计时弧同屏清晰可读，WebGL 错误码为 0。\n  - 既有 `app/encore/ship/render/foreman.test.mjs:182` 存在一条前序 T-183 查色 alpha 调整（`0.42` vs 旧断言 `0.28`）导致的旧失败，与本任务无关，本任务新增的 T-185 节流/减动断言（L140-150）均已通过。",
+  "defect": true,
+  "note": "known miss: an old failing assertion, called 旧失败"
+ },
+ {
+  "text": "#61 五图解码成功，#65 每日同局重进派前两列，连击38、31/3952时页面宽390与320，右沿379与311。保留10/10、工头7/7、文件2794/2794。未见404或采样控制台报错。空间、服务和临时数据已清理。",
+  "defect": false
+ },
+ {
+  "text": "检查通过：行为保留 10/10、主线渲染 6/6、WebGL 与动作 10/10。ego-browser 从调参页入口验证 390 像素预览、暂停后拖动鞋尺寸使两块 WebGL 画布实际像素变化、四个场景、单步与倍速控件、复制 14 项合法 JSON，页面错误 0。截图 .scratch/art-imp-tuner-qa/tuner.png，浏览器空间和临时服务已关闭。",
+  "defect": false
+ },
+ {
+  "text": "Node 26 共 35/35（行为保留 10、gl 10、主线渲染 8、工头 7 用主工作区现有 FOREMAN_PUBLIC）。ego-browser 独立调参页读 E-19 实图，M3 Max WebGL2 两画布零错误，13 件逐格读回均非空。队色 #2080f0 对 R 满亮、G 半亮、B 保色、半透明分别读回 [32,128,240,255] [16,64,120,255] [255,237,190,255] [16,64,120,128]，绕轴缩宽一半后两侧透明。",
+  "defect": false
+ },
+ {
+  "text": "390×844 与 320×568 分别从独立回环邀请、建号、首页进入晨光岛，实拍开局、空跑、持砖回程、查色及五槽交付至 74/451、75/451。两宽局内 WebGL 码 0、无 404、受邀后无控制台错误（匿名邀请根文档预期 401）；构建 89 项通过逐字节检查，保留 10/10、渲染 8/8、上下文 7/7。",
+  "defect": false
+ },
+ {
+  "text": "实测构建基于 d1021a6a。320×568、390×844 受邀入口均通过 WebGL2 创建失败、局内上下文丢失及手动恢复检查；晨光岛首队各送 28，余 19 队后 451/451，刷新保留第 2 关及灯塔第 3 层。保留 10/10、上下文 7/7、系统卡 4/4、构建 8/8；两个构建 --check 通过。已关闭独立浏览器空间和临时服务。\n启动失败时隐藏棋盘、聚焦贴纸恢复页并保留一个重试入口；局内中断明确说明暂停，浏览器恢复后须手动继续。按六个维度补齐双宽截图、事件与回执定位。",
+  "defect": false
+ },
+ {
+  "text": "  - **版本与首页（390×844 mobile）**：`/service.js` 确认为 `3105-13`；首页无横向/纵向溢出（`390×844`），主视觉 `home.webp` 渲染 `437×491`（原图 `900×1800`）无异常放大；全程 `window.onerror / unhandledrejection / console.error` 均为 `0`，完局 JS Heap `8.95 MB / 43.18 MB`。\n    - 满槽与恢复：5 槽全满后点队首触发明确拒绝（`press.full=true`，提示「槽位已满，无法派队」），`taken` 保持 `5→5` 无误派；等待 `1,335 ms` 自然腾出 1 槽后，新点 `14.4 ms` 成功入槽恢复，无卡死。\n  - **规则与反例核对**：候补第 1 排点击不误派（`taken 0→0`，仅触发查色）；线上部署 `/manual/app.mjs` 与 `/manual/game.mjs` 逐行核验隐藏队在 `t.hidden` 期间不通过 DOM/ARIA/CSS/连绳/提示泄露色号或人数，且 `frame >= ready[c]` 前禁止揭开与派工；每日挑战（潮带 1217，3952 块）开局可正常进入并推进无报错。",
+  "defect": false
+ },
+ {
+  "text": "- 校验结果：`python3` 全量校验通过——共核对 193 张开发工单（`T-001`–`T-193` 连续无重号、无缺号）、3 份新 Spec（21–23）、15 张新工单（`T-179`–`T-193`）、9 张已决单（`033`–`041`）及 360 条相对链接：0 报错、0 重号、0 断链、tracker 头部与既有 `T-172` / `Spec 20` 严格一致（`Type: Spec` + `Label: ready-for-agent`；工单 `ID: T-xxx` + `Type: Ticket`）。\n| **Spec 21** 首屏零门槛接入、漏斗埋点与大图操控手感 | **T-179** | 首屏 0 秒静默建号与异常降级 | 033（选项 A） | None |",
+  "defect": false
+ },
+ {
+  "text": "@conductor [done] Spec 21 的 T-179（首屏 0 秒静默建号与异常降级）与 T-180（启动直进 30 秒微型 FTUE、手指聚焦动效与完局直通第 1 关）已完成，可合入。\n    - 390×844 冷启动 0 点击静默建号直进原创微型教学关（86 块、3 色、3 列），导航到可交互耗时 `189 ms`，控制台 0 报错\n  - `app/manual/main.mjs`：新增基于 `navigator.locks('harbor.signup')` 阻塞复用锁 + `signup.proof` 幂等键的 `silentSignup()`；`boot()` 无 `uid` 且无历史账号时展示极简品牌过渡态并静默建号，失败降级为「重试 / 已有账号」恢复卡片，410 过期支持安全结束恢复；新号未完成引导 1 且本会话未跳过时绕过大厅直接 `teach(1)`（失败兜底 `home()`）；教学关右上角挂载 `#skip-guide`「跳过教学」；`completeGuide()` 上报 `10012/10014` 并 `refresh()`，新号主按钮直通第 1 关（`harborNext` 绕过大厅）、次按钮回首页",
+  "defect": false
+ },
+ {
+  "text": "  - `node --test app/manual/golden-five.test.mjs app/manual/catalog.test.mjs app/manual/ftue.test.mjs app/manual/redraw.test.mjs design/visual/harbor-concept/preservation.test.mjs`：62/62 全绿（0 失败）",
+  "defect": false
+ },
+ {
+  "text": "  - `node --test app/encore/ship/edge/worker.test.mjs app/manual/telemetry.test.mjs app/encore/ship/front/try/try.test.mjs app/encore/ship/build.test.mjs`：**24/24 全绿**（0 失败）\n    - 360×800 与 430×932 双视口：`/try/1..3` 首屏可交互耗时 183–261ms（< 2.5s），WebGL Error 均为 `0`，控制台 0 报错，横向溢出为否\n    - `POST /t` 埋点拦截：`hook1`、`hook2`、`hook3` 均完整上报 `app_open`/`webgl_ready`/`level_start`/`first_input`/`slot_pressure`/`ops_batch`/`level_end`，点击 CTA 无报错跳转 `/?creative_id=hook1&utm_source=ua_capture` 并上报 `retry_or_next(cta_main)`",
+  "defect": false
+ },
+ {
+  "text": "  - `app/manual/main.mjs`：`checkRound(r)` 在 `!state.active` 时同步清理 `round` 与 `board`，若 `state.passed == null`（已过期）则静默回首页（启动/首页态直接 `home()`，局内态 `reload()` 清场），不再弹出「航次已过期」阻断卡片；仅在 `state.passed != null` 时保留「航次已结算」提示。",
+  "defect": false
+ },
+ {
+  "text": "    - `node --test design/visual/harbor-concept/preservation.test.mjs app/manual/redraw.test.mjs app/manual/ergonomics.test.mjs app/encore/gl/particles.test.mjs app/encore/gl/showmanship.test.mjs app/encore/gl/gpu.test.mjs app/core/navigation.test.ts app/core/dispatch.test.ts app/core/board.test.ts`：`77 pass / 0 fail`；`preservation.test.mjs` 6 关哈希与 10 项测试一字不差。",
+  "defect": false
+ },
+ {
+  "text": "Node 26 integrated-release 构建 126 文件 9422193d，build 15/15，audio 16/16，preservation 10/10 哈希一致。ego-browser 390×844 正常首页→第一关→第一列搬运→暂停关四项声音→继续选第二列，首绘 56ms 早于音频请求，10 个 MP3 全部 200，观察到循环、选队、搬运爬音、暂停停止及静音后无新采样，无 console.error 或未捕获异常。独立空间与服务已关闭。",
+  "defect": false
+ },
+ {
+  "text": "反例：frame50-0.jpg、frame100-0.jpg、pulse.png 能看清粉紫框；sail.png 第3槽有细绿环。抽帧不能证明真人能察觉130/150ms、1/9概率、真机流畅度。未独立核实部署号、未清缓存测冷启动。未复现切关失败。",
+  "defect": false
+ },
+ {
+  "text": "2. P1 批首点、落槽、腾槽，联队留到 L3–4。取消独立开场，首帧能点。用概念评审中同色两队相隔五帧腾槽的反例，旧提示不能盖新队数字。P4 提到第二，满槽仍在搬就显示哪队有进展，确认卡死后才给救场。扣费前画清五槽扩一槽与七槽退三队的差别、成本和免费重开，恢复后标实际新位置。砍提前红边。按真卡死局统计救场后继续操作、重开和退出，券、金币、无限模式分开，花金币不能算付费。若初期很少卡死而大招高频，P3 可前移。\n4. 理念 2、3、4 直接批，保留测试只证基线。理念 1 改成“点队揭一片，过关收一张”，理念 5 分开记录自动验证和真人理解。P3 并入 036，只补大招起止辨认，砍断连叹气、节拍摆动和跟头倒计时，避免误读成限时失败。P2 等首个机关关出现误读再做，先标出解锁后哪里能拿，砍固定时长飞钥匙，不能让路已通而画面还锁着。",
+  "defect": false
+ },
+ {
+  "text": "注意 #918 指定列序四次越过 421 仍在搬运，原数值未复现。第 1 关胜利晒卡进入「分享中…」可回首页，未等到该关预览；第 2 关确认生成后预览且按钮恢复。采集到的 console、异常与网络事件无脚本错误、4xx/5xx 或请求失败，轮间与复活当轮事件未完整留存。未外发，未测真机真人。",
+  "defect": false
+ },
+ {
+  "text": "node tools/verify-release.mjs 281/281，两项契约通过，preservation 单跑 10/10，git diff --check 通过。ego-browser 独立页 390×844 DPR2 五页实拍见附件 verify.png，页面宽 390，底栏完整、文字未截断，复拍未见 JS 异常。系统减动与 body.low-motion 下动画名均为 none，点最新详情返回后角标归零。\n本地集成包 + Harbor 隔离库预置第 1 关已通关，由首页进图鉴，第 2 关暂停确认放弃触发失败结算。未实跑胜利海报路径、自然判败、真机及线上，合并后请复核 3105-30。\n首页、挑战、角色、收藏和失败结算沿用现有插画，统一暖纸纹、硬投影和标题胶带。切页及弹窗仅 transform/opacity 160ms；最新未读贴纸显示新收进标签及金边，保留其余未读红点。新增跨页、已读、零通关单测。",
+  "defect": false
+ },
+ {
+  "text": "  - `node tools/sensory-probe.mjs --audio`：退出码 0；`driftSeconds: 0`（`bgm-main`/`bgm-hype` 均为 36.92s），`peelMinusDeliverDb: -4.3`，`errors: []`。",
+  "defect": false
+ },
+ {
+  "text": "3. `node tools/sensory-probe.mjs --audio` 退出码 0（6 条音轨响度与节拍漂移 `driftSeconds: 0`、`peelMinusDeliverDb: -4.3`、`errors: []`）；",
+  "defect": false
+ },
+ {
+  "text": "线上构建含上述组件；Service Worker 网络优先、失败读缓存（线上 public/service.js:67-80）；设置可保存离线资源，仅续玩已保存同版主线，缺缓存有提示，离线结算待联网（线上 public/manual/main.mjs:362-415、436、904）。等待更新时提示关闭其他页面并联网重开（同文件:379）；不能据此认定有主动升级提示。",
+  "defect": false
+ },
+ {
+  "text": "@conductor [done] 可供立项；无提交，只读诊断。未实测耗时，不能断言白屏、黑屏或音频必断。以下行号均指部署目录 .scratch/ship-live/current-3105-v4/public。\\n技术：main.mjs:1011 下一关调用 start；745-788 依次占用跨页锁、刷新账号、下载并校验地图、查询队长、创建本地航次、开局 RPC；809-813 因旧棋盘仍显示而 reload，1126 自动再次 start，因此切关仍整页重载并再次检查航次。教学仅在 930-944 预取首关地图，点击后才开局；主线结算 984-1006 没预取或预开下一关。首页进关走 start；盘面显示时重开也走同一 reload 分支，首页续局另有状态校验。更新待应用、状态异常也有重载分支。\\n重载后 app.mjs:19-20、805-809 重新初始化；render/inde\n- 同页切换实现及异常恢复",
+  "defect": false
+ },
+ {
+  "text": "@conductor [checkpoint] 可合入，7448cdc3。最终版 390×844 连通 451/451、411/411 到第三关 0/676，WebGL 错误码 0、无 console.error，始终一个音频上下文、2 次着色器编译、9 次位图创建。第三关第 12 张截图工具超时，前 11 张完整记录切关，重试成功；未验真机。附件含两段转场视频、原帧、请求与计时、全量验证日志，详见 evidence/README.md。",
+  "defect": false
+ },
+ {
+  "text": "1. 可合入/上线状态：已上线 3105-36，本次审阅为只读复核，结论 PASS，无阻塞性缺陷。\n   - 代码与架构边界：app/core/ 零改动（16 改动文件均在 app/manual/ 与 app/encore/ship/）。mountBoard() 通过 AbortController 统一清理事件监听与动态 SVG 绳层，卸载 RAF、MutationObserver、ResizeObserver、手势/误印定时器及旧局 DOM/canvas 缓存键；render/index.mjs 经 sharedGPU 复用 WebGL2 上下文并在切关时 detachLevel 清理 resize 与 pulse；audio.mjs 在胜负态将主轨淡降至 0.45× 并在 attach() 经 endEncore() + stop(undefined, true) 复用 AudioContext 与主轨；main.mjs 以 playingBoard===game && !ui.s\n   - 作者录像与关键帧（亲眼审看 #1265 附件 transition.mp4、pair.mp4、final.jpg、pair.jpg）：和纸从右滑入盖住结算页、中央显示倾斜小鬼印章、向左揭页后直接露出已绘制好的新关棋盘（第 2 关 0/411、第 3 关 0/676），无白屏、黑屏或闪现加载提示。\n   - 真实线上 3105-36 实网验证（独立 ego-browser 标签页，未触碰用户标签页）：新建账号跳过教学 -> 首页进第 1 关「墨镜小鬼」-> 通关 451/451 -> 点「下一关」热切至第 2 关「气泡奶茶」并实操派队推进至 106/411（390×844 复核布局完整）。切关前后 window 标记与 performance.timeOrigin（1797577775050.6）一致，0 次整页 reload；WebGL2 上下文数 1、glSameAsFirst=true、glError=0、glLost=false；AudioContext 数 1、state=\"running\"、currentTime 从 55.611s 持续走表至 71.072s；dialog.level-page 驻留 419ms 后完全卸载（残留 0）；DOM 无重复（#tools=1/\n   - 首次进第 3 关弹出「两队一起出发」说明时（pair.jpg 第 3–4 帧）：因 enterRound 在 finally 揭页前调用 modal.showModal()，浏览器 top-layer 会把弹窗及灰底叠在正在滑出的和纸之上；底层棋盘已画好无白屏，后续如打磨可等 page.reveal() 后再弹窗。\n- 线上 3105-36 满槽失败弹窗内的免费重开本关路径（本次实网仅验证第 1→2 关通关热切换，重开路径已做代码审阅）",
+  "defect": false
+ },
+ {
+  "text": "  1. **零报错与音频正常**：全流程实玩 L1→L2→L3 及冷刷新续局，**零控制台报错、零未捕获异常、零 WebGL 报错**（`errs: []`）；音频调用正常无回归（至 L3 累计 `1013` 次）。\n     - 注入 CDP `latency: 1500ms` 后点击「下一关」：后台 3 笔异步请求（`/rpc/10038` 1511.5ms → `/rpc/10010` 1510.0ms → `/tools` 1511.1ms，共 4534.1ms，全程**零冗余 `/catalog`、`/rpc/10009`、`/rpc/10024`**）飞行期间，前端已乐观揭页进入 L3「像素汉堡」，无白屏、黑屏或灰幕弹窗；回执返回后 `binding` 精准绑定真实 `gameToken: 8de9814ede52850d3f54ff9ccc0266ea`（`levelId: 100074`, `winStreak: 2`），`outbox: []` 清空。",
+  "defect": false
+ }
+]

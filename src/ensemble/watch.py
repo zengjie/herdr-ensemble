@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import time
+from collections import Counter
 from datetime import datetime
 from math import ceil
 
@@ -22,6 +24,8 @@ RECENTLY_ENDED = 7 * 24 * 60 * 60
 FAILURE_THRESHOLD = 3
 FAILURE_GROWTH = 3
 TERMINAL_SIGNALS = {"without_conductor", "startup_dialogs", "unread_mentions"}
+# These count things that happened; the others describe a condition that still holds.
+EVENT_SIGNALS = {"failures", "returned_tasks", "conductor_hands_on"}
 
 
 def state(e: Ensemble) -> dict:
@@ -45,11 +49,49 @@ def configure(e: Ensemble, action: str, terminal: str | None, *, note: str | Non
         if action == "reviewed":
             review = _review_baseline(e, time.time())
             current["review"] = {**review, "reviewed_at": review["since"], "note": note}
+            current.pop("briefs", None)
         else:
             current["enabled"] = action == "on"
             if action == "on" and "review" not in current:
                 current["review"] = _review_baseline(e, time.time())
         e._write(FILE, current)
+
+
+BRIEF_OPENING = "Find where agents get stuck using Ensemble"
+
+
+def _survey_names(e: Ensemble, text: str) -> list[str]:
+    """The report files that a brief from `brief` asks its reviewer to write.
+
+    Only that brief counts: it opens with BRIEF_OPENING and gives the path in its
+    "Save the English report to <path>, the only file you may write" instruction.
+    A later brief that only cites the report, such as a fix task quoting its
+    findings, does not (E-205)."""
+    text = text or ""
+    if BRIEF_OPENING not in text:
+        return []
+    return re.findall(rf"Save the English report to {re.escape(str(e.path))}/(survey-\d{{4}}-\d\d-\d\d-\d{{6}}\.md), "
+                      r"the only file you may write", text)
+
+
+def accepted(e: Ensemble, brief_text: str, task_id: str, now: float) -> str | None:
+    """Accepting a review task given the text of `ens watch brief` counts as `ens watch reviewed`.
+
+    The task's brief names the report file the watch brief asked for. The new counting
+    starts where that brief's window ended, so posts written while the review ran stay
+    unreviewed. The caller holds the ensemble lock. Returns a line for the accept post."""
+    names = _survey_names(e, brief_text)
+    if not names:
+        return None
+    current = state(e) or {"board_seq": e.last_seq()}
+    briefs = current.get("briefs", {})
+    review = briefs.get(names[0]) or _review_baseline(e, now)
+    current["review"] = {"since": review["since"], "positions": review["positions"], "reviewed_at": now,
+                         "note": f"ens accept {task_id}"}
+    # Briefs printed before this one cover less; later ones stay pending.
+    current["briefs"] = {name: b for name, b in briefs.items() if b["since"] > review["since"]}
+    e._write(FILE, current)
+    return msg("watch_reviewed_on_accept", _review_time(review["since"]))
 
 
 def status(e: Ensemble) -> str:
@@ -133,7 +175,14 @@ def brief(e: Ensemble, hc: Hc, now: float) -> str:
     listing = "\n".join(scope)
     suffix = datetime.fromtimestamp(now).strftime("%Y-%m-%d-%H%M%S")
     path = e.path / f"survey-{suffix}.md"
-    return f"""Find where agents get stuck using Ensemble and rank the findings by cost to the user.
+    # Remember where this review's window ends: accepting the task that carries
+    # this brief moves the baseline here (see accepted).
+    with e.lock():
+        current = state(e) or {"board_seq": e.last_seq()}
+        briefs = {name: b for name, b in current.get("briefs", {}).items() if now - b["since"] < RECENTLY_ENDED}
+        current["briefs"] = {**briefs, path.name: _review_baseline(e, now)}
+        e._write(FILE, current)
+    return f"""{BRIEF_OPENING} and rank the findings by cost to the user.
 Review window: {_review_time(review["since"])} to {_review_time(now)}.
 Review these ensembles and use {e.id} as a comparison for watch reports and fix history.
 {listing}
@@ -151,8 +200,12 @@ What to check:
 Read only. Do not reproduce failures, change ensemble or terminal state, or run hc send, hc keys or hc kill. Save the English report to {path}, the only file you may write. Use a ranked list with the impact, observed count, evidence pointers (ensemble ID and board post number, terminal ID, or log path and timestamp), and confidence for each finding. Include the command and relevant output when available, and state what you could not verify. After saving, use the board only to post `@conductor [done]` with the report path and up to five top findings with evidence and confidence."""
 
 
-def _signals(report):
-    """Yield identity, current count, ensemble, age and summary."""
+def _signals(report, after=lambda identity: float("-inf"), now=None):
+    """Yield identity, current count, ensemble, age and summary.
+
+    Event signals count only what happened later than after(identity); their age
+    is that of the oldest event counted."""
+    now = time.time() if now is None else now
     terminals = report.get("terminals", {})
 
     def location(ens_id, name, terminal=None):
@@ -169,14 +222,20 @@ def _signals(report):
         ens_id = callers[0]["ensemble"]
         if ens_id not in terminals:
             continue
-        where = ", ".join(location(ens_id, c["caller"]) for c in callers)
         error = row["error"] or "failure"
         if row["refusal"]:
             error += f": {row['refusal']}"
         guessed = " ".join(([row["attempted"]] if row.get("attempted") else []) + list(row.get("unknown_options") or []))
         key = ("failures", ens_id, row["command"], row["error"], row["refusal"], guessed)
         label = f" ({guessed})" if guessed else ""
-        yield key, row["count"], ens_id, row["age_seconds"], f"{where} — {row['command'] or 'ens'} [{error}]{label} ×{row['count']}"
+        since = after(key)
+        new = [(c["caller"], [t for t in c["times"] if t > since]) for c in callers]
+        times = [t for _, stamps in new for t in stamps]
+        if not times:
+            continue
+        where = ", ".join(location(ens_id, caller) for caller, stamps in new if stamps)
+        yield key, len(times), ens_id, int(now - min(times)), \
+            f"{where} — {row['command'] or 'ens'} [{error}]{label} ×{len(times)}"
     for row in report["startup_dialogs"]:
         age = row["age_seconds"]
         if age < STARTUP_AGE:
@@ -192,12 +251,30 @@ def _signals(report):
     for row in report["returned_tasks"]:
         ens_id, task, count = row["ensemble"], row["task"], row["count"]
         where = location(ens_id, row["member"]) if row["member"] else ens_id
-        yield ("returned_tasks", ens_id, task), count, ens_id, row["age_seconds"], \
-            f"{where} — {task} returned ×{count}"
+        key = ("returned_tasks", ens_id, task)
+        since = after(key)
+        times = [t for t in row["times"] if t > since]
+        if not times:
+            continue
+        total = f" ({count} in total)" if count > len(times) else ""
+        yield key, len(times), ens_id, int(now - min(times)), \
+            f"{where} — {task} returned ×{len(times)}{total}"
     for row in report["unread_mentions"]:
         ens_id, member, post = row["ensemble"], row["member"], row["post"]
         yield ("unread_mentions", ens_id, member, post), 1, ens_id, row["age_seconds"], \
             f"{location(ens_id, member)} — unread mention #{post}"
+    for row in report.get("conductor_hands_on", []):
+        ens_id = row["ensemble"]
+        key = ("conductor_hands_on", ens_id)
+        since = after(key)
+        new = [(kind, t) for kind, t in zip(row["kinds"], row["times"]) if t > since]
+        if not new:
+            continue
+        counts = Counter(kind for kind, _ in new)
+        parts = [f"read project files ×{counts['conductor_research']}" if counts["conductor_research"] else "",
+                 f"worked without ens ×{counts['conductor_work']}" if counts["conductor_work"] else ""]
+        yield key, len(new), ens_id, int(now - min(t for _, t in new)), \
+            f"{location(ens_id, CONDUCTOR)} — reminded to hand research to a member: {', '.join(p for p in parts if p)}"
     for row in report["nearby_openings"]:
         ids = row["ensembles"]
         yield ("nearby_openings", row["directory"], *ids), 1, ids[0], row["age_seconds"], \
@@ -217,7 +294,6 @@ def check(e: Ensemble, hc, now: float) -> None:
 
     window = max(70 * 60, ceil(interval))
     report = survey.collect(None, window, hc=hc, now=now, watching=e.id)
-    signals = list(_signals(report))
     review = current.get("review")
     if review is None:
         review = _review_baseline(e, now)
@@ -243,20 +319,32 @@ def check(e: Ensemble, hc, now: float) -> None:
                 previous.update(post["watch_reported"])
                 if "watch_review_due_at" in post:
                     last_due = max(last_due or 0, post["watch_review_due_at"])
-        reported = {}
+        # Keep what was reported even while nothing new shows, or the same events
+        # would count again. After REMIND_AFTER the floor below covers them.
+        reported = {key: value for key, value in previous.items()
+                    if json.loads(key)[0] in EVENT_SIGNALS and now - value[1] < REMIND_AFTER}
+
+        def after(identity):
+            old = previous.get(json.dumps(identity))
+            return max(old[1] if old else float("-inf"), now - max(REMIND_AFTER, window))
+
         if report["terminal_checks"] == "unavailable":
             reported.update((key, value) for key, value in previous.items()
                             if json.loads(key)[0] in TERMINAL_SIGNALS)
         lines, changes = [], {}
         details = {}
-        for identity, count, ens_id, age, description in signals:
+        for identity, count, ens_id, age, description in _signals(report, after, now):
             openings = identity[0] == "nearby_openings"
             key = json.dumps(identity[:2] if openings else identity)
             old = previous.get(key)
-            if old:
-                growth = FAILURE_GROWTH if identity[0] == "failures" else 1
-                changed = bool(set(identity[2:]) - set(old[2])) if openings else count >= old[0] + growth
-                if not changed and now - old[1] < REMIND_AFTER:
+            if old and now - old[1] < REMIND_AFTER:
+                if openings:
+                    changed = bool(set(identity[2:]) - set(old[2]))
+                elif identity[0] in EVENT_SIGNALS:
+                    changed = count >= (FAILURE_GROWTH if identity[0] == "failures" else 1)
+                else:
+                    changed = count > old[0]
+                if not changed:
                     reported[key] = [*old[:2], identity[2:]] if openings else old
                     continue
             stamp = datetime.fromtimestamp(now - age).strftime("%Y-%m-%d %H:%M:%S") if age is not None else "unknown"

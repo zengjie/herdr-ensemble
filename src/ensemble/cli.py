@@ -34,6 +34,13 @@ def _text(value: str | None, what: str = "text") -> str:
     return ops.read_piped(what) if value in (None, "-") else value
 
 
+def _brief(value: str | None) -> str:
+    """A brief: from stdin as given; on the command line, refused when the shell seems to have run backticked words."""
+    if value in (None, "-"):
+        return ops.read_piped("brief")
+    return ops.check_shell_traces(value)
+
+
 def _task_arg(command: str):
     """argparse 的 type：--task 只收任务号 E-n；把任务说明误写在 --task 后面时，在读 stdin 之前就报错。"""
     def check(value: str) -> str:
@@ -255,7 +262,7 @@ def cmd_scope(args) -> int:
 
 
 def cmd_said(args) -> int:
-    from . import memory
+    from . import memory, unverified
 
     e = _ensemble(args)
     if args.retire is not None:
@@ -312,13 +319,13 @@ def cmd_said(args) -> int:
 
 
 def cmd_deliverable(args) -> int:
-    from . import memory
+    from . import memory, unverified
 
     e = _ensemble(args)
     if args.where is None:
         if args.open is not None or args.state is not None:
             raise EnsembleError(msg("deliverable_required"))
-        print(memory.deliverable_text(memory.deliverable(e)))
+        print(memory.deliverable_text(memory.deliverable(e), unverified.open_items(e)))
         history = memory.deliverable_history(e)
         if args.history and history:
             print(msg("deliverable_history", len(history)))
@@ -329,7 +336,7 @@ def cmd_deliverable(args) -> int:
     if args.open is None or args.state is None:
         raise EnsembleError(msg("deliverable_required"))
     memory.set_deliverable(e, _text(args.where), args.open, args.state, CONDUCTOR)
-    print(memory.deliverable_text(memory.deliverable(e)))
+    print(memory.deliverable_text(memory.deliverable(e), unverified.open_items(e)))
     return 0
 
 
@@ -356,6 +363,7 @@ def _print_carry_over(e: store.Ensemble, *, full: bool) -> None:
 
     if full:
         print(carryover.summary(e))
+        print("\n" + agent_msg("conductor_quick_rule"))
         print()
     elif e.meta().get("predecessor"):
         print(msg("carry_predecessor", e.meta()["predecessor"]))
@@ -697,7 +705,7 @@ def cmd_conduct(args) -> int:
     command = agents.command_line(agent, model=model, effort=effort, state_dir=str(e.path))
     from . import tickets
 
-    first = agent_msg("conduct_first_message", e.id, goal)
+    first = agent_msg("conduct_first_message", e.id, goal, agent_msg("conductor_quick_rule"))
     if section := tickets.guidance_for(e):
         first += "\n\n" + section
     sys.stdout.flush()
@@ -763,7 +771,7 @@ def _despite(args) -> dict[str, str]:
 def cmd_assign(args) -> int:
     e = _ensemble(args)
     who = ops.require_member(e, _terminal())
-    t = ops.assign(e, who, args.name, lambda: _text(args.brief, "brief"), args.task, args.ticket, _despite(args))
+    t = ops.assign(e, who, args.name, lambda: _brief(args.brief), args.task, args.ticket, _despite(args))
     print(msg("assigned", t["id"], args.name, t["seq"]))
     for line in t.get("ticket_lines") or []:
         print(line)
@@ -817,7 +825,7 @@ def cmd_add(args) -> int:
     before = pace.numbers(e)
     hc = Hc()
     choice = settings.member_choice(e, args.role, args.agent, args.model, args.effort)
-    m = ops.add_member(e, who, hc, name=args.name, agent=choice["agent"], brief=lambda: _text(args.brief, "brief"),
+    m = ops.add_member(e, who, hc, name=args.name, agent=choice["agent"], brief=lambda: _brief(args.brief),
                        model=choice["model"], effort=choice["effort"], workspace=args.workspace, task_id=args.task,
                        role=args.role, exact_name=args.exact_name, differs=choice["differs"],
                        ticket_refs=args.ticket,
@@ -915,7 +923,7 @@ def cmd_rotate(args) -> int:
     hc = Hc()
     text, m = handoff.rotate(e, CONDUCTOR, hc, args.name, model=args.model, effort=args.effort, agent=args.agent,
                              note=not args.no_note, task_id=args.task, role=args.role,
-                             brief=(lambda: _text(args.brief, "brief")) if args.brief is not None else None)
+                             brief=(lambda: _brief(args.brief)) if args.brief is not None else None)
     print(text)
     if m:
         notice = ops.startup_notice(e, hc, m, float(os.environ.get("ENSEMBLE_TRUST_WAIT", "5")))
@@ -1160,10 +1168,13 @@ def cmd_post(args) -> int:
     if e.meta().get("ended"):
         raise EnsembleError(msg("ensemble_ended", e.id))
     text = _text(args.text).strip()
-    p = ops.post(e, who, text, args.task, force=args.force, urgent=args.urgent, attach=args.attach)
+    p = ops.post(e, who, text, args.task, force=args.force, urgent=args.urgent, attach=args.attach,
+                 unverified=args.unverified, all_verified=args.all_verified, defects=args.defect)
     told = msg("mentioned", msg("separator").join(p['mentions'])) if p["mentions"] else msg("no_mentions")
     print(msg("posted", p['seq'], told) + (msg("reported", p['task']) if ops.leading_tag_is_done(p, who) else ""))
     _after_post(p, text)
+    if ops.leading_tag_is_done(p, who) and p.get("unverified") is None:
+        print(agent_msg("done_undeclared", p["task"]))
     if CONDUCTOR in p["mentions"]:
         terminal = e.members()[CONDUCTOR]["terminal"]
         try:
@@ -1376,6 +1387,7 @@ def cmd_status(args) -> int:
                 print(post["text"])
                 print()
             print(carryover.summary(e))
+            print("\n" + agent_msg("conductor_quick_rule"))
         return 0
     return _print_status(e, args.all)
 
@@ -1438,6 +1450,8 @@ def _print_status(e: store.Ensemble, show_all: bool, *, spawned_pid: int | None 
     if line := tickets.status_line(e):
         print(line)
     print(msg("questions_pending", questions))
+    if line := tickets.waiting_line(e):
+        print(line)
     print(msg("trust_enabled" if meta.get("trust_workspace") else "trust_disabled"))
     if not meta.get("ended") and ops.shared_editors(members, meta["cwd"]) > 1:
         print(msg("workspace_parallel_editors"))
@@ -1613,11 +1627,37 @@ def cmd_accept(args) -> int:
     seconds = ops.fast_accept_seconds(e, args.task)
     if seconds is not None and opened is None:
         raise EnsembleError(agent_msg("fast_accept_refused", seconds))
+    from . import unverified
+
+    task = ops._find_task(e.tasks(), args.task)
+    ops._require_reported(task)
+    choices = (args.item_verified, args.item_send, args.item_left, args.item_task, args.defect_task,
+               args.defect_send, args.defect_not)
+    try:
+        unverified.decide(e, task, *choices, later=args.item_later)  # a check run: refuses before anything is created
+    except EnsembleError as refusal:
+        if refusal.key != "unverified_head_refuse":
+            raise
+        try:  # the ticket decisions are asked for in the same refusal, so one run settles both
+            _ticket_moves(e, args, "deliver")
+        except EnsembleError as tickets_refusal:
+            if tickets_refusal.key == "tickets_decide_head":
+                raise EnsembleError(f"{refusal}\n\n{tickets_refusal}", kind=msg("unverified_head_refuse", "", "", "")) from None
+        raise
     lines, keeps = _ticket_moves(e, args, "deliver")
-    t = ops.accept(e, args.task, opened, ticket_lines=lines, keeps=keeps)
+    unverified_lines, left_open, created = unverified.decide(
+        e, task, *choices, make_task=lambda title: ops.add_task(e, title, []), later=args.item_later)
+    t = ops.accept(e, args.task, opened, ticket_lines=lines, keeps=keeps, unverified_lines=unverified_lines,
+                   left_open=left_open)
     print(msg("accepted", t['id']))
+    for line in unverified_lines:
+        print(line)
+    for new in created:
+        print(msg("defect_task_created", new["id"], new["title"]))
     for line in lines:
         print(line)
+    if t.get("watch_reviewed"):
+        print(t["watch_reviewed"])
     if seconds is not None and (invocation := usage.current.get()) is not None:
         invocation.fast_accept = True
         invocation.opened = True
@@ -1642,7 +1682,9 @@ def _ticket_moves(e: store.Ensemble, args, event: str) -> tuple[list[str], dict]
         return [], {}  # ops.drop_task says why
     states = tickets.parse_pairs(args.ticket_state, "--ticket-state")
     keeps = tickets.parse_pairs(args.ticket_keep, "--ticket-keep")
-    words = getattr(args, "user_accepted", None)
+    from . import acceptance
+
+    words = acceptance.resolve(e, getattr(args, "user_accepted", None))
     writes, notes, keeps = tickets.plan(e, task, event, states, keeps, words)
     before = tickets.branch_changes(e, task) if event == "deliver" else []
     if event == "return":  # a working state a merge or an edit took back; accept decides every ticket itself
@@ -1669,8 +1711,10 @@ def cmd_ticket(args) -> int:
         items, reason = [], ""
     if not items or not reason:
         raise EnsembleError(msg("tickets_set_reason"))
+    from . import acceptance
+
     pairs = tickets.parse_pairs(items, "ens ticket")
-    lines, _ = tickets.set_states(e, pairs, reason, args.user_accepted, args.assignee)
+    lines, _ = tickets.set_states(e, pairs, reason, acceptance.resolve(e, args.user_accepted), args.assignee)
     with e.lock():
         p = ops._append(e, e.members(), CONDUCTOR, "[ticket] " + "\n".join(lines), kind="ticket_set", notify=[])
     for line in lines:
@@ -1710,6 +1754,43 @@ def cmd_drop(args) -> int:
     print(msg("dropped", args.task, told))
     for line in lines:
         print(line)
+    return 0
+
+
+def cmd_unverified(args) -> int:
+    from . import unverified
+
+    e = _ensemble(args)
+    words = list(args.items or [])
+    if args.user or args.problem is not None or args.all:
+        return _unverified_by_user(e, args, words)
+    if not words and not args.task:
+        print(unverified.list_text(e))
+        return 0
+    ops.require_conductor(e, _terminal(), msg("unverified_help"))
+    refs = []
+    while words and re.fullmatch(r"(?:U-\d+,?)+", words[0], flags=re.I):
+        refs += [r for r in words.pop(0).split(",") if r]
+    if len(words) != 1:
+        raise EnsembleError(msg("unverified_close_usage"))
+    closed = unverified.close_items(e, refs, args.task, _text(words[0]))
+    print(msg("unverified_closed_many", len(closed), "\n".join(f"- {x['id']} {x['item']}" for x in closed), ""))
+    return 0
+
+
+def _unverified_by_user(e, args, words: list[str]) -> int:
+    """The board's buttons on a check left for the user: looked, fine / something is wrong / none need checking."""
+    from . import unverified
+
+    if ops.who_is(e, _terminal()) is not None:
+        raise EnsembleError(msg("unverified_user_terminal"))
+    refs = [r for w in words for r in w.split(",") if r]
+    if (not args.user or args.task or (args.all and (refs or args.problem is not None)) or (not args.all and not refs)
+            or not all(re.fullmatch(r"U-\d+", r, flags=re.I) for r in refs)):
+        raise EnsembleError(msg("unverified_user_usage"))
+    how = "user_none" if args.all else "user_problem" if args.problem is not None else "user_ok"
+    closed = unverified.close_by_user(e, refs, how, args.problem or "")
+    print("\n".join(f"- {x['id']} {x['item']}" for x in closed))
     return 0
 
 
@@ -1828,6 +1909,9 @@ class _UsageParser(argparse.ArgumentParser):
             invocation.parse_error = usage.parse_error_line(message, getattr(self, "_attempted_args", ()))
         if self.prog == "ens":
             hint = self._hint(invocation, message)
+        elif (match := re.fullmatch(r"argument (-[\w-]+(?:/-[\w-]+)*): invalid choice: .*", message)) and (
+                text := suggest.CHOICE_HINTS.get((self.prog.removeprefix("ens "), match[1].split("/")[0]))):
+            hint = "\n" + text
         elif match := re.fullmatch(r"argument (-[\w-]+(?:/-[\w-]+)*): expected .*", message):
             hint = "\n" + self._missing_value(match[1].split("/")[0])
         super().error(message + hint)
@@ -2011,9 +2095,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("said", cmd_said, msg("said_help"))
     reference(s, 'everyday', 30,
               en=('`ens said ["<quote>" ...\\|- [--kind instruction\\|correction\\|preference\\|decision] [--quiet] [--user]] [--retire N "<why>"]`',
-                  'The list of what the user said, kept in the ensemble so that a new conductor or member does not depend on the conductor\'s memory. With a quote (conductor only), append it verbatim with the time and who recorded it; the kind defaults to `instruction`. Several quotes can be given at once; `-` reads one entry per line from standard input, each optionally starting with a kind such as `correction:`. The Scribe posts one line on the board for each new entry, mentioning nobody. Instructions and corrections recorded within 60 seconds of each other then reach the present members in one post that lists them, sent once 60 seconds pass without another entry (`ENSEMBLE_SAID_BATCH_SECONDS`). `--quiet`, for backfilling what the user said earlier, records the entries and notifies nobody. `--user` records the entry as said by the user and is what the board uses. `--retire N "<why>"` (conductor only) marks entry N as no longer in force; it stays in the history. Without arguments, list the entries in force, then the retired ones, then the deliverable. The list also shows each request recorded by `ens new` or `ens scope --request` (only the latest counts as in force) and, as decisions, your answers to board questions, read from the questions themselves. Ensembles started before this have an empty list.'),
+                  'The list of what the user said, kept in the ensemble so that a new conductor or member does not depend on the conductor\'s memory. With a quote (conductor only), append it verbatim with the time and who recorded it; the kind defaults to `instruction`. Several quotes can be given at once; `-` reads one entry per line from standard input, each optionally starting with a kind such as `correction:`. The Scribe posts one line on the board for each new entry, mentioning nobody. Instructions and corrections recorded within 60 seconds of each other then reach the present members in one post that lists them, sent once 60 seconds pass without another entry (`ENSEMBLE_SAID_BATCH_SECONDS`). `--quiet`, for backfilling what the user said earlier, records the entries and notifies nobody. `--user` records the entry as said by the user and is what the board uses. `--retire N "<why>"` (conductor only) marks entry N as no longer in force; it stays in the history. Without arguments, list the entries in force, then the retired ones, then the deliverable. The list also shows each request recorded by `ens new` or `ens scope --request` (only the latest counts as in force) and, as decisions, your answers to board questions, read from the questions themselves. Ensembles started before this have an empty list. A conductor cannot record a bare continuation or agreement word (\"continue\", \"ok\") as a `decision`: it says nothing about what the user decided, so ens refuses it; `--user-accepted said:N` also refuses an entry that is one. Write which question the user answered and what they chose, or ask with `ens ask`.'),
               zh=('`ens said ["<原话>" ...\\|- [--kind instruction\\|correction\\|preference\\|decision] [--quiet] [--user]] [--retire N "<原因>"]`',
-                  '用户说过的话的清单，存在合奏里，新来的指挥和成员不靠指挥的记性也能看到。带原话时（只有指挥能用）照抄追加一条，记下时间和由谁记录；类别默认 `instruction`（一直有效的指示），另有 correction（纠正）、preference（偏好）、decision（决定）。可以一次写多条；写 `-` 时从标准输入每行读一条，行首可写 `correction:` 这样的类别。场记在看板上为每条发一行说明，不点名；60 秒内连着记下的指示和纠正，等 60 秒没有新条目后合成一条帖子通知在场成员（`ENSEMBLE_SAID_BATCH_SECONDS` 可改）。`--quiet` 用于补记以前说过的话：只记下，不通知任何人。`--user` 以用户身份记录，供看板使用。`--retire N "<原因>"`（只有指挥能用）把第 N 条标为不再适用，条目留在历史里。不带参数时先列在效的条目，再列撤下的，最后是成果条目。清单里还有 `ens new` 和 `ens scope --request` 记下的每句要求（只有最新一句算在效），以及你在看板上答过的问题，作为决定列出，直接从问答里读。之前开的合奏清单是空的。'))
+                  '用户说过的话的清单，存在合奏里，新来的指挥和成员不靠指挥的记性也能看到。带原话时（只有指挥能用）照抄追加一条，记下时间和由谁记录；类别默认 `instruction`（一直有效的指示），另有 correction（纠正）、preference（偏好）、decision（决定）。可以一次写多条；写 `-` 时从标准输入每行读一条，行首可写 `correction:` 这样的类别。场记在看板上为每条发一行说明，不点名；60 秒内连着记下的指示和纠正，等 60 秒没有新条目后合成一条帖子通知在场成员（`ENSEMBLE_SAID_BATCH_SECONDS` 可改）。`--quiet` 用于补记以前说过的话：只记下，不通知任何人。`--user` 以用户身份记录，供看板使用。`--retire N "<原因>"`（只有指挥能用）把第 N 条标为不再适用，条目留在历史里。不带参数时先列在效的条目，再列撤下的，最后是成果条目。清单里还有 `ens new` 和 `ens scope --request` 记下的每句要求（只有最新一句算在效），以及你在看板上答过的问题，作为决定列出，直接从问答里读。之前开的合奏清单是空的。指挥不能把单个「继续」「好」「ok」这类词记成 `decision`：它没说用户决定了什么，ens 拒绝；`--user-accepted said:N` 遇到这样的条目也拒绝。请写清用户回答的是哪个问题、选了什么，或用 `ens ask` 问。'))
     s.add_argument("quote", nargs="*", help=msg("said_quote"))
     s.add_argument("--quiet", action="store_true", help=msg("said_quiet_help"))
     s.add_argument("--kind", choices=("instruction", "correction", "preference", "decision"), default="instruction",
@@ -2029,7 +2113,7 @@ def build_parser() -> argparse.ArgumentParser:
                   '成果现在在哪（路径、网址、分支或构建编号）、按你的方式怎么打开、现在什么状态（一句话）。记录（只有指挥能用）会替换当前条目，旧的留着，用 `--history` 列出。不带参数时显示当前条目。'))
     s.add_argument("where", nargs="?", help=msg("deliverable_where"))
     s.add_argument("--open", help=msg("deliverable_open_help"))
-    s.add_argument("--state", help=msg("deliverable_state_help"))
+    s.add_argument("--state", "--status", dest="state", help=msg("deliverable_state_help"))
     s.add_argument("--history", action="store_true", help=msg("deliverable_history_help"))
 
     s = command("task", cmd_task, msg("task_help"))
@@ -2045,9 +2129,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("add", cmd_add, msg("add_help"))
     reference(s, 'everyday', 50,
               en=('`ens add [--agent PROGRAM] [--role ROLE] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket ID] [--ticket-despite ID=REASON] name [brief]`',
-                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`. In a project with a ticket system, only `--ticket ID` (repeatable) links the task to tickets; ticket ids written in the brief are not linked, and one line names them with the option that would. Starting writes the ticket's in-progress state and the member's name into it, and is refused for a finished or left ticket, and for a blocked one unless `--ticket-despite ID=REASON` links it without starting it (see \"Ticket systems\"). In such a project every member's first message tells it not to edit or commit the record files, linked ticket or not; when the brief looks like it asks a member in its own worktree to change ticket states or files under the records directory, the output adds one warning with the right way (`ens ticket`, or a member added with `--workspace inherit`), and the member still starts. A Codex member that shares a Git directory with the conductor (`--workspace inherit`, or a default that shares) cannot write `.git` in the Codex sandbox, so each of its commits there needs the user's approval: `ens add` prints one line saying so and that `--workspace worktree` avoids it, and the member still starts. A name has at most 23 characters, so that the terminal name `ens-<4 characters>-<name>` stays within the 32 that hc accepts; a longer name is refused before anything is created, with the limit and a shortened name."),
+                  "Start a member and send its brief. Without `--agent`, the member uses the program set for its role in `ens settings`, with that row's model and effort; with no program set, it uses the conductor's own program. A member for which the conductor passed a different `--agent`, `--model` or `--effort` than its role's setting is marked as differing (`differs_from_setting` in `members.json`). With a Git commit checked out, `build`, `hard`, and `chore` default to a worktree. `review`, `look`, and members without a role default to sharing the conductor's directory. An explicit `--workspace` overrides the default. When the name was used before in this ensemble (by a present or dismissed member), the member joins under the first free variant (`name2`, `name3`, …) with the same brief, and the first line of the output says so. `--exact-name` refuses a used name instead and suggests the free variant. When the median of the last 20 accepted tasks is under 10 minutes and at least 15 of them were done by members on their first and only task, the member still starts, and two more lines show those numbers and suggest merging small steps or using `ens assign`. In a project with a ticket system, only `--ticket ID` (repeatable) links the task to tickets; ticket ids written in the brief are not linked, and one line names them with the option that would. Starting writes the ticket's in-progress state and the member's name into it, and is refused for a finished or left ticket, and for a blocked one unless `--ticket-despite ID=REASON` links it without starting it (see \"Ticket systems\"). In such a project every member's first message tells it not to edit or commit the record files, linked ticket or not; when the brief looks like it asks a member in its own worktree to change ticket states or files under the records directory, the output adds one warning with the right way (`ens ticket`, or a member added with `--workspace inherit`), and the member still starts. A Codex member that shares a Git directory with the conductor (`--workspace inherit`, or a default that shares) cannot write `.git` in the Codex sandbox, so each of its commits there needs the user's approval: `ens add` prints one line saying so and that `--workspace worktree` avoids it, and the member still starts. A name has at most 23 characters, so that the terminal name `ens-<4 characters>-<name>` stays within the 32 that hc accepts; a longer name is refused before anything is created, with the limit and a shortened name. A brief given on the command line (not `-` with a heredoc) is refused when it shows traces of the shell running backticked words inside double quotes: an empty pair of backticks, two spaces where a name seems to be missing, or a shell error such as `zsh: command not found`. Nothing is created, and the message says to pass the brief again with `- <<'EOF'`; ens cannot see what the shell removed."),
               zh=('`ens add [--agent 程序] [--role 角色] [--model M] [--effort E] [--workspace inherit\\|worktree] [--task E-n] [--exact-name] [--ticket 工单号] [--ticket-despite 工单号=原因] name [brief]`',
-                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。项目有工单系统时，只有 `--ticket 工单号`（可重复）把任务关联到工单；任务说明里写到的工单号不关联，输出用一行列出它们和关联要加的参数。开工时把票的进行中状态和成员名字写进票里，票已完成或已退出时拒绝；被前置挡住时也拒绝，除非加 `--ticket-despite 工单号=原因`：只关联、不开工（见「工单系统」）。这样的项目里，每位成员的第一条消息都会说明不要改或提交记录文件，不论有没有关联工单；任务说明像是要独立工作区里的成员改工单状态或记录目录下的文件时，输出多一条警告，写明正确做法（`ens ticket`，或加一位 `--workspace inherit` 的成员），成员照常入场。Codex 成员和指挥共用一个 Git 目录时（`--workspace inherit`，或默认共用），Codex 的沙箱不让它写 `.git`，它在这里的每次提交都要用户批准一次：`ens add` 输出一行说明，并说明 `--workspace worktree` 可以避免，成员照常入场。名字最多 23 个字符，这样终端名 `ens-<4 位>-<名字>` 不超过 hc 接受的 32 个字符；更长的名字在创建任何东西之前就被拒绝，报错里给出上限和缩短后的名字。'))
+                  '请一位成员入场并发送任务说明。省略 `--agent` 时，用 `ens settings` 里给这个角色设的程序，连同那一行的模型和思考强度；没有设程序时，用指挥自己的程序。指挥为一位成员另写了和角色设置不同的 `--agent`、`--model` 或 `--effort` 时，这位成员会被标为「和设置不同」（`members.json` 里的 `differs_from_setting`）。当前目录有 Git 提交时，`build`、`hard`、`chore` 默认使用独立工作区。`review`、`look` 和未指定角色的成员默认与指挥共用目录。显式指定 `--workspace` 时以该参数为准。名字在这场合奏里用过时（在场或已离场的成员），成员改用第一个没用过的变体（`name2`、`name3`……）入场，任务说明不变，输出第一行说明改成了哪个名字。加 `--exact-name` 时改为拒绝，报错里给出那个变体。最近 20 个验收的任务从说明到验收中位不到 10 分钟、且至少 15 个由只做过这一个任务的成员完成时，成员照常入场，输出多两行：这些数字，以及建议把小步骤合成一个任务或改用 `ens assign`。项目有工单系统时，只有 `--ticket 工单号`（可重复）把任务关联到工单；任务说明里写到的工单号不关联，输出用一行列出它们和关联要加的参数。开工时把票的进行中状态和成员名字写进票里，票已完成或已退出时拒绝；被前置挡住时也拒绝，除非加 `--ticket-despite 工单号=原因`：只关联、不开工（见「工单系统」）。这样的项目里，每位成员的第一条消息都会说明不要改或提交记录文件，不论有没有关联工单；任务说明像是要独立工作区里的成员改工单状态或记录目录下的文件时，输出多一条警告，写明正确做法（`ens ticket`，或加一位 `--workspace inherit` 的成员），成员照常入场。Codex 成员和指挥共用一个 Git 目录时（`--workspace inherit`，或默认共用），Codex 的沙箱不让它写 `.git`，它在这里的每次提交都要用户批准一次：`ens add` 输出一行说明，并说明 `--workspace worktree` 可以避免，成员照常入场。名字最多 23 个字符，这样终端名 `ens-<4 位>-<名字>` 不超过 hc 接受的 32 个字符；更长的名字在创建任何东西之前就被拒绝，报错里给出上限和缩短后的名字。任务说明写在命令行上（不是 `-` 加 heredoc）、又带着 shell 把双引号里的反引号当命令运行留下的痕迹时，命令拒绝：一对空的反引号、词中间有两个空格像是少了一个名字、或 `zsh: command not found` 这类 shell 报错。什么都不建，提示用 `- <<\'EOF\'` 重新传；shell 删掉了什么，ens 看不到。'))
     s.add_argument("name")
     s.add_argument("--agent", metavar=msg("agent"), help=msg("agent_help"))
     s.add_argument("--role", choices=roles.ROLES, help=msg("role_help"))
@@ -2063,9 +2147,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("assign", cmd_assign, msg("assign_help"))
     reference(s, 'everyday', 70,
               en=('`ens assign name [--task E-n] [--ticket ID] [--ticket-despite ID=REASON] [brief]`',
-                  "Conductor only: give a new task to a member who is already present. It creates the task (or takes the open task `--task E-n`), posts the brief mentioning the member (followed by the entries of `ens said` in force and the deliverable), and keeps the member's terminal and conversation. Refused while the member's current task is still claimed or returned. `--ticket` and `--ticket-despite` work as in `ens add`; the brief post then lists the tickets' files and states."),
+                  "Conductor only: give a new task to a member who is already present. It creates the task (or takes the open task `--task E-n`), posts the brief mentioning the member (followed by the entries of `ens said` in force and the deliverable), and keeps the member's terminal and conversation. Refused while the member's current task is still claimed or returned. `--ticket` and `--ticket-despite` work as in `ens add`; the brief post then lists the tickets' files and states. A brief on the command line is checked for shell traces as in `ens add`."),
               zh=('`ens assign name [--task E-n] [--ticket 工单号] [--ticket-despite 工单号=原因] [brief]`',
-                  '只有指挥能用：把新任务交给已经在场的成员。它新建任务（或用 `--task E-n` 交出一个 open 任务），发任务说明并点这位成员的名（说明后面附上 `ens said` 里在效的条目和成果条目），成员的终端和对话都保留。成员手上的任务还是 claimed 或 returned 时拒绝。`--ticket` 和 `--ticket-despite` 同 `ens add`，任务说明帖会列出工单的文件和状态。'))
+                  '只有指挥能用：把新任务交给已经在场的成员。它新建任务（或用 `--task E-n` 交出一个 open 任务），发任务说明并点这位成员的名（说明后面附上 `ens said` 里在效的条目和成果条目），成员的终端和对话都保留。成员手上的任务还是 claimed 或 returned 时拒绝。`--ticket` 和 `--ticket-despite` 同 `ens add`，任务说明帖会列出工单的文件和状态。写在命令行上的任务说明同 `ens add` 一样检查 shell 痕迹。'))
     s.add_argument("name")
     s.add_argument("--task", metavar="E-n", type=_task_arg("assign"), help=msg("assign_task_help"))
     s.add_argument("--ticket", action="append", metavar=msg("ticket_arg"), help=msg("ticket_option_help"))
@@ -2121,9 +2205,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("settings", cmd_settings, msg("settings_help"))
     reference(s, 'advanced', 320,
               en=('`ens settings [show\\|set KEY VALUE\\|reset KEY\\|save-default] [--default] [--user] [--json]`',
-                  "Show or change the settings: which program, model and effort each role (`conductor`, `hard`, `build`, `chore`, `review`, `look`) uses by default, and the scribe's thresholds and a few switches. Team keys are `team.<role>.agent`, `team.<role>.model` and `team.<role>.effort`; `reset` also takes `team.<role>`. Option keys are `option.<name>`: `stall_after`, `stopped_after`, `stopped_report_after`, `conductor_work_after`, `user_question_after` (seconds), `user_question_posts`, `user_question_tasks`, `member_limit` (counts), `fast_accept_seconds` (seconds; 0 turns the fast-acceptance check off), `fast_accept_statement` (true or false), `trust_workspace` (true or false), `lang` (`zh` or `en`), `check` (the check command), and `shift_line`, `shift_hard_line` (percent, kept for automatic shift changes, which are not available yet). Two layers: this ensemble (`<state folder>/<id>/settings.json`, copied from the defaults when the ensemble starts; `trust_workspace`, `lang` and `check` live in its `ensemble.json`) and, with `--default`, the defaults for new ensembles (`<state folder>/settings.json`, which `ens new` also uses for `trust_workspace`, `lang` and `check` when its own options do not say). An option's value comes from its environment variable first (for example `ENSEMBLE_STALL_AFTER`; `show` says when one is set), then this ensemble, then the defaults, then the built-in value; the scribe reads the values each time, so a change needs no restart. `save-default` copies this ensemble's settings into the defaults. Changing the program of a role drops that row's model and effort. Only the conductor, or a person with `--user`, can change settings; when a person changes the team, the switches or the member limit of this ensemble, the scribe tells the conductor in one post. `--json` prints every value with its source, for the board's settings panel. A team change affects members added later."),
+                  "Show or change the settings: which program, model and effort each role (`conductor`, `hard`, `build`, `chore`, `review`, `look`) uses by default, and the scribe's thresholds and a few switches. Team keys are `team.<role>.agent`, `team.<role>.model` and `team.<role>.effort`; `reset` also takes `team.<role>`. Option keys are `option.<name>`: `stall_after`, `stopped_after`, `stopped_report_after`, `conductor_work_after`, `user_question_after` (seconds), `user_question_posts`, `user_question_tasks`, `member_limit`, `conductor_research_reads` (counts; the last is how many reads or searches of project files the conductor may make between two `ens` commands before the scribe tells it to give the question to a member), `fast_accept_seconds` (seconds; 0 turns the fast-acceptance check off), `fast_accept_statement` (true or false), `trust_workspace` (true or false), `lang` (`zh` or `en`), `check` (the check command), `shift_line`, `shift_hard_line` (percent: the conductor's first and hard context lines; unset, the hard line is 85%, 70% for claude) and `auto_shift` (true or false, on by default: at the hard line the scribe changes the conductor's shift by itself). Two layers: this ensemble (`<state folder>/<id>/settings.json`, copied from the defaults when the ensemble starts; `trust_workspace`, `lang` and `check` live in its `ensemble.json`) and, with `--default`, the defaults for new ensembles (`<state folder>/settings.json`, which `ens new` also uses for `trust_workspace`, `lang` and `check` when its own options do not say). An option's value comes from its environment variable first (for example `ENSEMBLE_STALL_AFTER`; `show` says when one is set), then this ensemble, then the defaults, then the built-in value; the scribe reads the values each time, so a change needs no restart. `save-default` copies this ensemble's settings into the defaults. Changing the program of a role drops that row's model and effort. Only the conductor, or a person with `--user`, can change settings; when a person changes the team, the switches or the member limit of this ensemble, the scribe tells the conductor in one post. `--json` prints every value with its source, for the board's settings panel. A team change affects members added later."),
               zh=('`ens settings [show\\|set 键 值\\|reset 键\\|save-default] [--default] [--user] [--json]`',
-                  '查看或修改设置：每个角色（`conductor`、`hard`、`build`、`chore`、`review`、`look`）默认用哪个程序、模型和思考强度，以及场记的各项阈值和几个开关。团队的键写成 `team.<角色>.agent`、`team.<角色>.model`、`team.<角色>.effort`，`reset` 也可以写 `team.<角色>`。选项的键写成 `option.<名字>`：`stall_after`、`stopped_after`、`stopped_report_after`、`conductor_work_after`、`user_question_after`（秒数），`user_question_posts`、`user_question_tasks`、`member_limit`（个数），`fast_accept_seconds`（秒数，设成 0 就不再检查快速验收），`fast_accept_statement`（true 或 false），`trust_workspace`（true 或 false），`lang`（`zh` 或 `en`），`check`（检查命令），以及 `shift_line`、`shift_hard_line`（百分数，留给自动换班，自动换班还没开放）。分两层：这一场（`<状态目录>/<编号>/settings.json`，开场时从默认复制一份；`trust_workspace`、`lang`、`check` 存在它的 `ensemble.json` 里）和加 `--default` 时的新合奏默认（`<状态目录>/settings.json`；`ens new` 自己没给 `trust_workspace`、`lang`、`check` 时也用这里的）。选项的值先看对应的环境变量（例如 `ENSEMBLE_STALL_AFTER`，设了时 `show` 会写明），再看这一场、默认，最后是内置值；场记每次用到时重新读，改了不用重启。`save-default` 把这一场的设置存为默认。改了某个角色的程序，这一行原来的模型和思考强度会清掉。只有指挥，或加 `--user` 的人能改；人改了这一场的团队、开关或成员上限时，场记发一条帖子告诉指挥。`--json` 输出每一项的值和来源，看板的设置面板用它。团队的改动只影响之后加入的成员。'))
+                  '查看或修改设置：每个角色（`conductor`、`hard`、`build`、`chore`、`review`、`look`）默认用哪个程序、模型和思考强度，以及场记的各项阈值和几个开关。团队的键写成 `team.<角色>.agent`、`team.<角色>.model`、`team.<角色>.effort`，`reset` 也可以写 `team.<角色>`。选项的键写成 `option.<名字>`：`stall_after`、`stopped_after`、`stopped_report_after`、`conductor_work_after`、`user_question_after`（秒数），`user_question_posts`、`user_question_tasks`、`member_limit`、`conductor_research_reads`（个数；最后一个是指挥两次 `ens` 命令之间读或搜项目文件多少次，场记就提醒它把问题交给成员），`fast_accept_seconds`（秒数，设成 0 就不再检查快速验收），`fast_accept_statement`（true 或 false），`trust_workspace`（true 或 false），`lang`（`zh` 或 `en`），`check`（检查命令），`shift_line`、`shift_hard_line`（百分数：指挥对话的第一道线和硬线；没设时硬线 85%，claude 70%），以及 `auto_shift`（true 或 false，默认开：到硬线时场记自己给指挥换班）。分两层：这一场（`<状态目录>/<编号>/settings.json`，开场时从默认复制一份；`trust_workspace`、`lang`、`check` 存在它的 `ensemble.json` 里）和加 `--default` 时的新合奏默认（`<状态目录>/settings.json`；`ens new` 自己没给 `trust_workspace`、`lang`、`check` 时也用这里的）。选项的值先看对应的环境变量（例如 `ENSEMBLE_STALL_AFTER`，设了时 `show` 会写明），再看这一场、默认，最后是内置值；场记每次用到时重新读，改了不用重启。`save-default` 把这一场的设置存为默认。改了某个角色的程序，这一行原来的模型和思考强度会清掉。只有指挥，或加 `--user` 的人能改；人改了这一场的团队、开关或成员上限时，场记发一条帖子告诉指挥。`--json` 输出每一项的值和来源，看板的设置面板用它。团队的改动只影响之后加入的成员。'))
     s.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset", "save-default"],
                    help=msg("settings_action_help"))
     s.add_argument("key", nargs="?", help=msg("settings_key_help"))
@@ -2217,15 +2301,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("post", cmd_post, msg("post_help"))
     reference(s, 'everyday', 80,
-              en=('`ens post [--task E-n] [--urgent] [--force] [--attach FILE] [text]`',
-                  "Post to the board. Use `ens post - <<'EOF'` for long text. Text read from standard input by `ens post`, `ens add`, `ens ask`, `ens return` and `ens quip -` is refused, and nothing is published, when its last line is a heredoc terminator (`EOF`, `EOT` or `END`) followed by a shell operator, such as `EOF; ens read`, or the terminator alone; the terminator must stand alone on its own line. A mention to a conductor whose terminal has ended is saved for the next conductor, and the command tells you the terminal is gone. When the conductor posts to the owner of an already accepted task, the post is published and the command adds a line saying new work needs a new task. `--attach FILE` (repeatable) copies a file of up to 40 MB (all attachments of the ensemble together up to 500 MB; nothing removes them) from your workspace, the state directory or a system temporary directory into `notes/` in the ensemble's state directory, named from the task, the author and the post number, and adds one line per file naming the stored path and size; other files are refused and nothing is posted. A `[done]` or `[checkpoint]` post longer than 1200 characters, or any other post longer than 800, is published and the output adds a reminder: the order a delivery post should follow (can it be merged; commit IDs; checks and results; what was not done or needs attention; what changed) and to move long evidence into an attachment."),
-              zh=('`ens post [--task E-n] [--urgent] [--force] [--attach 文件] [text]`',
-                  "往看板发帖。文字较长时用 `ens post - <<'EOF'`。`ens post`、`ens add`、`ens ask`、`ens return` 和 `ens quip -` 从标准输入读到的文字，如果最后一行是 heredoc 结束词（`EOF`、`EOT` 或 `END`）后面接了 shell 操作符（如 `EOF; ens read`），或只有结束词本身，命令会拒绝且不发布；结束词必须单独占一行。如果点了指挥的名而指挥终端已离场，命令会给一行提示，帖子留给接任的指挥。指挥给已接受任务的负责人发帖时，帖子照常发出，命令多给一行，说明新活要建新任务。 `--attach 文件`（可写多次）把你工作区、状态目录或系统临时目录里不超过 40 MB 的文件复制进这场合奏状态目录的 `notes/`（这场合奏的全部附件合计不超过 500 MB，附件不会被自动删除），按任务、发帖人和帖子编号命名，帖子末尾每个文件加一行写明存放位置和大小；其他文件会被拒绝，帖子也不发。`[done]`、`[checkpoint]` 帖超过 1200 字，或其他帖子超过 800 字时，帖子照发，输出多一段提醒：交付帖的顺序（能否合入；提交号；检查和结果；没做到或要注意的；改了什么），以及把长证据放进附件。"))
+              en=('`ens post [--task E-n] [--urgent] [--force] [--attach FILE] [--unverified ITEM]... [--all-verified] [--defect ITEM]... [text]`',
+                  "Post to the board. Use `ens post - <<'EOF'` for long text. Text read from standard input by `ens post`, `ens add`, `ens ask`, `ens return` and `ens quip -` is refused, and nothing is published, when its last line is a heredoc terminator (`EOF`, `EOT` or `END`) followed by a shell operator, such as `EOF; ens read`, or the terminator alone; the terminator must stand alone on its own line. A mention to a conductor whose terminal has ended is saved for the next conductor, and the command tells you the terminal is gone. When the conductor posts to the owner of an already accepted task, the post is published and the command adds a line saying new work needs a new task. `--attach FILE` (repeatable) copies a file of up to 40 MB (all attachments of the ensemble together up to 500 MB; nothing removes them) from your workspace, the state directory, a system temporary directory or the scratch folder agy gives each conversation (`~/.gemini/antigravity-cli/brain/<id>/scratch/`) into `notes/` in the ensemble's state directory, named from the task, the author and the post number, and adds one line per file naming the stored path and size; other files are refused and nothing is posted. A `[done]` or `[checkpoint]` post longer than 1200 characters, or any other post longer than 800, is published and the output adds a reminder: the order a delivery post should follow (can it be merged; commit IDs; checks and results; what was not done or needs attention; what changed) and to move long evidence into an attachment. On a member's `[done]` post, `--unverified \"item\"` (repeatable) lists one thing the member did not verify (a real device or browser not used, a check not run, a path not exercised) and `--all-verified` says there is none; ens stores the list on the post and adds it at the end of the text as a marked block (`Unverified, n item(s):` and one line per item, or `Unverified: none`). Both on one post, or either on any other post, is refused. A `[done]` post with neither is still published, and the output tells the member how to post a one-line correction: the conductor cannot tell \"nothing\" from \"forgot to say\". `--defect \"item\"` (repeatable, members only) reports a defect the member saw (an error, a failure, a wrong behaviour), on a `[done]` post or on any post with `--task E-n` (a reviewer names the task it reviewed); ens stores the list on the post and adds a marked block (`Defects found, n:`), and `ens accept` of that task then needs a fix task for each (see `ens accept`)."),
+              zh=('`ens post [--task E-n] [--urgent] [--force] [--attach 文件] [--unverified 事项]... [--all-verified] [--defect 事项]... [text]`',
+                  "往看板发帖。文字较长时用 `ens post - <<'EOF'`。`ens post`、`ens add`、`ens ask`、`ens return` 和 `ens quip -` 从标准输入读到的文字，如果最后一行是 heredoc 结束词（`EOF`、`EOT` 或 `END`）后面接了 shell 操作符（如 `EOF; ens read`），或只有结束词本身，命令会拒绝且不发布；结束词必须单独占一行。如果点了指挥的名而指挥终端已离场，命令会给一行提示，帖子留给接任的指挥。指挥给已接受任务的负责人发帖时，帖子照常发出，命令多给一行，说明新活要建新任务。 `--attach 文件`（可写多次）把你工作区、状态目录、系统临时目录或 agy 给每段对话的草稿目录（`~/.gemini/antigravity-cli/brain/<对话号>/scratch/`）里不超过 40 MB 的文件复制进这场合奏状态目录的 `notes/`（这场合奏的全部附件合计不超过 500 MB，附件不会被自动删除），按任务、发帖人和帖子编号命名，帖子末尾每个文件加一行写明存放位置和大小；其他文件会被拒绝，帖子也不发。`[done]`、`[checkpoint]` 帖超过 1200 字，或其他帖子超过 800 字时，帖子照发，输出多一段提醒：交付帖的顺序（能否合入；提交号；检查和结果；没做到或要注意的；改了什么），以及把长证据放进附件。成员的 `[done]` 帖上，`--unverified \"事项\"`（可写多次）列出一件没验证的事（没用真机或真实浏览器、没跑的检查、没走到的路径），`--all-verified` 表示没有；ens 把清单存在帖子里，并在正文末尾加一个固定格式的块（「未验证 n 项：」加每项一行，或「未验证：无」）。两个一起写、或写在别的帖子上，命令拒绝。`[done]` 帖两个都没写时照常发出，输出告诉成员怎么补发一行更正：指挥分不出「没有」和「忘了写」。`--defect \"事项\"`（可写多次，只有成员能用）报告成员看到的缺陷（报错、失败、不对的行为），写在 `[done]` 帖上，或任何带 `--task E-n` 的帖子上（审阅写它审阅的那个任务）；ens 把清单存在帖子里并加一个固定格式的块（「发现缺陷 n 项：」），验收这个任务时每个缺陷都要有修复任务（见 `ens accept`）。"))
     s.add_argument("text", nargs="?", help=msg("text_help"))
     s.add_argument("--force", action="store_true", help=msg("post_force"))
     s.add_argument("--urgent", action="store_true", help=msg("post_urgent"))
     s.add_argument("--task", metavar="E-n", help=msg("post_task"))
     s.add_argument("--attach", action="append", metavar=msg("file_arg"), help=msg("attach_help"))
+    s.add_argument("--unverified", action="append", metavar=msg("item_arg"), help=msg("unverified_post_help"))
+    s.add_argument("--all-verified", action="store_true", help=msg("all_verified_help"))
+    s.add_argument("--defect", action="append", metavar=msg("item_arg"), help=msg("defect_post_help"))
 
     s = command("ask", cmd_ask, msg("ask_help"))
     reference(s, 'advanced', 470,
@@ -2260,9 +2347,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("read", cmd_read, msg("read_help"))
     reference(s, 'everyday', 90,
               en=('`ens read [--since N] [--task E-n]`',
-                  "Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. When a member's third read within 5 minutes finds nothing new, the output adds a note: nobody has written to it, a mention reaches it as a notice when its turn ends, it should keep working and read again after its next commit, and it should take `ens read` out of any helper that adds it to every command. `ens status` lists a member in that state as polling."),
+                  "Print the posts you have not read and remember where you stopped. With `--task E-n` it prints only the posts of that task and does not move your read position; a member that takes over a task uses it to look up what happened earlier. When a member's third read within 5 minutes finds nothing new, the output adds a note: nobody has written to it, a mention reaches it as a notice when its turn ends, it should keep working and read again when a notice says it is mentioned or before `[done]`, it should not add `ens read` to other commands, and it should take `ens read` out of any helper that adds it to every command. `ens status` lists a member in that state as polling."),
               zh=('`ens read [--since N] [--task E-n]`',
-                  '打印自己还没读的帖子，并记下读到哪里。加 `--task E-n` 则只打印这个任务的帖子，并且不改读到哪里；接手一个任务的成员用它查更早发生了什么。成员 5 分钟内第三次读帖仍然没有新东西时，输出多一段话：没人找它，点名会在它这一回合结束时以通知送到，让它继续干活、下次提交后再读，并把 `ens read` 从自己给每条命令加的封装里去掉。`ens status` 会把处在这种状态的成员标为在轮询。'))
+                  '打印自己还没读的帖子，并记下读到哪里。加 `--task E-n` 则只打印这个任务的帖子，并且不改读到哪里；接手一个任务的成员用它查更早发生了什么。成员 5 分钟内第三次读帖仍然没有新东西时，输出多一段话：没人找它，点名会在它这一回合结束时以通知送到，让它继续干活、收到点名通知或发 `[done]` 前再读，不要把 `ens read` 接在别的命令后面，并把它从自己给每条命令加的封装里去掉。`ens status` 会把处在这种状态的成员标为在轮询。'))
     s.add_argument("--since", type=int, metavar="N", help=msg("since_help"))
     s.add_argument("--task", metavar="E-n", help=msg("read_task_help"))
 
@@ -2288,9 +2375,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("watch", cmd_watch, msg("watch_help"))
     reference(s, 'everyday', 220,
               en=('`ens watch [-e ID] on\\|off\\|status\\|brief\\|reviewed [--note "<text>"]`',
-                  "Conductor only. The Scribe's local watch is off by default. `status` shows its setting, last run, last accepted review and the activity awaiting review. `brief` prints an English brief for a read-only reviewer. `reviewed` records an accepted review, resets the activity counts and can save a note. `ens status` also shows the watch setting and last run."),
+                  "Conductor only. The Scribe's local watch is off by default. `status` shows its setting, last run, last accepted review and the activity awaiting review. `brief` prints an English brief for a read-only reviewer. `reviewed` records an accepted review, resets the activity counts and can save a note; `ens accept` of the task whose brief came from `brief` does the same, counting again from the time of that brief. `ens status` also shows the watch setting and last run."),
               zh=('`ens watch [-e ID] on\\|off\\|status\\|brief\\|reviewed [--note "<text>"]`',
-                  '仅指挥可用。场记巡查默认关闭。`status` 显示开关、上次运行和接受审阅的时间，以及待审阅的活动。`brief` 输出可交给成员的英文只读审阅说明。`reviewed` 记录审阅已被接受，重新开始统计，也可附备注。`ens status` 也显示开关和上次运行时间。'))
+                  '仅指挥可用。场记巡查默认关闭。`status` 显示开关、上次运行和接受审阅的时间，以及待审阅的活动。`brief` 输出可交给成员的英文只读审阅说明。`reviewed` 记录审阅已被接受，重新开始统计，也可附备注；用 `ens accept` 验收拿 `brief` 说明的那项任务时也一样，从生成说明的时间起重新统计。`ens status` 也显示开关和上次运行时间。'))
     s.add_argument("action", choices=("on", "off", "status", "reviewed", "brief"))
     s.add_argument("--note", help=msg("watch_note_help"))
 
@@ -2299,9 +2386,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("survey", cmd_survey, msg("survey_help"))
     reference(s, 'everyday', 200,
               en=('`ens survey [-e ID] [--since 2h] [--json]`',
-                  'Review friction across all ensembles or for one ID. Open ensembles without a conductor appear first, with the number of members still present and the time since the conductor left, when known. The report omits their unread conductor mentions. It also shows command failures and repeated failures by caller, current startup dialogs, tasks returned at least twice, mentions and deliveries pending at least 30 minutes, and open ensembles missing scope. It also prints the number of tasks accepted under two minutes after the done post with no reviewer or look member in between. A Pace and reads section repeats the Pace line of `ens status` for each open ensemble (or the one given with `-e`) and lists how many times each member ran `ens read` and how many of those reads found nothing new. The report follows `ENSEMBLE_LANG`, then `LC_ALL` or `LANG`. With `-e`, it follows that ensemble’s language. JSON keys are the same in both languages. Routine wait timeouts and signal-stopped `wait --follow` runs are omitted. Caption refusals appear under failed commands with the rule names. Each directory gets one row for distinct ensembles that started within an hour of another start, with the count, first and last start times, and IDs. Reusing or reopening an ensemble keeps its original start time and ID. `--since` limits events to the specified period. Current issues can still appear for older open ensembles. Without hc, the report skips startup dialogs and says so. A Post length and attachments section shows, for each ensemble, the number of delivery posts, their median and 90th percentile length, the share over the 1200-character limit, how often the reminder fired, the attachments written, and how many of them someone other than the author read with `ens show --attach`.'),
+                  'Review friction across all ensembles or for one ID. Open ensembles without a conductor appear first, with the number of members still present and the time since the conductor left, when known. The report omits their unread conductor mentions. It also shows command failures and repeated failures by caller, current startup dialogs, tasks returned at least twice, mentions and deliveries pending at least 30 minutes, open ensembles missing scope, and ensembles whose conductor the scribe reminded to hand research to a member (counted separately for many project file reads and for long work without an `ens` command). It also prints the number of tasks accepted under two minutes after the done post with no reviewer or look member in between. A Pace and reads section repeats the Pace line of `ens status` for each open ensemble (or the one given with `-e`) and lists how many times each member ran `ens read` and how many of those reads found nothing new. The report follows `ENSEMBLE_LANG`, then `LC_ALL` or `LANG`. With `-e`, it follows that ensemble’s language. JSON keys are the same in both languages. Routine wait timeouts and signal-stopped `wait --follow` runs are omitted. Caption refusals appear under failed commands with the rule names. Each directory gets one row for distinct ensembles that started within an hour of another start, with the count, first and last start times, and IDs. Reusing or reopening an ensemble keeps its original start time and ID. `--since` limits events to the specified period. Current issues can still appear for older open ensembles. Without hc, the report skips startup dialogs and says so. A Post length and attachments section shows, for each ensemble, the number of delivery posts, their median and 90th percentile length, the share over the 1200-character limit, how often the reminder fired, the attachments written, and how many of them someone other than the author read with `ens show --attach`.'),
               zh=('`ens survey [-e ID] [--since 2h] [--json]`',
-                  '查看全部合奏或指定一场的卡点。没有指挥的开放合奏列在最前面，显示还有几位成员在场，以及指挥已离场多久（如果能查到）。这些合奏的未读指挥点名会略过。报告还列出命令失败、同一调用者的反复失败、当前启动对话框、退回至少两次的任务、至少 30 分钟未读的点名和未处理的交付，以及仍在进行但缺少范围记录的合奏。报告还会列出完成帖发出后不满两分钟就验收、其间没有审阅成员或只读成员看过的任务个数。「节奏和读帖」一节对每场进行中的合奏（或 `-e` 指定的那场）给出和 `ens status` 相同的节奏一行，并列出每位成员运行 `ens read` 的次数和其中没读到新东西的次数。报告语言依次参考 `ENSEMBLE_LANG`、`LC_ALL` 和 `LANG`。指定 `-e` 时使用该场合奏的语言。两种语言的 JSON 键相同。正常等待超时和因信号结束的 `wait --follow` 会略过。文案被拒会在命令失败中列出检查规则名称。同一目录下，与另一场开场相隔一小时以内的合奏合并为一行，列出场数、最早和最晚的开场时间及合奏 ID。复用或重开沿用原来的开场时间和 ID。`--since` 只统计指定时段内发生的事件。更早开始且仍在进行的合奏也可能列出当前的卡点。hc 不可用时会跳过启动对话框并说明。 「帖子长度和附件」一节按合奏列出：交付帖条数、长度中位数和 90% 分位、超过 1200 字的比例、提醒了几次、写了几个附件，以及其中几个被发帖人以外的人用 `ens show --attach` 读过。'))
+                  '查看全部合奏或指定一场的卡点。没有指挥的开放合奏列在最前面，显示还有几位成员在场，以及指挥已离场多久（如果能查到）。这些合奏的未读指挥点名会略过。报告还列出命令失败、同一调用者的反复失败、当前启动对话框、退回至少两次的任务、至少 30 分钟未读的点名和未处理的交付、仍在进行但缺少范围记录的合奏，以及场记提醒过指挥把调查交给成员的合奏（读了很多项目文件、很久没跑 `ens` 命令，分开计数）。报告还会列出完成帖发出后不满两分钟就验收、其间没有审阅成员或只读成员看过的任务个数。「节奏和读帖」一节对每场进行中的合奏（或 `-e` 指定的那场）给出和 `ens status` 相同的节奏一行，并列出每位成员运行 `ens read` 的次数和其中没读到新东西的次数。报告语言依次参考 `ENSEMBLE_LANG`、`LC_ALL` 和 `LANG`。指定 `-e` 时使用该场合奏的语言。两种语言的 JSON 键相同。正常等待超时和因信号结束的 `wait --follow` 会略过。文案被拒会在命令失败中列出检查规则名称。同一目录下，与另一场开场相隔一小时以内的合奏合并为一行，列出场数、最早和最晚的开场时间及合奏 ID。复用或重开沿用原来的开场时间和 ID。`--since` 只统计指定时段内发生的事件。更早开始且仍在进行的合奏也可能列出当前的卡点。hc 不可用时会跳过启动对话框并说明。 「帖子长度和附件」一节按合奏列出：交付帖条数、长度中位数和 90% 分位、超过 1200 字的比例、提醒了几次、写了几个附件，以及其中几个被发帖人以外的人用 `ens show --attach` 读过。'))
     reference(s, 'everyday', 210,
               en=('`ens survey --pending`',
                   'List the same pending items as All ensembles in JSON, across all open local ensembles. Use without `-e` or `--since`.'),
@@ -2328,10 +2415,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("ticket", cmd_ticket, msg("ticket_set_help"))
     reference(s, 'everyday', 237,
-              en=('`ens ticket ID=STATE [ID=STATE ...] ["reason" \\| --reason TEXT] [--assignee NAME] [--user-accepted "words"]`',
-                  "Conductor only, in a project with a ticket system: set the state of one or more tickets with one reason, outside `ens accept`, `ens return` and `ens drop`, for example to correct a wrong write, to reopen a ticket, or to close tickets the user approved. A ticket no task is linked to may be set too. Every pair is checked before any file is written; `--user-accepted` is recorded only when a state needs it; when none does, the command says so and records nothing. ens writes in the ensemble's directory, where the project's own board reads the files, so it shows at once. A state the ticket already has is accepted too: ens writes nothing and records the decision (\"open is right\"). `--assignee NAME` also sets the ticket's Assignee, where its record type has one; `--assignee \"\"` removes it. The state must be one the ticket's record type allows (a state that needs the user's acceptance, such as done, also needs `--user-accepted`). ens writes it into the ticket file, updates its record of what it wrote on every linked task so no later repair puts the old state back, keeps the reason so the scribe does not flag the ticket, and posts one line on the board. Wherever a command takes a ticket (`--ticket`, `--ticket-despite`, `--ticket-state`, `--ticket-keep`, `ens ticket`, `ens ask --ticket`), the full id, a unique file name (`014-scale`), a unique leading number (`014`, only when no other record has it) or a path is accepted; a name that matches several records is refused with their full ids to copy, and one that matches none with the records whose names are similar (the same leading number and a similar name, or a small typo), or with \"no record named X\" when none is. Output and board lines always print the full id. A ticket and its state are one word (`T-1=done`); `ens ticket T-1 done` is refused with the corrected command. When the project's system also keeps Specs and Maps as records, `ens ticket` can set those too, by folder name (`03-main`) or path, with their own states; it refuses `done` while a child record still advances or cannot be read, and needs `--user-accepted` for it; a task cannot be linked to a Spec or Map. See \"Ticket systems\"."),
-              zh=('`ens ticket 工单=状态 [工单=状态 ...] ["原因" \\| --reason 原因] [--assignee 名字] [--user-accepted "原话"]`',
-                  '只有指挥能用，项目有工单系统时：在 `ens accept`、`ens return`、`ens drop` 之外改一张或几张工单的状态（共用一个原因），例如改正写错的状态、重新打开一张票、关掉用户批准关闭的票。没有任务关联的票也能改。每一对都先检查，通过了才写文件；`--user-accepted` 只在有一对状态需要它时记下；都不需要时，命令会说明，不记原话。ens 写在合奏所在的目录里，项目的看板读的就是这里，所以马上显示。票已经是这个状态时也接受：不写文件，只记下这个决定（「open 就是对的」）。`--assignee 名字` 同时设这张票的 Assignee（这类记录有这个字段时）；`--assignee ""` 删掉它。状态必须是这类记录允许的（done 这类要用户验收的状态还要带 `--user-accepted`）。ens 把它写进票文件，同步更新每个关联任务上「ens 写过什么」的记录，免得之后的修复把旧状态写回去；原因记下来，场记不再为这张票提醒；看板上发一行。凡是命令里要写工单的地方（`--ticket`、`--ticket-despite`、`--ticket-state`、`--ticket-keep`、`ens ticket`、`ens ask --ticket`），都可以写完整工单号、唯一的文件名（`014-scale`）、唯一的开头编号（`014`，没有别的记录也用这个编号时才行）或路径；名字对上好几条记录时拒绝并列出它们的完整工单号供复制；一条也对不上时，列出名字相近的记录（开头编号相同且名字相近，或只差个别字母），没有相近的就直接说「没有名为 X 的记录」。输出和看板上写的永远是完整工单号。工单和状态连着写成 `T-1=done`；写成两个词（`ens ticket T-1 done`）会被拒绝，并给出改好的命令。工单系统也把 Spec、Map 当记录时，`ens ticket` 也能改它们，写文件夹名（`03-main`）或路径即可，状态用它们自己的那一套；还有子记录在推进或读不出状态时拒绝写 `done`，写 `done` 要带 `--user-accepted`；任务不能关联 Spec 或 Map。见「工单系统」。'))
+              en=('`ens ticket ID=STATE [ID=STATE ...] ["reason" \\| --reason TEXT] [--assignee NAME] [--user-accepted SOURCE]`',
+                  "Conductor only, in a project with a ticket system: set the state of one or more tickets with one reason, outside `ens accept`, `ens return` and `ens drop`, for example to correct a wrong write, to reopen a ticket, or to close tickets the user approved. A ticket no task is linked to may be set too. Every pair is checked before any file is written; `--user-accepted SOURCE` (`said:N`, `Q-N` or `reply:ID`: where the user said it; ens quotes the words, typed words and a bare \"continue\" or \"ok\" are refused) is recorded only when a state needs it; when none does, the command says so and records nothing. ens writes in the ensemble's directory, where the project's own board reads the files, so it shows at once. A state the ticket already has is accepted too: ens writes nothing and records the decision (\"open is right\"). `--assignee NAME` also sets the ticket's Assignee, where its record type has one; `--assignee \"\"` removes it. The state must be one the ticket's record type allows (a state that needs the user's acceptance, such as done, also needs `--user-accepted SOURCE`). ens writes it into the ticket file, updates its record of what it wrote on every linked task so no later repair puts the old state back, keeps the reason so the scribe does not flag the ticket, and posts one line on the board. Wherever a command takes a ticket (`--ticket`, `--ticket-despite`, `--ticket-state`, `--ticket-keep`, `ens ticket`, `ens ask --ticket`), the full id, a unique file name (`014-scale`), a unique leading number (`014`, only when no other record has it) or a path is accepted; a name that matches several records is refused with their full ids to copy, and one that matches none with the records whose names are similar (the same leading number and a similar name, or a small typo), or with \"no record named X\" when none is. Output and board lines always print the full id. A ticket and its state are one word (`T-1=done`); `ens ticket T-1 done` is refused with the corrected command. When the project's system also keeps Specs and Maps as records, `ens ticket` can set those too, by folder name (`03-main`) or path, with their own states; it refuses `done` while a child record still advances or cannot be read, and needs `--user-accepted SOURCE` for it; a task cannot be linked to a Spec or Map. See \"Ticket systems\"."),
+              zh=('`ens ticket 工单=状态 [工单=状态 ...] ["原因" \\| --reason 原因] [--assignee 名字] [--user-accepted 出处]`',
+                  '只有指挥能用，项目有工单系统时：在 `ens accept`、`ens return`、`ens drop` 之外改一张或几张工单的状态（共用一个原因），例如改正写错的状态、重新打开一张票、关掉用户批准关闭的票。没有任务关联的票也能改。每一对都先检查，通过了才写文件；`--user-accepted 出处`（`said:N`、`Q-N` 或 `reply:ID`：用户在哪里说的；原话由 ens 引用，直接打的字和「继续」「好」这类单个词会被拒绝）只在有一对状态需要它时记下；都不需要时，命令会说明，不记原话。ens 写在合奏所在的目录里，项目的看板读的就是这里，所以马上显示。票已经是这个状态时也接受：不写文件，只记下这个决定（「open 就是对的」）。`--assignee 名字` 同时设这张票的 Assignee（这类记录有这个字段时）；`--assignee ""` 删掉它。状态必须是这类记录允许的（done 这类要用户验收的状态还要带 `--user-accepted 出处`）。ens 把它写进票文件，同步更新每个关联任务上「ens 写过什么」的记录，免得之后的修复把旧状态写回去；原因记下来，场记不再为这张票提醒；看板上发一行。凡是命令里要写工单的地方（`--ticket`、`--ticket-despite`、`--ticket-state`、`--ticket-keep`、`ens ticket`、`ens ask --ticket`），都可以写完整工单号、唯一的文件名（`014-scale`）、唯一的开头编号（`014`，没有别的记录也用这个编号时才行）或路径；名字对上好几条记录时拒绝并列出它们的完整工单号供复制；一条也对不上时，列出名字相近的记录（开头编号相同且名字相近，或只差个别字母），没有相近的就直接说「没有名为 X 的记录」。输出和看板上写的永远是完整工单号。工单和状态连着写成 `T-1=done`；写成两个词（`ens ticket T-1 done`）会被拒绝，并给出改好的命令。工单系统也把 Spec、Map 当记录时，`ens ticket` 也能改它们，写文件夹名（`03-main`）或路径即可，状态用它们自己的那一套；还有子记录在推进或读不出状态时拒绝写 `done`，写 `done` 要带 `--user-accepted 出处`；任务不能关联 Spec 或 Map。见「工单系统」。'))
     s.add_argument("words", nargs="*", metavar=msg("ticket_words_arg"), help=msg("ticket_set_words_help"))
     s.add_argument("--reason", metavar=msg("ticket_reason_arg"), help=msg("ticket_reason_help"))
     s.add_argument("--assignee", metavar=msg("name"), help=msg("ticket_assignee_help"))
@@ -2370,12 +2457,32 @@ def build_parser() -> argparse.ArgumentParser:
     s = command("accept", cmd_accept, msg("accept_help"))
     reference(s, 'everyday', 120,
               en=('`ens accept E-n`',
-                  'Conductor only: accept a reported task. `--opened "<what you ran or looked at, and what you saw>"` is recorded in the acceptance post, so the user can read it on the board and in `ens show E-n`; it is accepted for any acceptance and must be at least 12 characters and more than a repeat of the task id or `done`. If the task\'s done post is under 120 seconds old (`ENSEMBLE_FAST_ACCEPT_SECONDS` changes this) and no reviewer or look member has posted on the task since, `--opened` is required: without it the command refuses, accepts nothing and says so. For a task with nothing to see, hear or use, write `--opened "nothing to open: <why>"`. The usage journal records `fast_accept` and `opened`, and `ens survey` prints how many such acceptances it found, with and without `--opened`. When no deliverable is recorded, or 10 or more tasks were accepted since it was, the output adds a line asking the conductor to record where the result is now with `ens deliverable`. For a task linked to tickets, every linked ticket needs a decision: `--ticket-state ID=STATE` writes a state the ticket\'s record type allows (one that needs the user\'s acceptance, such as done, also needs `--user-accepted "the user\'s words"`), and `--ticket-keep ID=REASON` leaves it as it is. Without a decision for each, the command refuses, accepts nothing and prints each ticket\'s current state with the lines to copy (see "Ticket systems").'),
+                  'Conductor only: accept a reported task. `--opened "<what you ran or looked at, and what you saw>"` is recorded in the acceptance post, so the user can read it on the board and in `ens show E-n`; it is accepted for any acceptance and must be at least 12 characters and more than a repeat of the task id or `done`. If the task\'s done post is under 120 seconds old (`ENSEMBLE_FAST_ACCEPT_SECONDS` changes this) and no reviewer or look member has posted on the task since, `--opened` is required: without it the command refuses, accepts nothing and says so. For a task with nothing to see, hear or use, write `--opened "nothing to open: <why>"`. The usage journal records `fast_accept` and `opened`, and `ens survey` prints how many such acceptances it found, with and without `--opened`. When no deliverable is recorded, or 10 or more tasks were accepted since it was, the output adds a line asking the conductor to record where the result is now with `ens deliverable`. If the task\'s latest `[done]` post lists unverified items (`ens post --unverified`), or has no list but its text says something was not verified (phrases such as 未验证, 未核实, 没有在真机, "not verified", "untested", "could not check"; the command prints the sentences it found), every item needs one decision or the command refuses, accepts nothing and prints the items with the lines to copy: `--item-verified N="what you opened or ran now, and what you saw"` (at least 12 characters, as for `--opened`), `--item-send N=E-n` (a task that will verify it; it must exist and not be this one), `--item-task N="who verifies what"` (creates that task in the same command, with this text as its title; at least 8 characters), `--item-left N="what to do; pass: what a pass looks like"` (a check of what is delivered now that only the user can do; a part starting `open:` says what to open, needed when no way to open the result is recorded with `ens deliverable` and the steps name no URL, file or build; without steps and a pass the command refuses with an example), or `--item-later N="..."` (a suggestion or follow-up, at least 8 characters: kept under `suggestions` in the deliverable state, shown as one folded line in the board\'s result block and in `ens unverified`, never counted as waiting for the user). An `--item-left` note that reads like a suggestion (paid data, ads, retention, other markets, finding other people, "after the user picks", "once it is built", "if needed" and the like) is refused and pointed to `--item-later`, and so is a note that only tells the user something, such as 请用户知悉, 告知用户, 仅供参考, "please note", "for the user\'s information" or "the user has been informed". Items sent to a task and items left for the user are written in the acceptance post and kept in the deliverable state with their owner (the task, or the user): the board shows the user\'s as one line, "N items for you to check yourself", under "Waiting for you", with the checks behind it (what to open, what to do, what a pass looks like, and the buttons described under `ens unverified`), and the result block and `ens deliverable` show all of them until they are closed. An item that repeats one still open (the same text or the same note once release numbers such as 1203-14 and ids such as E-12 are left out, or naming its U-n) is merged into that one, the new task noted, instead of getting a new number; the acceptance post says so. Kept items close themselves, with a note in the acceptance post: an item sent to a task, once that task is accepted; an item about a defect, once a task is accepted whose brief came later and names its U-n or quotes its error (such as `x is not defined`). `--item-later` is for optional ideas only: a note that is a check of the delivered work (a real device, a real person, the live site) or names what the conductor does next is refused with the words found, and pointed to `--item-left` (steps and a pass) or `--item-task` and `--item-send`; an `--item-left` note that only asks the user to confirm or decide something is refused and pointed to `ens ask`. `--item-later` that waits for the user to decide (拍板, "waits for the user", asks the user to confirm) is refused as a decision unless it names an open question (a board `Q-n`, or the id of a question waiting in the ticket system), so ask with `ens ask` first; a note that names the conductor\'s own next step is refused even then. `--item-send` refuses a task no member has taken, which has no brief. When the task an item was sent to is accepted and its done post lists the item again, the item takes the owner chosen for the new listing instead of closing with the task; items its done post does not list close as before. A suggestion that repeats a kept one, or differs by a word or two, is merged into it; suggestions of one kind (a check on a real phone, by ear, on a narrow screen, a paid ad test) are folded into the earliest, and a suggestion that is the conductor\'s own next step, not on the live site or a real device, leaves the list once a later task is accepted. A check left for the user with no pass condition that is about a release older than the latest two, and one that asks the user to decide, leave the user\'s list (kept in history, closed "replaced by release X"; decisions are posted to the conductor to ask). Items left for the user that are one kind of check (a real iPhone, a real Android phone, a person listening, a side-by-side with the original game, other players, long play, refreshing to the latest release; found from words in the item and its note, and not for an item that waits for a decision first) are folded: items of that kind from a later acceptance replace the older ones, which move to the closed list marked `replaced`, so the board and `ens unverified` show the steps of the latest release only. A defect someone saw is not an unverified item: when the done post, or a post by another member on the task after it, reports one (declared with `ens post --defect`, or, for a post without that list, a line with phrases such as "is not defined", "TypeError", FAIL, 报错, 白屏, 阻断, 不通过 or "3 项失败", not right after a word that says none such as "0", "no" or 无, not right after 不是, \"not a\" or \"isn\'t a\", not in the description of a check or of what a command does on bad input, and not in a clause that says it was fixed), every defect needs one decision or the command refuses and prints them as D1, D2...: `--defect-task N="what to fix and how to re-test"` (creates the fix task in the same command; `1,2=` makes one task for several), `--defect-send N=E-n` (an existing task that is not accepted or dropped), or `--defect-not N="why this is not a defect"` (at least 12 characters, for a line found by mistake). An unverified item that reads like a defect cannot be left for the user: `--item-send N=D1` sends it to the task made or named for defect 1. Created tasks are open; the output names them so you can `ens assign` them. A post that declared `--all-verified` needs nothing; a done post that declared nothing and has no such phrase is accepted with a note saying so. This works together with `--opened` and the ticket decisions, and one refusal lists both kinds of missing decisions. For a task linked to tickets, every linked ticket needs a decision: `--ticket-state ID=STATE` writes a state the ticket\'s record type allows (one that needs the user\'s acceptance, such as done, also needs `--user-accepted SOURCE`), and `--ticket-keep ID=REASON` leaves it as it is. Without a decision for each, the command refuses, accepts nothing and prints each ticket\'s current state with the lines to copy (see "Ticket systems").'),
               zh=('`ens accept E-n`',
-                  '只有指挥能用：验收一个已报告完成的任务。`--opened "<你运行或打开了什么，看到了什么>"` 会写进验收帖，用户在看板和 `ens show E-n` 里都能读到；任何验收都可以带，至少 12 个字符，且不能只是任务编号或 `done`。如果完成帖发出不到 120 秒（可用 `ENSEMBLE_FAST_ACCEPT_SECONDS` 调整），且之后没有审阅成员或只读成员在该任务下发过帖，就必须带 `--opened`：不带则命令拒绝、不验收，并说明原因。任务没有什么要给用户看、听或使用的，就写 `--opened "nothing to open: <原因>"`。使用记录里会写 `fast_accept` 和 `opened`，`ens survey` 会列出这类验收的个数，并分开写了和没写 `--opened` 的。还没有成果条目，或记下之后又验收了 10 个以上的任务时，输出多一行，请指挥用 `ens deliverable` 说明成果现在在哪。任务关联了工单时，每张关联的票都要指挥决定：`--ticket-state 工单=状态` 写这类记录允许的状态（done 这类要用户验收的状态还要带 `--user-accepted "用户的原话"`），`--ticket-keep 工单=原因` 保持原状。有一张没决定，命令就拒绝、不验收，并列出每张票现在的状态和可以直接复制的写法（见「工单系统」）。'))
+                  '只有指挥能用：验收一个已报告完成的任务。`--opened "<你运行或打开了什么，看到了什么>"` 会写进验收帖，用户在看板和 `ens show E-n` 里都能读到；任何验收都可以带，至少 12 个字符，且不能只是任务编号或 `done`。如果完成帖发出不到 120 秒（可用 `ENSEMBLE_FAST_ACCEPT_SECONDS` 调整），且之后没有审阅成员或只读成员在该任务下发过帖，就必须带 `--opened`：不带则命令拒绝、不验收，并说明原因。任务没有什么要给用户看、听或使用的，就写 `--opened "nothing to open: <原因>"`。使用记录里会写 `fast_accept` 和 `opened`，`ens survey` 会列出这类验收的个数，并分开写了和没写 `--opened` 的。还没有成果条目，或记下之后又验收了 10 个以上的任务时，输出多一行，请指挥用 `ens deliverable` 说明成果现在在哪。任务最新的 `[done]` 帖列了未验证项（`ens post --unverified`），或者没有清单但正文里写了没验证的话（如「未验证」「未核实」「没有在真机」「not verified」「untested」「could not check」；命令会打印它找到的句子）时，每一项都要有一个决定，否则命令拒绝、不验收，并列出各项和可以直接复制的写法：`--item-verified N="我现在打开或运行了什么、看到了什么"`（至少 12 个字符，要求同 `--opened`）、`--item-send N=E-n`（交给一个会去验证它的任务，该任务要存在且不是本任务）、`--item-task N="谁去验证什么"`（在同一条命令里新建这个任务，这段话就是标题；至少 8 个字符）、`--item-left N="做什么；通过：看到什么算通过"`（对现在交付的东西、只有用户能做的检查；以「打开：」开头的一段写打开什么，成果没用 `ens deliverable` 记打开方式、步骤里也没有网址、文件或版本时必须写；没写步骤和通过标准时命令拒绝并给一个例子），或 `--item-later N="…"`（建议或以后的事，至少 8 个字符：记在成果状态的 `suggestions` 里，看板成果块里收成一行，`ens unverified` 里也列出，不算等用户处理）。读起来是建议的 `--item-left`（买数据、投广告、留存、别的市场、找别人试、「用户选定后」「做出来后」「如需」这类）会被拒绝并请你改用 `--item-later`；只是告诉用户一声的说明，如「请用户知悉」「告知用户」「仅供参考」「please note」「for the user\'s information」「the user has been informed」，同样拒绝。交给任务的项和留给用户的项都写进验收帖，连同负责的一方（任务或用户）记在成果状态里：看板在「等你处理的事」里把用户的项显示成一行「N 项要你亲自验证」，点开是每项的检查（打开什么、做什么、看到什么算通过，以及 `ens unverified` 里说的按钮）；成果块和 `ens deliverable` 显示全部，直到关掉。和一项还开着的项重复（去掉 1203-14 这类版本号和 E-12 这类编号后文字或说明相同，或写了它的 U-n）时，并进那一项、记下这次的任务，不另编号，验收帖里写明。留着的项会自己关掉，验收帖里写明原因：交给任务的项，在那个任务验收时；关于缺陷的项，在之后有任务验收、且它的任务说明写了这一项的 U-n 或引用了它的报错（如 `x is not defined`）时。`--item-later` 只给可选的想法：写的是对现在交付的东西的检查（真机、真人、线上站点）或指挥自己接下来要做的事，会被拒绝并列出找到的词，请改用 `--item-left`（写步骤和通过标准）或 `--item-task`、`--item-send`；`--item-left` 里只是请用户确认或决定某件事的，也被拒绝并请改用 `ens ask`。等用户拍板的 `--item-later`（拍板、「等用户」、请用户确认）除非写明一个还没答的问题（看板的 `Q-n`，或工单系统里等回答的问题编号）就会被当成决定拒绝，请先用 `ens ask` 问；写的是指挥自己接下来要做的事，即使这样也拒绝。`--item-send` 不接收没有成员领走、没有任务说明的任务。交给某个任务的项，那个任务验收时它的完成帖又列了这一项，这一项改成新列时选的负责方，不随任务关掉；完成帖没再列的项照旧关掉。和已记的建议重复、或只差一两个字的建议，并进那一条；同一类的建议（真机检查、用耳朵听、窄屏、买量测试）并进最早的那条，指挥自己接下来要做的步骤（不是线上站点或真机上的）在之后又有任务验收后，离开建议列表。留给用户、没有通过标准、写的是比最新两个版本更老版本的检查，以及要用户做决定的项，会离开用户的清单（记入历史，标「已由版本 X 取代」；决定会点名转给指挥去问用户）。留给用户、属于同一类检查的项（真机 iPhone、真机 Android、真人听声音、和原作对照、别的玩家试玩、长时间游玩、刷新到最新版本；按项和说明里的词判断，要等用户先做决定的项不算）会合并：之后验收留下的同类项取代较旧的，旧项移进已关闭的清单、标为 `replaced`，所以看板和 `ens unverified` 每类只显示最新版本的步骤。发现的缺陷不是未验证项：完成帖，或之后别的成员在这个任务下的帖子报了缺陷（用 `ens post --defect` 声明的；没有这个清单的帖子，看正文里有没有「is not defined」「TypeError」「FAIL」「报错」「白屏」「阻断」「不通过」「3 项失败」这类话，紧跟在「0」「无」「no」这类表示没有的词后面的不算，「不是」「并非」这类词后面的不算，描述检查怎么判断或命令遇到错误输入怎么办的话也不算，说已修复的那一句也不算）时，每个缺陷都要有一个决定，否则命令拒绝，并把它们列成 D1、D2……：`--defect-task N="修什么、怎么复测"`（在同一条命令里新建修复任务；`1,2=` 一个任务修几个）、`--defect-send N=E-n`（交给一个没验收、没作废的已有任务）、`--defect-not N="为什么不是缺陷"`（至少 12 个字符，给找错了的句子）。读起来是缺陷的未验证项也不能留给用户：`--item-send N=D1` 交给为缺陷 1 建或指定的任务。新建的任务是 open 状态，输出会写出编号，方便你 `ens assign`。帖子声明了 `--all-verified` 就什么都不用做；完成帖没声明、正文也没有这类话时照常验收，并多一行说明没声明。这些和 `--opened`、工单决定可以一起写，一次拒绝同时列出两类缺的决定。任务关联了工单时，每张关联的票都要指挥决定：`--ticket-state 工单=状态` 写这类记录允许的状态（done 这类要用户验收的状态还要带 `--user-accepted 出处`），`--ticket-keep 工单=原因` 保持原状。有一张没决定，命令就拒绝、不验收，并列出每张票现在的状态和可以直接复制的写法（见「工单系统」）。'))
     s.add_argument("task")
     s.add_argument("--opened", help=msg("opened_help"))
+    s.add_argument("--item-verified", action="append", metavar=msg("item_pair_arg"), help=msg("item_verified_help"))
+    s.add_argument("--item-send", action="append", metavar=msg("item_pair_arg"), help=msg("item_send_help"))
+    s.add_argument("--item-left", action="append", metavar=msg("item_pair_arg"), help=msg("item_left_help"))
+    s.add_argument("--item-later", action="append", metavar=msg("item_pair_arg"), help=msg("item_later_help"))
+    s.add_argument("--item-task", action="append", metavar=msg("item_pair_arg"), help=msg("item_task_help"))
+    s.add_argument("--defect-task", action="append", metavar=msg("item_pair_arg"), help=msg("defect_task_help"))
+    s.add_argument("--defect-send", action="append", metavar=msg("item_pair_arg"), help=msg("defect_send_help"))
+    s.add_argument("--defect-not", action="append", metavar=msg("item_pair_arg"), help=msg("defect_not_help"))
     _ticket_state_options(s, user=True)
+
+    s = command("unverified", cmd_unverified, msg("unverified_help"))
+    reference(s, 'everyday', 125,
+              en=('`ens unverified [U-n]... [--task E-n] ["evidence"] [--user [--problem TEXT] [--all]]`',
+                  'List the unverified items kept open when accepting (see `ens accept`): the checks left for the user with what to open, what to do and what a pass looks like, then the others, each with who it waits for (the user, a task, or nobody for items kept before owners were recorded) and the later tasks that reported it again; or, as the conductor, close items with what you opened or ran and saw (at least 12 characters, written last): name one or several (`U-1 U-4` or `U-1,U-4`), or add `--task E-n` for every open item that task left. One post records them all. The open items show in the board\'s result block, in `ens deliverable` and in a shift handover until they are closed. Every 10 minutes the scribe does the same closing and folding as `ens accept` for items kept before (an older ens, or a task accepted without it) and posts what changed, mentioning no one. The suggestions kept with `--item-later` (or moved there because they read like one) are listed last. `--user` is for the board\'s buttons, run by the user: `ens unverified U-n --user` closes a check as checked by the user ("Looked, fine"), `--user --problem "<what the user saw>"` closes it too and posts the words to the conductor as a mention so it makes a fix task ("Something is wrong"), and `ens unverified --all --user` closes every check left for the user and records "none of these need checking" as the user\'s decision in `ens said`. A second click on an item already closed by the user does nothing; `--user` from a member\'s or the conductor\'s terminal is refused.'),
+              zh=('`ens unverified [U-n]... [--task E-n] ["证据"] [--user [--problem 文字] [--all]]`',
+                  '列出验收时留着的未验证项：先是留给用户的检查，写打开什么、做什么、看到什么算通过，再是其他项，每项写明在等谁（用户、某个任务；记录负责方之前留下的旧项写「没人负责」），以及之后又报了它的任务；指挥也可以关掉项，写明打开或运行了什么、看到了什么（至少 12 个字符，放在最后）：写一项或几项（`U-1 U-4` 或 `U-1,U-4`），或加 `--task E-n` 关掉这个任务留下的全部项，一条帖子记下全部。留着的项显示在看板的成果里、`ens deliverable` 里和换班交接里，直到关掉。场记每 10 分钟对之前留下的项（旧版 ens 留下的，或验收时没处理到的）做和 `ens accept` 一样的自动关闭与合并，有变化就发一帖说明，不点任何人的名。用 `--item-later` 记下的建议（以及读起来像建议、被挪过去的旧项）列在最后。`--user` 是看板上的按钮用的，由用户点：`ens unverified U-n --user` 把一项记成用户验证过并关掉（「看过，没问题」），`--user --problem "<用户看到了什么>"` 同样关掉，并把这段话点名转给指挥，由它建修复任务（「有问题」），`ens unverified --all --user` 关掉全部留给用户的检查，把「这些都不用验证了」记成用户的决定，`ens said` 里能看到。用户已经关掉的项再点一次什么都不做；从成员或指挥的终端用 `--user` 会被拒绝。'))
+    s.add_argument("items", nargs="*", metavar=msg("unverified_close_arg"))
+    s.add_argument("--task", metavar="E-n", help=msg("unverified_task_help"))
+    s.add_argument("--user", action="store_true", help=msg("unverified_user_help"))
+    s.add_argument("--problem", metavar=msg("item_arg"), help=msg("unverified_problem_help"))
+    s.add_argument("--all", action="store_true", help=msg("unverified_all_help"))
 
     s = command("return", cmd_return, msg("return_help"))
     reference(s, 'everyday', 130,

@@ -1,0 +1,8 @@
+W1220 11:12:15.305762      11 browser.go:402] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host
+I1220 11:12:19.270848  40001 machine_generate.go:599] Run: attempt 1 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host), retrying in 4s
+I1220 11:34:17.152021  40001 machine_generate.go:599] Run: attempt 8 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host), retrying in 24.876730771s
+I1220 12:12:13.636837      11 browser.go:414] token refreshed, new expiry=2026-12-20 13:12:12.636796 +0800 +08 m=+92766.834164792
+I1220 12:27:51.587341  40001 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xd1523786f4453c5d ResponseID: Llkna4iwL4mkqfkPlJeemAE
+I1220 12:28:04.055309  40001 machine_generate.go:599] Run: attempt 1 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": net/http: TLS handshake timeout), retrying in 4s
+I1220 12:48:26.296981  40001 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xdd8c7339b14d659e ResponseID: D14na865NMCM694PqISMiAM
+I1220 12:49:28.131483  40001 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x6a111ab21199e29 ResponseID: TV4na_2RHvvTmNMPus2skA0

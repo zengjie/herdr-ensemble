@@ -300,21 +300,28 @@ OPTIONS = {
     "stopped_after": ("ENSEMBLE_STOPPED_AFTER", 180.0, "seconds"),
     "stopped_report_after": ("ENSEMBLE_STOPPED_REPORT_AFTER", 300.0, "seconds"),
     "conductor_work_after": ("ENSEMBLE_CONDUCTOR_WORK_AFTER", 600.0, "seconds"),
+    # How many reads or searches of project files the conductor may make between two ens commands before the
+    # scribe tells it to give the question to a member (conductor_reads.py says how 6 was chosen).
+    "conductor_research_reads": ("ENSEMBLE_CONDUCTOR_RESEARCH_READS", 6, "count"),
     "user_question_after": ("ENSEMBLE_USER_QUESTION_AFTER", 7200.0, "seconds"),
     "user_question_posts": ("ENSEMBLE_USER_QUESTION_POSTS", 100, "count"),
     "user_question_tasks": ("ENSEMBLE_USER_QUESTION_TASKS", 10, "count"),
     "fast_accept_seconds": ("ENSEMBLE_FAST_ACCEPT_SECONDS", 120.0, "seconds"),
     "fast_accept_statement": (None, True, "bool"),
     "member_limit": (None, 5, "count"),
-    # Kept for automatic shift changes, which are not available yet: the scribe does not read them.
+    # The conductor's own context lines, in percent of its window. Until a person sets them the scribe uses
+    # its built-in values per program (first line 60%, hard line 85%, for claude 70%: context.conductor_lines).
     "shift_line": (None, 60, "percent"),
     "shift_hard_line": (None, 85, "percent"),
+    # At the hard line the scribe changes the conductor's shift by itself (autoshift.py, which says why it is
+    # on by default).
+    "auto_shift": (None, True, "bool"),
 }
 # Settings of one ensemble that live in its ensemble.json. In the defaults file they are what
 # `ens new` uses when its own options do not say.
 META = {"trust_workspace": "bool", "lang": "lang", "check": "text"}
 # Options whose change alters what the conductor should do: a person changing one gets a scribe line.
-CONDUCTOR_FACING = {"fast_accept_statement", "member_limit", "trust_workspace", "lang", "check"}
+CONDUCTOR_FACING = {"fast_accept_statement", "member_limit", "trust_workspace", "lang", "check", "auto_shift"}
 _TRUE, _FALSE = {"true", "on", "yes", "1"}, {"false", "off", "no", "0"}
 _cache: dict[Path, tuple[float, dict | None]] = {}
 

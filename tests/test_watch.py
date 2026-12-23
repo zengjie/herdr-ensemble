@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -181,15 +182,16 @@ def test_failure_growth_clearing_and_restart(w, setup_watch, monkeypatch):
         fail()
     watch.check(home, Hc(), NOW)
     initial, = reports(home)
+    monkeypatch.setattr(time, "time", lambda: NOW + 30)
     for _ in range(watch.FAILURE_GROWTH - 1):
         fail()
     watch.check(home, Hc(), NOW + 60)
     assert reports(home) == [initial]
     fail()
     watch.check(home, Hc(), NOW + 120)
-    assert len(reports(home)) == 2 and "×6" in reports(home)[-1]["text"]
+    assert len(reports(home)) == 2 and "×3" in reports(home)[-1]["text"]
     watch.check(home, Hc(), NOW + 4201)
-    assert len(reports(home)) == 2 and not watch.state(home)["reported"]
+    assert len(reports(home)) == 2
     monkeypatch.setattr(time, "time", lambda: NOW + 4201)
     for _ in range(3):
         fail()
@@ -213,6 +215,46 @@ def test_coalesces_and_recovers_post_if_stopped_before_saving(w, setup_watch):
     assert len(reports(home)) == 2
     assert "no live conductor" in reports(home)[-1]["text"]
     assert "unread mention" not in reports(home)[-1]["text"]
+
+
+@pytest.mark.parametrize("kind", ["conductor_work", "return"])
+def test_event_signals_count_only_what_is_new(w, setup_watch, monkeypatch, kind):
+    home, other = setup_watch
+    if kind == "return":
+        add_member(w, other)
+
+    def happen(when):
+        monkeypatch.setattr(time, "time", lambda: when)
+        if kind == "return":
+            fields = {"task": "E-1"}
+        else:
+            fields = {"activity": when}
+        ops._append(other, other.members(), "场记", "x", kind=kind, **fields)
+
+    def check(when):
+        monkeypatch.setattr(time, "time", lambda: when)
+        watch.check(store.Ensemble(home.path), Hc(), when)
+        return reports(home)
+
+    days = 6 * 24 * 60 * 60
+    happen(NOW - days)
+    happen(NOW - days + 60)
+    assert check(NOW) == []
+
+    happen(NOW + 600)
+    notice, = check(NOW + 900)
+    summary = "E-1 returned ×1 (3 in total)" if kind == "return" else "worked without ens ×1 "
+    assert summary in notice["text"] and "--since 70m`" in notice["text"]
+    assert f"since {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(NOW + 600))}" in notice["text"]
+
+    # 没有新的事件，隔多久都不再报
+    for later in (1800, watch.REMIND_AFTER + 900, 3 * watch.REMIND_AFTER):
+        assert check(NOW + later) == [notice]
+
+    happen(NOW + 3 * watch.REMIND_AFTER + 60)
+    _, second = check(NOW + 3 * watch.REMIND_AFTER + 900)
+    assert ("returned ×1 (4 in total)" if kind == "return" else "worked without ens ×1 ") in second["text"]
+    assert "--since 70m`" in second["text"]
 
 
 def test_review_threshold_floor_restart_and_reset(w, setup_watch, monkeypatch):
@@ -321,3 +363,95 @@ def test_running_delivery_reports_only_to_its_conductor_then_exits(w, setup_watc
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
+
+
+def test_accepting_the_review_task_records_the_review(w, setup_watch, monkeypatch):
+    """#1681 and #1694: the conductor accepted the survey but did not run `ens watch reviewed`,
+    so the next review counted the same posts again. Accepting the task does it now."""
+    home, other = setup_watch
+    for _ in range(3):
+        w.ok("post", "-e", other.id, "Progress", term="t2")
+    briefed_at = NOW + 60
+    monkeypatch.setattr(time, "time", lambda: briefed_at)
+    brief = w.ok("watch", "brief", "-e", home.id)
+    report, = watch._survey_names(home, brief)
+    # Posts written while the review runs are not in its window.
+    w.ok("post", "-e", other.id, "Later work", term="t2")
+    w.ok("add", "survey", "--agent", "codex", "-e", home.id, brief)
+    member = home.members()["survey"]["terminal"]
+    task = next(t for t in home.tasks()["tasks"] if t["id"] == home.members()["survey"]["task"])
+    accepted_at = NOW + 600
+    monkeypatch.setattr(time, "time", lambda: accepted_at)
+    w.ok("read", "-e", home.id, term=member)
+    w.ok("post", "-e", home.id, "--task", task["id"], "@conductor [done] report saved", "--all-verified", term=member)
+    out = w.ok("accept", "-e", home.id, task["id"])
+    assert "已记为审阅过" in out and watch._review_time(briefed_at) in out
+    review = watch.state(home)["review"]
+    assert review["since"] == briefed_at and review["reviewed_at"] == accepted_at
+    assert review["note"] == f"ens accept {task['id']}"
+    assert watch.state(home)["briefs"] == {}
+    status = w.ok("watch", "status", "-e", home.id)
+    assert "1 条新帖" in status and f"- {other.id} 有 1 条新帖" in status
+    assert "已记为审阅过" in home.posts()[-1]["text"]
+
+
+def test_accepting_an_ordinary_task_leaves_the_review_alone(w, setup_watch, monkeypatch):
+    home, other = setup_watch
+    w.ok("post", "-e", other.id, "Progress", term="t2")
+    w.ok("watch", "brief", "-e", home.id)
+    before = watch.state(home)["review"]
+    w.ok("add", "dev", "--agent", "codex", "-e", home.id, "Fix a bug")
+    member = home.members()["dev"]["terminal"]
+    w.ok("read", "-e", home.id, term=member)
+    w.ok("post", "-e", home.id, "--task", "E-1", "@conductor [done] ready", "--all-verified", term=member)
+    out = w.ok("accept", "-e", home.id, "E-1")
+    assert "审阅过" not in out
+    assert watch.state(home)["review"] == before
+    assert "1 条新帖" in w.ok("watch", "status", "-e", home.id)
+
+
+def test_unread_mention_waits_until_the_member_turn_is_over(w, setup_watch, monkeypatch):
+    """#2129 and #2313: both members were still working and read the mention before their [done]."""
+    home, other = setup_watch
+    member = add_member(w, other)
+    w.ok("read", "-e", other.id, term=member)
+    w.ok("post", "-e", other.id, "@dev the user said something", term="t2")
+    w.set_status(member, "working")
+    monkeypatch.setattr(time, "time", lambda: NOW + 1800)
+    watch.check(home, Hc(), time.time())
+    assert not reports(home)
+    assert "unread_mentions" not in json.dumps(watch.state(home).get("reported", {}))
+    w.set_status(member, "idle")
+    monkeypatch.setenv("ENSEMBLE_WATCH_INTERVAL", "1")
+    watch.check(home, Hc(), NOW + 1802)
+    notice, = reports(home)
+    assert "unread mention" in notice["text"] and f"{other.id}/dev" in notice["text"]
+
+
+def test_a_later_task_that_cites_the_report_is_not_the_review(w, setup_watch, monkeypatch):
+    """E-205: accepting E-203, whose brief cited the survey report path, marked the watch reviewed.
+    Only the task given the brief from `ens watch brief` counts."""
+    home, other = setup_watch
+    w.ok("post", "-e", other.id, "Progress", term="t2")
+    briefed_at = NOW + 60
+    monkeypatch.setattr(time, "time", lambda: briefed_at)
+    brief = w.ok("watch", "brief", "-e", home.id)
+    report, = watch._survey_names(home, brief)
+    w.ok("add", "survey", "--agent", "codex", "-e", home.id, brief)
+    w.ok("add", "fixer", "--agent", "codex", "-e", home.id,
+         f"Goal: cut scribe posts found by the review in {home.path / report} (read findings 1 and 2).")
+    before = watch.state(home).get("review")
+    monkeypatch.setattr(time, "time", lambda: NOW + 300)
+    fixer = home.members()["fixer"]
+    w.ok("read", "-e", home.id, term=fixer["terminal"])
+    w.ok("post", "-e", home.id, "--task", fixer["task"], "@conductor [done] fixed", "--all-verified", term=fixer["terminal"])
+    out = w.ok("accept", "-e", home.id, fixer["task"])
+    assert "审阅过" not in out and watch.state(home).get("review") == before
+    assert report in watch.state(home)["briefs"]
+    # The review task itself still counts.
+    monkeypatch.setattr(time, "time", lambda: NOW + 600)
+    survey = home.members()["survey"]
+    w.ok("read", "-e", home.id, term=survey["terminal"])
+    w.ok("post", "-e", home.id, "--task", survey["task"], "@conductor [done] saved", "--all-verified", term=survey["terminal"])
+    assert "已记为审阅过" in w.ok("accept", "-e", home.id, survey["task"])
+    assert watch.state(home)["review"]["since"] == briefed_at

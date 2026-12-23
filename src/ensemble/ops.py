@@ -42,7 +42,7 @@ def space_of(info: dict) -> str | None:
     return space if isinstance(space, str) and space else None
 
 
-def next_shift(e: Ensemble, members: dict, meta: dict, why: str) -> None:
+def next_shift(e: Ensemble, members: dict, meta: dict, why: str, detail: str | None = None) -> None:
     """A new conductor shift begins: count it in ensemble.json and post one line on the board.
 
     The shift number and its start are what the board's conductor row shows. Ensembles from before
@@ -53,8 +53,9 @@ def next_shift(e: Ensemble, members: dict, meta: dict, why: str) -> None:
     tickets.record(meta)
     meta["conductor_shift"] = old + 1
     meta["conductor_since"] = now()
-    _append(e, members, msg("scribe"), msg("shift_note", old, old + 1, msg(why)), kind="conductor_shift",
-            notify=[], shift=old + 1)
+    # detail: an automatic shift says why and when the note was written, in the same one post (autoshift.py)
+    _append(e, members, msg("scribe"), msg("shift_note", old, old + 1, detail or msg(why)), kind="conductor_shift",
+            notify=[], shift=old + 1, **({"auto": True} if detail else {}))
 
 
 def conductor_program(info: dict) -> str | None:
@@ -466,8 +467,10 @@ def check_opened(task_id: str, opened: str) -> str:
 
 
 def accept(e: Ensemble, task_id: str, opened: str | None = None, *, ticket_lines: list[str] | None = None,
-           keeps: dict | None = None) -> dict:
+           keeps: dict | None = None, unverified_lines: list[str] | None = None,
+           left_open: list[dict] | None = None) -> dict:
     from . import stats, tickets
+    from . import unverified as unv
 
     with e.lock():
         tasks, members = e.tasks(), e.members()
@@ -476,16 +479,56 @@ def accept(e: Ensemble, task_id: str, opened: str | None = None, *, ticket_lines
         task["state"] = "accepted"
         tickets.store_keeps(e, task, keeps or {})
         stats.record(task, "accepted")
+        kept = unv.add_open(e, left_open or [])
+        merged = [msg("unverified_line_merged", item["item"], ref) for item, ref, again in kept if again]
+        settled = unv.settle(e, accepted_now=task_id)
+        reviewed = _watch_reviewed(e, task)
         text = f"[accepted] {task_id}" + (f"\nOpened: {opened}" if opened else "") + \
-            "".join(f"\n{line}" for line in ticket_lines or [])
+            "".join(f"\n{line}" for line in [*(unverified_lines or []), *merged, *settled, *(ticket_lines or []),
+                                              *([reviewed] if reviewed else [])])
         _append(e, members, CONDUCTOR, text, task=task_id, kind="accept", **({"opened": opened} if opened else {}))
         e.save_tasks(tasks)
-        return task
+        return {**task, "watch_reviewed": reviewed} if reviewed else task
+
+
+def _watch_reviewed(e: Ensemble, task: dict) -> str | None:
+    """验收的是 ens watch brief 给的审阅任务时，顺手记为审阅过（watch.accepted）。调用者拿着锁。"""
+    from . import watch
+
+    seq = task.get("brief_seq")
+    if not seq:
+        return None
+    brief = next((p for p in e.posts(seq - 1) if p["seq"] == seq), None)
+    return watch.accepted(e, brief["text"], task["id"], time.time()) if brief else None
 
 
 # 多快的验收算「快速」：settings.OPTIONS 的 fast_accept_seconds（默认 120 秒）
 HEREDOC_WORDS = r"(?P<q>['\"]?)(?:EOF|EOT|END)(?P=q)"
 _RESIDUE = re.compile(rf"^{HEREDOC_WORDS}(?:\s*$|\s*[;&|)<>])")
+
+
+# Traces the shell leaves when a brief on the command line had backticks inside double quotes: the shell ran
+# each backticked word as a command and put its output (usually nothing) in its place. An error the shell
+# printed counts only as the shell prints it, not quoted (a brief may quote "command not found: ens").
+_CJK = r"[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]"
+SHELL_TRACES = [
+    ("empty", re.compile(r"(?<!`)``(?!`)")),
+    ("gap", re.compile(rf"{_CJK}[ \t]{{2,}}{_CJK}|(?<=\S)[ \t]{{2,}}{_CJK}|{_CJK}[ \t]{{2,}}(?=[a-z])|(?<=[a-z,])[ \t]{{2,}}(?=[a-z])")),
+    ("error", re.compile(r"\b(?:zsh|bash|sh):\s*(?:command not found|no such file or directory|permission denied|parse error)|"
+                         r"(?<![\w“\"'`(])command not found:\s*\S|\w:\s*command not found\b(?![”\"'`])", re.I)),
+]
+
+
+def check_shell_traces(text: str) -> str:
+    """Refuse a brief given on the command line that shows signs of shell command substitution."""
+    for kind, rx in SHELL_TRACES:
+        for line in text.splitlines():
+            m = rx.search(line.strip())
+            if m:
+                at = line.strip()
+                start = max(0, m.start() - 20)
+                raise EnsembleError(msg("brief_shell_traces", msg(f"brief_trace_{kind}"), at[start:m.end() + 20]))
+    return text
 
 
 def check_heredoc_residue(text: str) -> str:
@@ -835,7 +878,8 @@ def unread_hint(e: Ensemble, who: str, member: dict) -> str:
 
 
 def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
-         force: bool = False, urgent: bool = False, attach: list[str] | None = None) -> dict:
+         force: bool = False, urgent: bool = False, attach: list[str] | None = None,
+         unverified: list[str] | None = None, all_verified: bool = False, defects: list[str] | None = None) -> dict:
     """发一条帖子。成员发 [done] 时顺手把它的任务设为 reported。attach 是要附上的文件，
     复制进状态目录的 notes/，帖子末尾每个附件一行。"""
     from . import notes
@@ -847,6 +891,27 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
         raise EnsembleError(msg("empty_post"))
     if re.match(r"^(?:@[a-z0-9_-]+\s+)?(?:\[[a-z]+\]\s+)?--task(?:=|\s+)E-\d+\b", text):
         raise EnsembleError(msg("task_outside"))
+    declared = None
+    if unverified or all_verified:
+        from . import unverified as unv
+
+        if unverified and all_verified:
+            raise EnsembleError(msg("unverified_both"))
+        if who == CONDUCTOR or leading_tag(text) != "done":
+            raise EnsembleError(msg("unverified_only_done"))
+        declared = unv.clean(unverified)
+    found = None
+    if defects:
+        from . import unverified as unv
+
+        if who == CONDUCTOR:
+            raise EnsembleError(msg("defect_member_only"))
+        if not task_id and leading_tag(text) != "done":
+            raise EnsembleError(msg("defect_needs_task"))
+        found = unv.clean(defects)
+        text = text + "\n\n" + unv.defect_marker(found)
+    if declared is not None:
+        text = text + "\n\n" + unv.marker_line(declared)
     sources = notes.check(e, who, attach)
     # 成员报告完成那一刻它的对话有多长，给 ens stats 用；读会话文件可能慢，不在锁里做
     delivered = None
@@ -891,7 +956,9 @@ def post(e: Ensemble, who: str, text: str, task_id: str | None = None, *,
         stored = notes.store(e, sources, e.last_seq() + 1, task_id, who)
         try:
             p = _append(e, members, who, _with_attachments(text, stored), task=task_id,
-                        **({"urgent": True} if urgent else {}), **({"attachments": stored} if stored else {}))
+                        **({"urgent": True} if urgent else {}), **({"attachments": stored} if stored else {}),
+                        **({"unverified": declared} if declared is not None else {}),
+                        **({"defects": found} if found is not None else {}))
         except BaseException:
             notes.remove(stored)
             raise

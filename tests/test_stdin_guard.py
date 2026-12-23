@@ -129,3 +129,22 @@ def test_a_brief_written_as_an_option_is_told_where_it_goes(w):
     w.start()
     code, _, err = w.ens("add", "dev", "--role", "build", "--brief", "do x")
     assert code != 0 and ("brief is not an option" in err or "任务说明不是选项" in err) and 'ens add' in err
+
+
+def test_a_brief_the_shell_changed_is_refused_on_the_command_line_but_not_from_a_heredoc(w):
+    """Backticks inside double quotes: the shell ran `image-generator` and left two spaces (a real brief, 12-18)."""
+    w.start()
+    changed = "生图优先调用  子代理，或先读  使用图片网关生图"
+    code, _, err = w.ens("add", "art", "--role", "build", changed)
+    assert code and "被 shell 改过" in err and "<<'EOF'" in err and "调用  子代理" in err
+    assert "art" not in w.members() and not w.tasks()
+    for text in ["写 `` 里的文件", "zsh: command not found: image-generator", "edit the  file"]:
+        code, _, err = w.ens("add", "art", "--role", "build", text)
+        assert code and "被 shell 改过" in err, text
+    w.ok("add", "art", "--role", "build", "-", stdin=changed + "\n")
+    assert w.board()[-1]["text"].endswith(changed)
+    w.ok("add", "doc", "--role", "build", "Quote the error “command not found: ens” in the notes. ```sh\nls\n```")
+    w.ok("post", "--task", "E-2", "@conductor [done] noted", "--all-verified", term=w.members()["doc"]["terminal"])
+    w.ok("accept", "E-2")
+    code, _, err = w.ens("assign", "doc", changed)
+    assert code and "被 shell 改过" in err and "E-3" not in w.tasks()

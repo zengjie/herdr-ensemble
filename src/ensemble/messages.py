@@ -72,6 +72,8 @@ MESSAGES = {
     "watch_review_total": {"zh": "待审阅活动共 {} 条新帖，{} 场在统计期间开场并结束。",
                            "en": "Unreviewed activity includes {} new posts and {} ensembles started and ended in the window."},
     "watch_review_count": {"zh": "- {} 有 {} 条新帖", "en": "- {} has {} new posts"},
+    "watch_reviewed_on_accept": {"zh": "巡查：这是 ens watch brief 给的审阅任务，已记为审阅过（同 ens watch reviewed），待审阅的活动从 {} 起重新统计。",
+                                 "en": "Watch: this review task came from ens watch brief and is recorded as reviewed (as ens watch reviewed does); unreviewed activity is counted again from {}."},
     "watch_review_due": {"zh": "到了安排审阅的时候。请安排一位成员只读审阅以下合奏。",
                          "en": "Review due. Ask a member to review these ensembles read-only."},
     "watch_review_row": {"zh": "- {} | 目录 {} | 指挥程序 {} | {} 条新帖",
@@ -98,6 +100,8 @@ MESSAGES = {
     "survey_unacted_done": {"zh": "指挥至少 30 分钟未处理的交付", "en": "Deliveries awaiting conductor action for at least 30 minutes"},
     "survey_nearby_openings": {"zh": "一小时内在同一目录开的合奏", "en": "Ensembles opened in the same directory within an hour"},
     "survey_missing_scope": {"zh": "仍在进行且没有范围记录的合奏", "en": "Open ensembles with no scope record"},
+    "survey_conductor_hands_on": {"zh": "场记提醒过指挥把调查交给成员的合奏（读了很多项目文件、或很久没跑 ens）",
+                                  "en": "Ensembles whose conductor was reminded to hand research to a member (many project file reads, or long work without ens)"},
     "survey_unknown_age": {"zh": "等待时长未知", "en": "wait duration unknown"},
     "survey_secs": {"zh": "{0} 秒", "en": "{0}s"},
     "survey_mins": {"zh": "{0} 分钟", "en": "{0}m"},
@@ -974,6 +978,18 @@ MESSAGES = {
     "guide_changes_all": {"zh": '没有你上次读的记录，下面是全文。', "en": 'No earlier copy of what you read. The whole guide follows.'},
     "guide_changes_none": {"zh": '和你上次读的一样，没有改动。', "en": 'No changes since you last read the guide.'},
     "guide_changes_removed": {"zh": '已删掉的段落：{0}', "en": 'Removed section: {0}'},
+    "decided_head_note": {"zh": "交接说明（{0}）之后用户做的决定，按时间先后：", "en": "User decisions since the handoff note ({0}), oldest first:"},
+    "decided_head_shift": {"zh": "没有交接说明；上一次换班（{0}）之后用户做的决定，按时间先后：",
+                           "en": "No handoff note; user decisions since the last shift change ({0}), oldest first:"},
+    "decided_none": {"zh": "没有。", "en": "none."},
+    "decided_row_board": {"zh": "- {0} {1}（看板上答）问「{2}」，用户答：「{3}」", "en": "- {0} {1} (answered on the board) “{2}”, the user answered: “{3}”"},
+    "decided_row_tickets": {"zh": "- {0} {1}（在工单系统里答）问「{2}」，用户答：「{3}」",
+                            "en": "- {0} {1} (answered in the ticket system) “{2}”, the user answered: “{3}”"},
+    "decided_row_clarify": {"zh": "- {0} 工单系统里对 {1} 的澄清回复：「{2}」", "en": "- {0} a clarifying reply to {1} in the ticket system: “{2}”"},
+    "decided_row_said": {"zh": "- {0} 用户原话 {1}（{2}）：「{3}」", "en": "- {0} the user’s words {1} ({2}): “{3}”"},
+    "decided_older": {"zh": "- ……更早的 {0} 条，ens said 和 ens status --carry-over 里有", "en": "- … {0} earlier ones, see ens said"},
+    "decided_note_stale": {"zh": "交接说明写在这些决定之前：两者不一致时，以这些决定为准。",
+                           "en": "The handoff note was written before these decisions: where they disagree, the decisions win."},
     "carry_head": {"zh": "接续摘要：合奏 {0}「{1}」", "en": "Carry-over summary: ensemble {0} “{1}”"},
     "carry_goal": {"zh": "目标：{0}", "en": "Goal: {0}"},
     "carry_request": {"zh": "最近的要求：{0}", "en": "Latest request: {0}"},
@@ -990,9 +1006,13 @@ MESSAGES = {
     "carry_answered": {"zh": "用户回答过的问题（{0}，最近的在后）：", "en": "Questions the user answered ({0}, latest last):"},
     "carry_answered_more": {"zh": "……更早的 {0} 个，运行 ens questions --all 查看", "en": "… {0} earlier: run ens questions --all"},
     "carry_tasks": {"zh": "没有验收的任务（{0}）：", "en": "Tasks not accepted ({0}):"},
+    "carry_awaiting": {"zh": "交付了、等指挥验收的（{0}）：", "en": "Delivered and waiting for the conductor's acceptance ({0}):"},
+    "carry_awaiting_row": {"zh": "- {0} {1} 交付帖 #{2} {3}", "en": "- {0} {1} done post #{2} {3}"},
+    "carry_unread": {"zh": "点了指挥、指挥还没读的帖子：{0}（ens read 能看到）", "en": "Posts mentioning the conductor that it has not read: {0} (ens read shows them)"},
+    "carry_watch": {"zh": "这一场的巡查（ens watch）开着，接着跟它的报告", "en": "The survey watch (ens watch) of this ensemble is on; keep following its reports"},
     "carry_owner_left": {"zh": "（已离场）", "en": " (left)"},
     "carry_present": {"zh": "在场成员：{0}", "en": "Members present: {0}"},
-    "carry_board": {"zh": "看板全文：{0}", "en": "Full board: {0}"},
+    "carry_board": {"zh": "看板全文（这是文件路径，不是命令；要读最近的帖子用 `ens read --since N`）：{0}", "en": "Full board file (a file path, not an ens command; to read recent posts run `ens read --since N`): {0}"},
     "carry_note": {"zh": "指挥的交接说明：{0}", "en": "Conductor's handoff note: {0}"},
     "carry_note_age": {"zh": "  （{0} 记的，距现在 {1}，之后看板上又有 {2} 条帖子；那之后的事以看板为准）",
                        "en": "  (recorded {0}, {1} before now; {2} posts came after it, so the board is the record of anything later)"},
@@ -1056,6 +1076,35 @@ MESSAGES = {
         "zh": "终端 {0} 里已经换上了新的指挥程序，但没看到它开始干活，班数没有变；请到终端 {0} 看一眼，它若停在提问或报错上，照屏幕提示处理，要再试就在看板上点「换班」或运行 ens refresh --user -e {1}。",
         "en": "Terminal {0} now runs the new conductor program, but it was not seen working, so the shift count did not change; look at terminal {0}, answer or fix what it shows, and to retry use Shift change on the board or run ens refresh --user -e {1}.",
     },
+    "autoshift_log": {"zh": "指挥终端 {0} 的自动换班：{1}", "en": "Automatic shift change for conductor terminal {0}: {1}"},
+    "autoshift_impossible": {
+        "zh": "终端 {0} 里的程序（{1}）没有已知的原地换对话办法，终端里也没有 ens conduct 能重启它",
+        "en": "the program in terminal {0} ({1}) has no known way to start a new conversation in place, and no ens conduct runs in the terminal to restart it",
+    },
+    "autoshift_impossible_post": {
+        "zh": "指挥的对话到了硬线，自动换班做不到：{0}。看板「等你处理的事」里有一行手动换班；也可以在别的终端运行 ens refresh --user -e {1}。",
+        "en": "The conductor's conversation reached the hard line, but an automatic shift change is not possible: {0}. Needs you on the board has a line to change the shift by hand; or run ens refresh --user -e {1} from another terminal.",
+    },
+    "autoshift_failed": {
+        "zh": "自动换班试了两次都没换成（{0}），指挥还在原来的对话里。请用「等你处理的事」里那一行的「换班」手动换，或在别的终端运行 ens refresh --user -e {1}。",
+        "en": "The automatic shift change failed twice ({0}); the conductor still has its old conversation. Use Shift change on the line in Needs you, or run ens refresh --user -e {1} from another terminal.",
+    },
+    "autoshift_too_soon": {
+        "zh": "指挥的对话又到了硬线，离上一次自动换班才 {0} 分钟：新对话一开始就在线上，再换也一样，所以这次不自动换。请看看设置里的换班硬线是不是太低；要换就用「等你处理的事」里那一行的「换班」，或运行 ens refresh --user -e {1}。",
+        "en": "The conductor's conversation reached the hard line again only {0} min after the last automatic shift change: the new conversation starts above the line, so another change would not help and none is made. Check whether the hard line in the settings is too low; to change anyway, use Shift change in Needs you or run ens refresh --user -e {1}.",
+    },
+    "autoshift_lost": {"zh": "换班请求被另一个请求替换了", "en": "the shift request was replaced by another one"},
+    "autoshift_detail": {"zh": "自动换班：对话到了窗口的 {0}%，{1}", "en": "automatic: the conversation was at {0}% of its window; {1}"},
+    "autoshift_detail_noshare": {"zh": "自动换班：对话过了硬线，{0}", "en": "automatic: the conversation was past the hard line; {0}"},
+    "autoshift_note_fresh": {"zh": "交接说明是换班前 {0} 分钟写的", "en": "handoff note written {0} min before"},
+    "autoshift_note_stale": {"zh": "交接说明是 {0} 分钟前写的，早于用户最新的决定；新一班的第一条消息先列出这些决定",
+                             "en": "handoff note written {0} min before, older than the user's latest decisions; the next shift's first message lists them first"},
+    "autoshift_swarm_hold": {
+        "zh": "指挥的对话过了硬线，但它正在协调一个 agy swarm：换掉这段对话，swarm 就没有协调者了。自动换班先等 swarm 结束，最晚等到对话占窗口的 {0}%，到时照样换班，并把 swarm 交代给新一班。",
+        "en": "The conductor's conversation is past the hard line, but it is coordinating an agy swarm, and changing the conversation would leave the swarm without a coordinator. The automatic shift change waits for the swarm to end, at most until the conversation reaches {0}% of its window; then it changes the shift anyway and hands the swarm over to the next shift.",
+    },
+    "autoshift_note_old": {"zh": "没有新写交接说明，交出的是 {0} 分钟前登记的那份", "en": "no new handoff note, handed over the one recorded {0} min before"},
+    "autoshift_note_none": {"zh": "没有登记过交接说明，新一班从看板摘要接着做", "en": "no handoff note recorded, the next shift starts from the board summary"},
     "relaunch_failed_kept": {
         "zh": "没在终端 {0} 换上新的指挥程序（{1}），原来的程序和对话都没动；要再试，在看板上点「换班」，或在别的终端运行 ens refresh --user -e {2}。",
         "en": "Could not start the new conductor program in terminal {0} ({1}); the old program and conversation are untouched. To retry, use Shift change on the board or run ens refresh --user -e {2} from another terminal.",
@@ -1160,6 +1209,13 @@ MESSAGES = {
         "en": 'Unknown member @{0}; active members: {1}. If this is not meant to notify anyone (such as code, a package name, a CSS rule, or a placeholder), remove the at-sign or wrap it in backticks; if it is, choose a name from the active list.',
     },
     "left_mention": {"zh": '帖子点了 @{0}，它已经离场。在场的有：{1}', "en": '@{0} has left. Active members: {1}.'},
+    "brief_shell_traces": {
+        "zh": '任务说明像是被 shell 改过（{0}：「{1}」），没有发出。写在双引号里的反引号会被 shell 当命令运行，反引号里的文件名、命令名就丢了；ens 看不到丢了什么。请用带引号的 heredoc 重新传：ens add 名字 --role 角色 - <<\'EOF\'（或 ens assign 名字 - <<\'EOF\'），下一行起写任务说明，最后单独一行 EOF。',
+        "en": 'The brief looks changed by the shell ({0}: "{1}"); nothing was sent. Backticks inside double quotes make the shell run the words in them as commands, so file and command names are lost, and ens cannot see what was lost. Pass the brief again with a quoted heredoc: ens add NAME --role ROLE - <<\'EOF\' (or ens assign NAME - <<\'EOF\'), the brief on the following lines, then EOF alone on the last line.',
+    },
+    "brief_trace_empty": {"zh": '有一对空的反引号', "en": 'an empty pair of backticks'},
+    "brief_trace_gap": {"zh": '词中间有两个空格，像是少了一个名字', "en": 'two spaces where a name seems to be missing'},
+    "brief_trace_error": {"zh": '里面有 shell 的报错', "en": 'a shell error message in it'},
     "heredoc_residue": {
         "zh": '文字的最后一行是 {0}，像是 heredoc 的结束词后面接了别的命令，没有发布。结束词必须单独占一行，下一条命令另起一行。',
         "en": 'The last line is "{0}", a heredoc terminator followed by something else, or alone because the heredoc did not close. Nothing was published or saved. The terminator must stand alone on its own line; put the next command on a new line.'},
@@ -1224,15 +1280,15 @@ MESSAGES = {
         "en": 'The notes folder of this ensemble already holds {0}; attaching {1} more would pass the limit of {2} for all attachments, so nothing was posted. Attachments are never deleted automatically: ask the conductor to clear files in notes/ that are no longer needed by hand, or attach smaller files.',
     },
     "attach_outside": {
-        "zh": '{0} 不在可以附上的位置。只能附上这些目录里的文件：{1}',
-        "en": '{0} is not in a place attachments may come from. Attach files from these folders only: {1}',
+        "zh": '{0} 不在可以附上的位置。只能附上这些目录里的文件：{1}。家目录里的配置、钥匙串、SSH、浏览器资料、别的程序的设置属于私人内容，不会被附上；要附别处的普通文件，先把它复制到工作区或系统临时目录',
+        "en": '{0} is not in a place attachments may come from. Attach files from these folders only: {1}. Home dotfiles, keychains, SSH, browser profiles and other programs\' settings are private and are never attached; to attach an ordinary file from elsewhere, copy it into your workspace or a system temporary directory first.',
     },
     "attach_show_head": {"zh": '== #{0} 的附件 {1}（{2}）', "en": '== Attachment of #{0}: {1} ({2})'},
     "attach_show_missing": {"zh": '这个附件文件已经不在了：{0}', "en": 'This attachment file is gone: {0}'},
     "attach_show_binary": {"zh": '这是二进制文件，不打印。用别的程序打开：{0}', "en": 'This is a binary file and is not printed. Open it with another program: {0}'},
     "attach_help": {
-        "zh": '附上一个文件（可以写多次）：复制到状态目录的 notes/ 里，帖子末尾加一行写明存放位置和大小；每个文件不超过 40 MB，notes/ 全部附件合计不超过 500 MB，只能来自你的工作区、状态目录或系统临时目录',
-        "en": 'Attach a file (repeatable): it is copied into notes/ in the state directory, and the post gets a line naming the stored path and size. Each file up to 40 MB; all attachments of the ensemble together up to 500 MB. Files come from your workspace, the state directory or a system temporary directory.',
+        "zh": '附上一个文件（可以写多次）：复制到状态目录的 notes/ 里，帖子末尾加一行写明存放位置和大小；每个文件不超过 40 MB，notes/ 全部附件合计不超过 500 MB，只能来自你的工作区、状态目录、系统临时目录，或 agy 给每段对话的草稿目录（~/.gemini/antigravity-cli/brain/<对话号>/scratch/）',
+        "en": 'Attach a file (repeatable): it is copied into notes/ in the state directory, and the post gets a line naming the stored path and size. Each file up to 40 MB; all attachments of the ensemble together up to 500 MB. Files come from your workspace, the state directory, a system temporary directory, or the scratch folder agy gives each conversation (~/.gemini/antigravity-cli/brain/<id>/scratch/).',
     },
     "show_attach_help": {
         "zh": '同时打印这些帖子附件的内容（超过 12000 字时只打印开头，并说明怎么读剩下的）',
@@ -1334,6 +1390,10 @@ MESSAGES = {
     "unread_wake": {
         "zh": '@conductor 有 {0} 条点名你的帖子（{1}）从 {2} 起没读，你的终端状态是 {3}，期间没有运行过 ens 命令。请先运行 ens read。',
         "en": '@conductor {0} posts that mention you ({1}) have gone unread since {2}. Your terminal is {3} and you have run no ens command in that time. Run ens read now.',
+    },
+    "unread_wake_swarm": {
+        "zh": '@conductor 有 {0} 条点名你的帖子（{1}）从 {2} 起没读。你在带 agy swarm，终端状态是 {3}，期间没有运行过 ens 命令。请在这一轮结束后先运行 ens read。',
+        "en": '@conductor {0} posts that mention you ({1}) have gone unread since {2}. You are coordinating an agy swarm, your terminal is {3} and you have run no ens command in that time. Run ens read when this round ends.',
     },
     "unread_user": {
         "zh": '指挥有 {0} 条点名没读，最早从 {1} 起（{2}）。{3} 已经唤醒过一次，指挥还是没有动静。',
@@ -1585,6 +1645,7 @@ MESSAGES = {
     "limit_off": {"zh": '关闭', "en": 'off'},
     "limit_ratio": {"zh": '窗口的 {0}%', "en": '{0}% of the window'},
     "limit_cap": {"zh": '（最多 {0}）', "en": ' (at most {0})'},
+    "limit_abs_cap": {"zh": '（最多到窗口的 {0}%）', "en": ' (at most {0}% of the window)'},
     "limit_src_base": {"zh": '基础值，来自社区经验', "en": 'base value, from community experience'},
     "limit_src_file": {"zh": '你在 context-limits.json 里设的', "en": 'set by you in context-limits.json'},
     "limit_src_env": {"zh": '环境变量 ENSEMBLE_CONTEXT_LIMIT', "en": 'environment variable ENSEMBLE_CONTEXT_LIMIT'},
@@ -1607,12 +1668,23 @@ MESSAGES = {
               'and the new member starts from that note. '
               '2. Let it continue and do nothing. No further reminder is sent until its conversation drops back under {5}. {7}',
     },
+    "ctx_reminder_task": {
+        "zh": '{0} 的对话已有约 {1} token（{2}{3} 次模型调用，压缩过 {4} 次），超过了 {5}。现在是任务边界（{0} 刚领到新任务 {6}，'
+              '前面任务的内容都还在它的对话里）。两条出路：'
+              '1. 让新任务从干净的对话开始：`ens rotate {0}`，它先写一份交接说明，新成员带着交接说明接手 {6}；'
+              '2. 让它继续，什么都不用做，它的对话回到 {5} 以下之前这条提醒不会再发。{7}',
+        "en": '{0}’s conversation now holds about {1} tokens ({2}{3} model calls, compacted {4} times), over {5}. '
+              'This is a task boundary ({0} was just given task {6}; its earlier tasks are all still in its conversation). '
+              'Two options: 1. Start the new task from a fresh conversation with `ens rotate {0}`. It writes a handoff '
+              'note first, and the new member takes over {6} from that note. '
+              '2. Let it continue and do nothing. No further reminder is sent until its conversation drops back under {5}. {7}',
+    },
     "ctx_reminder2": {
-        "zh": '{0} 的对话已有约 {1} token（{2}{3} 次模型调用，压缩过 {4} 次），超过了 {5}，到了窗口的 85%。'
-              '再往上这个程序会自动压缩，压缩会丢细节。建议现在就让它写交接说明换人：`ens rotate {0}`（它现在的任务 {6}）。'
+        "zh": '{0} 的对话已有约 {1} token（{2}{3} 次模型调用，压缩过 {4} 次），超过了第二道线 {5}。'
+              '窗口快用满时这个程序会自动压缩，压缩会丢细节。建议现在就让它写交接说明换人：`ens rotate {0}`（它现在的任务 {6}）。'
               '不换的话，它的对话回到 {5} 以下之前这条提醒不会再发。{7}',
-        "en": '{0}’s conversation now holds about {1} tokens ({2}{3} model calls, compacted {4} times), over {5}, '
-              '85% of its window. Beyond this the program compacts the conversation by itself, and compaction loses detail. '
+        "en": '{0}’s conversation now holds about {1} tokens ({2}{3} model calls, compacted {4} times), over the second line, {5}. '
+              'When the window is nearly full the program compacts the conversation by itself, and compaction loses detail. '
               'Replace it now: `ens rotate {0}` makes it write a handoff note first (its current task: {6}). '
               'If you do not, no further reminder is sent until its conversation drops back under {5}. {7}',
     },
@@ -1808,6 +1880,8 @@ MESSAGES = {
 
 # 只给 agent 看的文字，只写英文一份。其中随合奏语言变化的只有 language_rule 那一行。
 AGENT_MESSAGES = {
+    "model_back_notice": ("@{0} The connection to the model service has worked again since {1}. Your last turn ended in a model error and you have not done anything since. "
+                          "Run ens read first, then continue with what you were doing."),
     "refresh_note_template": (
         "Write what ens cannot know, in a few lines, and pass it with --note \"...\" (or --note - and stdin), "
         "or pass --no-note if there is nothing to add:\n"
@@ -1815,16 +1889,24 @@ AGENT_MESSAGES = {
         "- Decisions still open, and who decides them\n"
         "- State of the deliverable: where it is, how to open or run it, what was last verified"
     ),
+    # 指挥只做快速回答（用户 2026-12-18：「之后要让指挥只出快速回答，不要做深度研究，深度研究都交给成员做」）。
+    # 同一句话放在指挥说明开头、两种第一条消息和接续摘要后面，场记的读文件提醒（conductor_reads.py）也照它写。
+    "conductor_quick_rule": (
+        "Answer quickly from what you already have: the board, ens commands, the user's words and members' posts. "
+        "When an answer needs reading code or files, tracing behavior, comparing options or working out "
+        "implementation details, give it to a member (`--role look` for read-only research) and tell the user who "
+        "is finding out."
+    ),
     "conduct_first_message": (
         "You are the conductor of ensemble {0}, which the user just started from its board. The user's goal, in their words:\n\n{1}\n\n"
         "Run `ens guide` and follow it. The done-when line is a placeholder and the left-out line says nothing: "
         "agree both with the user, then record them with `ens scope -e {0} --request … --done-when … --left-out …`. "
-        "The user sees this pane beside the board of {0}."
+        "{2} The user sees this pane beside the board of {0}."
     ),
     "refresh_first_message": (
         "You are the conductor of ensemble {0} “{1}”, taking over from the previous conversation in this terminal. "
         "Run `ens guide`, then `ens status --carry-over -e {0}`, and continue the user's work from there. "
-        "The user sees this same pane and the board of {0}."
+        "{2} The user sees this same pane and the board of {0}."
     ),
     "refresh_note_given": (
         "The previous conductor left a handoff note: {0}, written {1} before this shift ({2}); {3} board posts "
@@ -1842,6 +1924,14 @@ AGENT_MESSAGES = {
         "is due: they start it with the Shift change control on the board. Keep working meanwhile; ens does not "
         "change shifts by itself.{4}"
     ),
+    "conductor_ctx_first_auto": (
+        "@conductor [context] Your own conversation holds about {0} tokens{1}, over your first line ({2}). "
+        "Update your handoff note now, while there is still room to write it: the user's goal, each correction "
+        "the user made, open decisions, the state of the deliverable. Write it as a file and record it with "
+        "`ens handoff-note <path>`. {3} Keep working meanwhile. Automatic shift change is on: at the hard line "
+        "({4}) ens asks you once more for the note and then starts the next conductor conversation in this "
+        "terminal by itself, at a moment when your turn is over."
+    ),
     "conductor_ctx_hard": (
         "@conductor [context] Your own conversation holds about {0} tokens{1}, past the hard line ({2}). "
         "The board now shows the user a line asking for a shift change, with the control next to it. {3} "
@@ -1849,6 +1939,58 @@ AGENT_MESSAGES = {
         "A shift change does not wait for the note: without one, the next conversation starts from the summary "
         "ens builds from the board (`ens status --carry-over`). This is the last notice for this conversation."
     ),
+    "conductor_ctx_auto": (
+        "@conductor [context] Your own conversation holds about {0} tokens{1}, past the hard line ({2}). "
+        "Automatic shift change is on: ens starts the next conductor conversation in this terminal by itself. {3} "
+        "Within {4} minutes, update your handoff note (the user's goal, corrections, open decisions, what you were "
+        "in the middle of) and run `ens handoff-note <path>`. Then start no new round: do not dispatch members or "
+        "land work; bring what you are doing to a stopping point and end your turn. ens changes the shift when your "
+        "turn is over and no ens command of yours is running, at the latest {5} minutes from now or at {6} tokens, "
+        "and then without waiting for ens commands. Done posts, open questions and unread mentions carry over to "
+        "the next shift. You need not tell the user: the board reports the shift change."
+    ),
+    "conductor_ctx_hard_again": (
+        "@conductor [context] Your own conversation still holds about {0} tokens{1}, past the hard line for {2} "
+        "minutes, and automatic shift change is off in this ensemble. Keep your handoff note current "
+        "(`ens handoff-note <path>`) and tell the user again, in a sentence of its own, that a shift change is due "
+        "(the Shift change control on the board). Next reminder in {3} minutes if nothing changes."
+    ),
+    "refresh_auto_why": (
+        "This shift change was automatic: the previous conversation had reached {0}% of its window. Nobody asked "
+        "the user; tell them in one sentence that you took over, then go on."
+    ),
+    "decided_head_note": "User decisions since the handoff note ({0}), oldest first, quoted:",
+    "decided_head_shift": "There is no handoff note. User decisions since the last shift change ({0}), oldest first, quoted:",
+    "decided_none": "none.",
+    "decided_row_board": "- {0} {1} (answered on the board) “{2}”, the user answered: “{3}”",
+    "decided_row_tickets": "- {0} {1} (answered in the ticket system) “{2}”, the user answered: “{3}”",
+    "decided_row_clarify": "- {0} a clarifying reply to {1} in the ticket system: “{2}”",
+    "decided_row_said": "- {0} the user's words {1} ({2}): “{3}”",
+    "decided_older": "- … {0} earlier ones: `ens said` lists them.",
+    "decided_note_stale": (
+        "The handoff note was written before these decisions, so it may tell you to do what the user has since "
+        "refused. Where the note and these decisions disagree, the decisions win; correct the note."
+    ),
+    "swarm_orphan_head": (
+        "An agy swarm{0} (id {1}) was running in the previous conversation when this shift started, and that "
+        "conversation was its coordinator. The coordinator is gone: its {2} members ({3}) are still RUNNING and "
+        "wait for a coordinator that no longer exists, and this conversation cannot take that role. Its files are "
+        "in {4}. Its last posts:"
+    ),
+    "swarm_orphan_tail": (
+        "Tell the user in one sentence that the swarm lost its coordinator with the shift change, then carry its "
+        "work on with ens members or ask the user with ens ask. Read board.jsonl in that folder for what it did."
+    ),
+    "autoshift_note_stale": (
+        "@conductor [context] Your handoff note (last updated {0}) is older than these user decisions:\n{1}\n"
+        "Update the note now so it agrees with them (in particular its next steps), then register it again with "
+        "`ens handoff-note <path>`. The automatic shift change waits up to {2} minutes for that, never past its deadline."
+    ),
+    "flight_head": "In flight when the shift changed (also in the carry-over summary):",
+    "flight_done": "- Done posts waiting for your acceptance: {0}. Read each with `ens show <n>` and accept or return it.",
+    "flight_unread": "- Posts that mention you and that the previous conversation had not read: {0}. `ens read` shows them.",
+    "flight_questions": "- Questions waiting for the user: {0}.",
+    "flight_watch": "- The survey watch of this ensemble is on (`ens watch status`); keep following its reports.",
     "conductor_ctx_no_note": "You have not recorded a handoff note in this ensemble yet.",
     "conductor_ctx_next": " You get one more notice, and the user a line on the board, if it reaches {0}.",
     "conductor_ctx_note": "Your recorded handoff note is {0}, from {1}; {2} posts came after it.",
@@ -1884,13 +2026,14 @@ Rules
 - Do not launch GUI apps, open windows, or run binaries that can raise system dialogs on the user’s machine unless the brief explicitly allows it. Prefer headless, simulated, or stubbed runs. If you need a real launch, ask the conductor first.
 - Do not stop, restart, overwrite, or reinstall apps, commands, or services on the user's machine outside the workspace unless the brief quotes the user's approval for that exact action. This includes Applications folders, ~/.local/bin, Homebrew, global package installs, and running apps and services. If the task seems to require it, post `[blocked]` and ask the conductor.
 - Communicate with the conductor and other members only on the board. Use `ens post "<text>"`. For long messages, quotes or line breaks, use `ens post - <<'EOF'`, then the text, then `EOF` on its own line. Never use hc send.
-- Run `ens read` when you start, after a commit or a long test run, and before posting `[done]`; repeat it before `[done]` until you have read all mentions. Do not run it after every command, in a loop, or inside a helper that wraps your shell commands: mentions of you are typed into your terminal as a notice when your turn ends (the conductor's urgent ones reach claude and codex members even while they work), so a read in the middle of work almost always finds nothing.
+- Run `ens read` when a notice in your terminal says a post mentions you, and before posting `[done]`; repeat it before `[done]` until you have read all mentions. Your brief is already in this message, so you need no read to start. Run `ens read` as a command of its own: do not add it to other commands (`git commit ...; ens read`, `ens read; npm test`), and do not run it after each step, in a loop, or inside a helper that wraps your shell commands. Mentions of you are typed into your terminal as a notice when your turn ends (the conductor's urgent ones reach claude and codex members even while they work), so a read in the middle of work almost always finds nothing.
 - Put the `--task` option outside the message quotes, for example `ens post --task {task} "@conductor [done] Finished"`.
 - Start each post with @ followed by the one person who needs to act, for example `@conductor`. Each extra mention triggers another turn.
 - To refer to a name, code, a package name, a CSS rule, or all without notifying anyone, omit @ or put the text in backticks.
 - For work ready to merge, put `[checkpoint]` after the mention. Use `[done]` when finished. Write both in this order: can it be merged; commit IDs; the checks you ran and their results; what was not done or needs attention; what changed, one line each. Put what needs attention before the description of changes.
+- Every `[done]` post says what you did not verify, in a form `ens` reads: one `--unverified "item"` per thing (a real device or browser you did not use, a check you did not run, a path you did not exercise, something you could only infer), or `--all-verified` when there is nothing. Example: `ens post --task {task} "@conductor [done] ..." --unverified "real iPhone Safari" --unverified "live site after deploy"`. A `[done]` post with neither is accepted by `ens post` but the conductor cannot tell "nothing" from "forgot", and must stop on each item before accepting. Write it as one short item per line of fact, not a general disclaimer; do not list what you did verify. A defect you saw (an error, a failure, a wrong behaviour, in your work or in what you reviewed) is not an unverified item: report each with `--defect "what you saw, where"` (on a `[done]` post, or on any post with `--task` naming the task you reviewed), and the conductor must give it a fix task before accepting.
 - Cite another post by number, such as `#12`. Do not paraphrase it or paste a whole post into yours. To read post 12 in full, run `ens show 12`; `ens show E-n` gives a task's state, owner, brief and later post numbers.
-- Put long output (test logs, diffs, search results, reports) in a file, attach it with `ens post --attach <file>`, and post only the conclusion. Large evidence (screenshot bundles, zips) goes in the same way, so it survives your worktree: each file up to 40 MB, all attachments of the ensemble up to 500 MB. Do not cite paths in a temporary directory or your worktree instead: they disappear when you leave.
+- Put long output (test logs, diffs, search results, reports) in a file, attach it with `ens post --attach <file>`, and post only the conclusion. Large evidence (screenshot bundles, zips) goes in the same way, so it survives your worktree: each file up to 40 MB, all attachments of the ensemble up to 500 MB. Do not cite paths in a temporary directory or your worktree instead: they disappear when you leave. Attach only files from your workspace, a system temporary directory such as `/tmp`, or agy's scratch folder (`~/.gemini/antigravity-cli/brain/<id>/scratch/`); a file anywhere else is refused, so copy it into one of those first.
 - Do not re-read a large file that has not changed; read only the parts that did. The longer a conversation gets, the more old content can interfere with later judgment.
 - Post when finished or blocked, then end your turn: the notice that wakes you arrives on its own. Use `ens wait` only when you must stay inside this turn for an answer, then `ens read` when notified. Do not poll the board.
 - For a decision only the user can make, post `@conductor [blocked] <question>`. The conductor will ask the user.
@@ -1963,10 +2106,15 @@ Task brief
                             "task, or give the next task to a present member with `ens assign <name> \"<brief>\"`."),
     "read_polling": ("Nothing new ({0} empty reads within {1} minutes). Do not poll. No one has written to you; a "
                      "mention reaches you as a notice in your terminal when your turn ends. Keep working and read "
-                     "again after your next commit or before `[done]`. If you are waiting for an answer, end your "
-                     "turn, or run `ens wait`. If a helper of yours adds `ens read` to every shell command, remove "
-                     "it from the helper."),
+                     "again when a notice says you are mentioned, or before `[done]`. If you are waiting for an answer, "
+                     "end your turn, or run `ens wait`. Do not add `ens read` to other commands, and if a helper of "
+                     "yours adds it to every shell command, remove it from the helper."),
     "post_long_delivery": "This delivery post is {0} characters, over the {1} the reader needs. It was posted.",
+    "done_undeclared": ("This [done] post did not say what you did not verify. Post a one-line correction on the task "
+                        "with `ens post --task {0} \"@conductor [done] correction: ...\" --unverified \"item\"` "
+                        "(repeat the option per item) or `--all-verified` when there is nothing. The conductor "
+                        "must decide each unverified item before accepting, and cannot tell \"nothing\" from "
+                        "\"forgot to say\"."),
     "post_order": ("Next time write it in this order: can it be merged; commit IDs; checks and results; what was not "
                    "done or needs attention; what changed, one line each. Move long evidence into a file and attach "
                    "it with `ens post --attach <file>`."),
@@ -2017,6 +2165,10 @@ MESSAGES.update({
     "guard_notice": {
         "zh": "@conductor 指挥的工作目录里有改动，可能是用户改的。请指挥先核对来源，把后续修改交给成员。若是你改的，请告诉指挥保留。文件有 {0}",
         "en": "@conductor Files changed in the conductor’s directory. The conductor should check who edited them and delegate further changes. If these edits are yours, tell the conductor to keep them. Files changed include {0}",
+    },
+    "guard_swarm": {
+        "zh": "agy swarm 成员改了指挥目录里的这些文件（每十分钟汇总一次，不再逐次提醒）：{0}。成员用 inherit 时直接改主目录；发版前确认这些改动都该带上。",
+        "en": "agy swarm members changed these files in the conductor’s directory (summed up every ten minutes): {0}. Members using inherit edit the main directory directly; check that these changes belong in a release before shipping.",
     },
     "guard_external": {"zh": "请用户从合奏外的终端为进行中的合奏放行", "en": "Grant permission from outside the active ensemble"},
     "guard_path": {"zh": "请指定指挥工作目录内的单个文件", "en": "Choose one file in the conductor’s directory"},
@@ -2195,6 +2347,8 @@ MESSAGES.update({
 # 项目自己的工单系统（tickets.py）
 MESSAGES.update({
     "tickets_status": {"zh": '工单系统：{0}', "en": 'Ticket system: {0}'},
+    "tickets_waiting_line": {"zh": '{0} 个问题在 {1}等你回答',
+                             "en": '{0} question(s) waiting for you in {1}'},
     "tickets_none": {"zh": '没有在 {0} 检测到工单系统。', "en": 'No ticket system was detected in {0}.'},
     "tickets_keep_outdated": {"zh": "（已过期：票现在是 {0}，写下时是 {1}）", "en": " (outdated: the ticket is {0} now, was {1} when written)"},
     "tickets_keep_outdated_unknown": {"zh": "（可能已过期：票现在是 {0}，写下时的状态没有记录）", "en": " (probably outdated: the ticket is {0} now, its state when written was not recorded)"},
@@ -2208,8 +2362,8 @@ MESSAGES.update({
     "tickets_not_linkable": {
         "zh": '{0} 是 {1}，不是能关联任务的工单。任务只关联开发工单和决策票；{1} 的状态用 ens ticket {0}=状态 "原因" 改。',
         "en": '{0} is a {1}, not a ticket a task can be linked to. Tasks link to implementation and decision tickets; set a {1} with ens ticket {0}=STATE "reason".'},
-    "tickets_user_words_ignored": {"zh": '这些状态都不需要用户验收，--user-accepted 的原话没有用到，没有记下。',
-                                   "en": 'None of these states needs the user’s acceptance, so the --user-accepted words were not needed and were not recorded.'},
+    "tickets_user_words_ignored": {"zh": '这些状态都不需要用户验收，--user-accepted 的出处没有用到，没有记下。',
+                                   "en": 'None of these states needs the user’s acceptance, so the --user-accepted source was not needed and were not recorded.'},
     "tickets_cannot_start": {
         "zh": '{0} 的状态是 {1}，不能开始做。要做就先在票里改状态，或者去掉这个 --ticket。',
         "en": '{0} is {1}, which may not start. Change its state in the ticket first, or drop this --ticket.',
@@ -2251,6 +2405,41 @@ MESSAGES.update({
         "zh": '{0} 同时给了 --ticket-state 和 --ticket-keep，只能二选一。',
         "en": '{0} was given both --ticket-state and --ticket-keep; choose one.',
     },
+    "accepted_empty": {"zh": '--user-accepted 不能为空：写 said:N、Q-N 或 reply:ID。', "en": '--user-accepted cannot be empty: give said:N, Q-N or reply:ID.'},
+    "accepted_bare_word": {
+        "zh": '「{0}」不是验收：「继续」「好」「ok」这类单个词没说用户验收了哪一张工单，ens 也不收指挥打的原话。'
+              '请引用用户真正回答验收问题的那一条：ens said 的条目号（--user-accepted said:N，原话要写清验收了什么）、'
+              '看板问题的编号（--user-accepted Q-N，先用 ens ask 问用户）或工单系统里的回复编号（--user-accepted reply:ID）。',
+        "en": '“{0}” is not acceptance: one word such as “continue”, “good” or “ok” does not say which ticket the user accepted, '
+              'and ens does not take words typed by the conductor. Quote where the user answered the acceptance question: '
+              'an `ens said` entry (--user-accepted said:N, its words must say what is accepted), a board question '
+              '(--user-accepted Q-N, ask it with `ens ask` first) or a reply in the ticket system (--user-accepted reply:ID).',
+    },
+    "accepted_not_a_reference": {
+        "zh": '--user-accepted 要写用户说这句话的出处，不能直接写原话「{0}」：said:N（ens said 的条目号）、Q-N（看板问题的编号）'
+              '或 reply:ID（工单系统里的回复编号）；原话由 ens 从出处引用。用户的话还没记下时，先用 ens said 记下，或用 ens ask 问。',
+        "en": '--user-accepted takes where the user said it, not the words “{0}”: said:N (an `ens said` entry), Q-N (a board question) '
+              'or reply:ID (a reply in the ticket system); ens quotes the words from there. If the user’s words are not recorded yet, '
+              'record them with `ens said` or ask with `ens ask`.',
+    },
+    "accepted_no_said": {"zh": 'ens said 里没有第 {0} 条。', "en": 'There is no `ens said` entry {0}.'},
+    "accepted_said_retired": {"zh": 'ens said 第 {0} 条已经不再适用，不能当作验收。', "en": '`ens said` entry {0} is retired and cannot count as acceptance.'},
+    "accepted_said_bare": {
+        "zh": 'ens said 第 {0} 条只有「{1}」一个词，没说用户验收了什么，不能当作验收。请引用用户回答具体问题的那一条，或用 ens ask 问。',
+        "en": '`ens said` entry {0} is only “{1}”: it does not say what the user accepted, so it cannot count as acceptance. Quote the entry where the user answers the specific question, or ask with `ens ask`.',
+    },
+    "accepted_no_question": {"zh": '看板上没有 {0} 这个问题。', "en": 'There is no question {0} on the board.'},
+    "accepted_question_open": {"zh": '{0} 用户还没回答（或已撤回），不能当作验收。', "en": '{0} has no answer from the user yet (or was withdrawn), so it cannot count as acceptance.'},
+    "accepted_no_reply_reader": {"zh": '{0} 这个工单系统里的回复，ens 读不了；请改用 said:N 或 Q-N。', "en": 'ens cannot read replies in {0}; use said:N or Q-N.'},
+    "accepted_reply_unreadable": {"zh": '读不了工单系统里的回复 {0}：{1}', "en": 'Could not read the ticket-system reply {0}: {1}'},
+    "accepted_no_reply": {"zh": '工单系统里没有找到回复 {0}（要写完整的回复编号，且是用户选了答案的回复）。', "en": 'No reply {0} found in the ticket system (give the full reply id; it must be a reply where the user answered).'},
+    "accepted_from_said": {"zh": '{0}（ens said 第 {1} 条）', "en": '{0} (ens said entry {1})'},
+    "accepted_from_question": {"zh": '{0}（看板 {1} 的回答）', "en": '{0} (answer to board question {1})'},
+    "accepted_from_reply": {"zh": '{0}（工单系统回复 {1}）', "en": '{0} (ticket-system reply {1})'},
+    "said_bare_decision": {
+        "zh": '「{0}」只是一个继续或同意的词，不能记成决定：它没说用户决定了什么。写清用户回答的是哪个问题、选了什么；或用 ens ask 问，答案会记在看板上。',
+        "en": '“{0}” is only a word to continue or agree and cannot be recorded as a decision: it does not say what the user decided. Write which question the user answered and what they chose, or ask with `ens ask` so the answer is on the board.',
+    },
     "tickets_user_words_unused": {
         "zh": '--user-accepted 只在把工单写成要用户验收的状态（例如 done）时用。',
         "en": '--user-accepted is only for writing a state that needs the user’s acceptance, such as done.',
@@ -2259,8 +2448,8 @@ MESSAGES.update({
     "tickets_keep_note": {"zh": '{0} 保持 {1}，原因：{2}', "en": '{0} stays {1}. Reason: {2}'},
     "tickets_bad_state": {"zh": '{0} 不能写成 {1}；能用的状态：{2}', "en": '{0} cannot be set to {1}; allowed: {2}'},
     "tickets_needs_user": {
-        "zh": '{0} 写成 {1} 要有用户明确的验收：加上 --user-accepted "用户的原话"。',
-        "en": 'Setting {0} to {1} needs the user’s explicit acceptance: add --user-accepted "the user’s words".',
+        "zh": '{0} 写成 {1} 要有用户明确的验收：加上 --user-accepted said:N、Q-N 或 reply:ID（用户说这句话的出处，原话由 ens 引用）。',
+        "en": 'Setting {0} to {1} needs the user’s explicit acceptance: add --user-accepted said:N, Q-N or reply:ID (where the user said it).',
     },
     "tickets_lost_restored": {
         "zh": '{0} 的票文件里是 {1}，但 ens 写过 {2}（负责人 {3}）：写入被盖掉了，已按 ens 记下的重新写入（{4}）。',
@@ -2303,14 +2492,422 @@ MESSAGES.update({
     },
     "tickets_decide_wrote": {"zh": '；ens 之前写过 {0}', "en": '; ens had written {0}'},
     "tickets_decide_user": {
-        "zh": '写 {0} 还要加 --user-accepted "用户的原话"',
-        "en": 'writing {0} also needs --user-accepted "the user’s words"',
+        "zh": '写 {0} 还要加 --user-accepted said:N|Q-N|reply:ID',
+        "en": 'writing {0} also needs --user-accepted said:N|Q-N|reply:ID',
     },
     "tickets_decide_tail": {
         "zh": '每张票选一行，加在 ens accept {0} 后面再运行。',
         "en": 'Pick one line for each ticket, add it to ens accept {0} and run it again.',
     },
     "tickets_reason_placeholder": {"zh": '原因', "en": 'reason'},
+    "unverified_none_line": {"zh": '未验证：无（成员声明没有）', "en": 'Unverified: none (the member states there is nothing)'},
+    "unverified_head": {"zh": '未验证 {0} 项：', "en": 'Unverified, {0} item(s):'},
+    "unverified_empty": {"zh": '--unverified 的内容不能为空。', "en": '--unverified needs text.'},
+    "unverified_both": {
+        "zh": '--unverified 和 --all-verified 只能用一个：有没验证的就逐条写 --unverified，一项都没有才写 --all-verified。',
+        "en": 'Use either --unverified or --all-verified: list each thing you did not verify with --unverified, or write --all-verified when there is none.',
+    },
+    "unverified_only_done": {
+        "zh": '--unverified 和 --all-verified 只用在成员发的 [done] 帖上。',
+        "en": '--unverified and --all-verified belong on a member\u2019s [done] post only.',
+    },
+    "unverified_pair": {
+        "zh": '{0} 要写成 编号=说明，例如 {0} 1="…"，收到 {1}。',
+        "en": '{0} takes NUMBER=text, for example {0} 1="...", got {1}.',
+    },
+    "unverified_nothing_to_decide": {
+        "zh": '{0} 的完成帖没有未验证项，不用 --item-verified、--item-send、--item-task、--item-left、--item-later。',
+        "en": 'The done post of {0} lists nothing unverified; --item-verified, --item-send, --item-task, --item-left and --item-later do not apply.',
+    },
+    "unverified_no_such": {
+        "zh": '没有第 {0} 项：完成帖列了 {1} 项。',
+        "en": 'There is no item {0}: the done post lists {1}.',
+    },
+    "unverified_twice": {"zh": '第 {0} 项写了不止一个决定。', "en": 'Item {0} has more than one decision.'},
+    "unverified_bad_task": {
+        "zh": '--item-send 要写一个存在、没作废、不是本任务的任务编号（E-n），收到 {0}。',
+        "en": '--item-send needs the id of an existing task (E-n) that is not dropped and not this one, got {0}.',
+    },
+    "unverified_left_short": {
+        "zh": '--item-left 要写清用户做什么（至少 8 个字符）。',
+        "en": '--item-left needs what the user does (at least 8 characters).',
+    },
+    "unverified_head_refuse": {
+        "zh": '{0} 的完成帖 #{1} 写了没验证的事（{2}）。验收不等于验证过：验收前给每一项一个决定。',
+        "en": 'The done post #{1} of {0} says some things were not verified ({2}). Accepting does not verify them: before accepting, decide each item.',
+    },
+    "unverified_source_declared": {"zh": '成员用 --unverified 列的', "en": 'listed by the member with --unverified'},
+    "unverified_source_text": {
+        "zh": '帖子没有结构化清单，这些是从正文里找出来的句子',
+        "en": 'the post has no structured list; these are sentences found in its text',
+    },
+    "unverified_row": {"zh": '{0}. {1}', "en": '{0}. {1}'},
+    "unverified_ph_verified": {"zh": '我现在打开或运行了什么，看到了什么', "en": 'what you opened or ran now, and what you saw'},
+    "unverified_ph_left": {
+        "zh": '做什么；通过：看到什么算通过（可在前面加 打开：网址或版本）',
+        "en": 'what to do; pass: what a pass looks like (optionally open: URL or build first)',
+    },
+    "unverified_ph_task": {"zh": '新任务：谁去验证什么', "en": 'new task: who verifies what'},
+    "unverified_row_defect": {
+        "zh": '（读起来是发现的缺陷，不能留给用户：交给修复它的任务）',
+        "en": ' (this reads like a defect someone saw; it cannot be left for the user: send it to the task that fixes it)',
+    },
+    "unverified_ph_later": {"zh": '建议或以后的事：谁、在什么之后、做什么', "en": 'a suggestion or follow-up: who, after what, does what'},
+    "unverified_tail": {
+        "zh": '每项选一行（已验证 / 交给已有任务 / 新建任务 / 留给用户验证 / 记成建议），加在 ens accept {0} 后面再运行；和 --opened、--ticket-state 可以一起写。--item-send N=D1 交给本命令为缺陷 1 建或指定的任务。--item-left 只给现在交付的东西、只有用户能做的检查，写成「做什么；通过：看到什么算通过」（没记成果打开方式时加「打开：…」）：它显示在看板的「等你处理的事」里，用户点「看过，没问题」或「有问题」关掉。可选的、等用户先做决定的、等以后做出来的事，用 --item-later：记在成果的「建议」里，不算等用户处理。交给任务的项在任务验收后自己关掉；其余用 ens unverified U-n "证据" 关。同一项之前留过（同样的文字，或写了 U-n），会并进原来那项。',
+        "en": 'Pick one line for each item (verified now / sent to an existing task / a new task / left for the user to check / kept as a suggestion), add it to ens accept {0} and run it again; it works together with --opened and --ticket-state. --item-send N=D1 sends it to the task this command makes or names for defect 1. --item-left is only for a check of what is delivered now that only the user can do, written as "what to do; pass: what a pass looks like" (add "open: ..." when no way to open the result is recorded): it shows in the board’s "Waiting for you", and the user closes it with "Looked, fine" or "Something is wrong". Anything optional, waiting for the user’s decision or for later work goes to --item-later: it is kept under the result’s suggestions and never counts as waiting for the user. Items sent to a task close themselves once that task is accepted; close others with ens unverified U-n "evidence". An item kept before (the same text, or a U-n named) is merged into the earlier one.',
+    },
+    "unverified_line_verified": {
+        "zh": '未验证项 {0}（{1}）：指挥已验证：{2}',
+        "en": 'Unverified item {0} ({1}): verified by the conductor: {2}',
+    },
+    "unverified_line_sent": {
+        "zh": '未验证项 {0}（{1}）：交给 {2} 验证',
+        "en": 'Unverified item {0} ({1}): sent to {2} to verify',
+    },
+    "unverified_line_task": {
+        "zh": '未验证项 {0}（{1}）：新建 {2} 验证',
+        "en": 'Unverified item {0} ({1}): new task {2} verifies it',
+    },
+    "unverified_reason_task": {"zh": '交给 {0}', "en": 'sent to {0}'},
+    "unverified_line_merged": {
+        "zh": '「{0}」和留着的 {1} 是同一项，并进 {1}（记下这次的任务），不另编号',
+        "en": '"{0}" repeats the open {1}: merged into {1} (this task noted), no new number',
+    },
+    "unverified_left_defect": {
+        "zh": '第 {0} 项读起来是发现的缺陷，不是没验证的事：{1}\n不能留给用户。用 --item-task {0}="…" 新建修复任务，或 --item-send {0}=E-n 交给修复它的任务（本命令里为缺陷建的任务写 D1、D2…）。',
+        "en": 'Item {0} reads like a defect someone saw, not something left unchecked: {1}\nIt cannot be left for the user. Use --item-task {0}="..." to make a fix task, or --item-send {0}=E-n for the task that fixes it (D1, D2... for a task this command makes for a defect).',
+    },
+    "unverified_left_notice": {
+        "zh": '--item-left {0}= 只是告诉用户一声（{1}），不是要用户做的检查。用户不用做什么的，记成建议（--item-later {0}="…"），交给任务（--item-send {0}=E-n 或 --item-task {0}="…"），或者指挥现在验证（--item-verified）。是要用户验证的，写成：--item-left {0}="打开：https://example.com/app 2.3 版；在 iPhone Safari 里玩完第 1 关；通过：不卡顿，底部按钮不被挡住"',
+        "en": '--item-left {0}= only tells the user something ({1}); it is not a check for the user. If the user does nothing, keep it as a suggestion (--item-later {0}="..."), send it to a task (--item-send {0}=E-n or --item-task {0}="...") or verify it now (--item-verified). If the user checks something, write: --item-left {0}="open: https://example.com/app build 2.3; play level 1 in Safari on an iPhone; pass: no stutter, the bottom buttons are not covered"',
+    },
+    "unverified_left_later": {
+        "zh": '--item-left {0}= 读起来是建议或以后的事（{1}），不是对现在交付的东西的检查。可选的、要等用户先做决定的、要等以后做出来的、买数据、投广告、找别人试的，写 --item-later {0}="…"：它记在成果的「建议」里，不算等用户处理。是现在就能验的检查，就换个写法，写清打开什么、做什么、看到什么算通过，例如：--item-left {0}="打开：https://example.com/app 2.3 版；在 iPhone Safari 里玩完第 1 关；通过：不卡顿，底部按钮不被挡住"',
+        "en": '--item-left {0}= reads like a suggestion or a follow-up ({1}), not a check of what is delivered now. Anything optional, waiting for the user’s decision or for later work, buying data, running ads or finding other people goes to --item-later {0}="...": it is kept under the result’s suggestions and never counts as waiting for the user. If it is a check the user can do now, write what to open, what to do and what a pass looks like, for example: --item-left {0}="open: https://example.com/app build 2.3; play level 1 in Safari on an iPhone; pass: no stutter, the bottom buttons are not covered"',
+    },
+    "unverified_left_shape": {
+        "zh": '--item-left {0}= 要让用户拿着就能验：写成「做什么；通过：看到什么算通过」，没记成果打开方式时在前面加「打开：网址、文件或版本」。例如：--item-left {0}="打开：https://example.com/app 2.3 版；在 iPhone Safari 里玩完第 1 关；通过：不卡顿，底部按钮不被挡住"',
+        "en": '--item-left {0}= must let the user check it as written: "what to do; pass: what a pass looks like", with "open: URL, file or build" first when no way to open the result is recorded. For example: --item-left {0}="open: https://example.com/app build 2.3; play level 1 in Safari on an iPhone; pass: no stutter, the bottom buttons are not covered"',
+    },
+    "unverified_left_open": {
+        "zh": '--item-left {0}= 没写打开什么，成果里也没记打开方式（ens deliverable）。加「打开：网址、文件或版本」，例如：--item-left {0}="打开：https://example.com/app 2.3 版；在 iPhone Safari 里玩完第 1 关；通过：不卡顿，底部按钮不被挡住"',
+        "en": '--item-left {0}= does not say what to open, and the result has no way to open it recorded (ens deliverable). Add "open: URL, file or build", for example: --item-left {0}="open: https://example.com/app build 2.3; play level 1 in Safari on an iPhone; pass: no stutter, the bottom buttons are not covered"',
+    },
+    "unverified_later_misuse": {
+        "zh": '--item-later {0}= 不是建议：它写的是对现在交付的东西的检查，或指挥自己接下来要做的事（{1}）。真机、真人、线上站点上要用户做的检查，写 --item-left {0}="打开：…；做什么；通过：看到什么算通过"；要成员去做的，写 --item-task {0}="谁做什么"，或交给已有任务 --item-send {0}=E-n。只有可选的、要等用户先拍板的、以后才会做的事才用 --item-later。',
+        "en": '--item-later {0}= is not a suggestion: it is a check of what is delivered now, or something the conductor does next ({1}). A check on a real device, by a real person or against the live site that only the user can do goes to --item-left {0}="open: ...; what to do; pass: what a pass looks like"; work for a member goes to --item-task {0}="who does what" or an existing task with --item-send {0}=E-n. Use --item-later only for what is optional, waits for the user to decide, or will be done later.',
+    },
+    "unverified_later_decision": {
+        "zh": '--item-later {0}= 写的是要用户做的决定（{1}），而看板和工单系统里没有对应的未答问题。用户的决定要用 ens ask "问题" --option "选项" 问（问的是某张工单的内容时加 --ticket），问出去之后，在这条里写上它的编号（Q-n，或工单系统里问题的编号），例如 --item-later {0}="待 Q-12 回答后再做 …"。',
+        "en": '--item-later {0}= is a decision for the user ({1}), and no open question on the board or in the ticket system matches it. Ask the decision with ens ask "question" --option "choice" (add --ticket when it is about a ticket\u2019s content), then name the question in this item (Q-n, or the id of the question in the ticket system), for example --item-later {0}="waits for Q-12, then ...".',
+    },
+    "unverified_send_no_brief": {
+        "zh": '--item-send 指向的任务 {0} 还没有任何成员领走，也没有任务说明，送过去的项没人会做，任务验收时反而会被当成跟进完成。先 ens assign 把它派给成员并写清做什么，或者写 --item-task N="谁做什么" 新开一个任务；只有用户能做的检查写 --item-left。',
+        "en": '--item-send points at task {0}, which no member has taken and which has no brief: nobody would do the item, and accepting the task would close it as followed up. Assign it with ens assign and write what it does first, or open a new task with --item-task N="who does what"; a check only the user can do goes to --item-left.',
+    },
+    "unverified_step_passed_note": {
+        "zh": '这是指挥自己接下来要做的步骤，之后任务 {0} 已验收，这一步已过去',
+        "en": 'this was the conductor\u2019s own next step, and task {0} was accepted after it, so the step has passed',
+    },
+    "unverified_step_passed_line": {
+        "zh": '{0} 条建议写的是指挥自己接下来要做的步骤，之后又有任务验收了，已离开建议（记入历史）：{1}',
+        "en": '{0} suggestion(s) were the conductor\u2019s own next steps, and later tasks were accepted since; they left the suggestions (kept in history): {1}',
+    },
+    "unverified_left_decision": {
+        "zh": '--item-left {0}= 是要用户做决定的事（{1}），不是检查，也没写通过标准。决定用 ens ask "问题" --option "选项" 问用户；先问出去，再把等它答的事记成 --item-later {0}="待 Q-n 回答后再做 …"（写上问题编号）。',
+        "en": '--item-left {0}= asks the user to decide something ({1}); it is not a check and has no pass condition. Ask the decision with ens ask "question" --option "choice"; once it is asked, work that waits for the answer is kept with --item-later {0}="waits for Q-n, then ..." (name the question).',
+    },
+    "unverified_merged_line": {
+        "zh": '{0} 条建议和前面的重复，并进了前面那条：{1}',
+        "en": '{0} suggestion(s) repeat an earlier one and were merged into it: {1}',
+    },
+    "unverified_answered_note": {"zh": "用户已经在 {1} 回答了 {0}，问的就是这件事", "en": "the user answered {0} at {1}, which asked about this"},
+    "unverified_answered_line": {"zh": "{0} 离开用户的清单：用户已在 {3} 回答 {2}，问的就是它（{1}）",
+                                 "en": "{0} left the user’s list: the user answered {2} at {3}, which asked about it ({1})"},
+    "unverified_returned_line": {"zh": "{0} 的负责任务 {2} 已放弃，交回指挥（{1}）", "en": "{0} went back to the conductor: its owner task {2} was dropped ({1})"},
+    "unverified_returned_post": {
+        "zh": "@{0} 下面这些项原来交给的任务已经放弃，现在归你：还要做就用 ens add 交给新任务（写明 U-n），不用做了就 ens unverified U-n \"原因\" 关掉：\n{1}",
+        "en": "@{0} The tasks these items were sent to were dropped, so they are yours again: if one still needs doing, give it to a new task with ens add (name the U-n); if not, close it with ens unverified U-n \"reason\":\n{1}",
+    },
+    "unverified_superseded_note": {"zh": "写的是 {0}，比现在的成果老；同类的新检查 {1} 已经在清单上", "en": "about {0}, older than the current result; the newer check {1} of the same kind is on the list"},
+    "unverified_superseded_line": {"zh": "{0} 写的是旧版本 {1}，同类的新检查 {2} 已在清单上，离开用户的清单（已记入历史）",
+                                   "en": "{0} is about the older release {1} and the newer check {2} of the same kind is on the list; it left the user’s list (kept in history)"},
+    "unverified_asked_note": {
+        "zh": '这不是检查而是要用户做的决定，已交给指挥去问用户',
+        "en": 'not a check but a decision for the user; the conductor is to ask it',
+    },
+    "unverified_asked_line": {
+        "zh": '{0} 要用户做决定，不是检查，已从用户的检查清单拿掉：{1}',
+        "en": '{0} asks the user to decide something and is not a check; taken off the user\u2019s checks: {1}',
+    },
+    "unverified_asked_post": {
+        "zh": '@{0} 下面这些项写的是要用户做的决定，不是检查，场记已把它们从用户的检查清单拿掉。请用 ens ask 问用户（要做决定的事写成问题和选项）：\n{1}',
+        "en": '@{0} These items are decisions for the user, not checks; the scribe took them off the user\u2019s checks. Ask them with ens ask (as a question with options):\n{1}',
+    },
+    "unverified_retired_note": {
+        "zh": '已由{0}取代：这项没有写通过标准，写的是更老的版本',
+        "en": 'replaced by {0}: it has no pass condition and is about an older release',
+    },
+    "unverified_retired_line": {
+        "zh": '{0} 项没有通过标准、写的是更老版本的检查离开用户的清单（已记入历史，原因：已由{1}取代）：{2}',
+        "en": '{0} check(s) with no pass condition about older releases left the user\u2019s list (kept in history, replaced by {1}): {2}',
+    },
+    "unverified_release_label": {"zh": '版本 {0}', "en": 'release {0}'},
+    "unverified_record_label": {"zh": '{0} 记下的成果', "en": 'the result recorded at {0}'},
+    "unverified_later_short": {
+        "zh": '--item-later 要写建议或以后的事是什么（至少 {0} 个字符）。',
+        "en": '--item-later needs what the suggestion or follow-up is (at least {0} characters).',
+    },
+    "unverified_line_later": {
+        "zh": '未验证项 {0}（{1}）：记成建议，不算等用户处理：{2}',
+        "en": 'Unverified item {0} ({1}): kept as a suggestion, not waiting for the user: {2}',
+    },
+    "unverified_kind_iphone": {"zh": '真机 iPhone（Safari、已装的 PWA）', "en": 'a real iPhone (Safari, installed PWA)'},
+    "unverified_kind_android": {"zh": '真机 Android 手机', "en": 'a real Android phone'},
+    "unverified_kind_listen": {"zh": '真人听声音（外放、耳机）', "en": 'a person listening (speaker, headphones)'},
+    "unverified_kind_original": {"zh": '和原作同条件对照', "en": 'side by side with the original game'},
+    "unverified_kind_people": {"zh": '找别的玩家试玩、盲测', "en": 'other players trying it, blind tests'},
+    "unverified_kind_longplay": {"zh": '长时间游玩、逐关抽查', "en": 'long play, level by level'},
+    "unverified_kinds_head": {
+        "zh": '要用户亲自做的检查，按类 {0} 类（每类只留最新的一项，较旧的同类项已由它取代）：',
+        "en": 'Checks for the user, by kind, {0} kind(s) (each kind keeps its newest item; it replaced the older ones):',
+    },
+    "unverified_kind_row": {
+        "zh": '- {0}：最新版本 {1}，见 {2}（这一类共 {3} 项）',
+        "en": '- {0}: latest release {1}, see {2} ({3} item(s) of this kind)',
+    },
+    "unverified_kind_row_bare": {
+        "zh": '- {0}：见 {2}（这一类共 {3} 项）',
+        "en": '- {0}: see {2} ({3} item(s) of this kind)',
+    },
+    "unverified_kind_latest": {"zh": '刷新到最新版本玩一遍', "en": 'refresh to the latest release and play it'},
+    "unverified_auto_followup": {"zh": '跟进任务 {0} 已验收', "en": 'its follow-up task {0} is accepted'},
+    "unverified_auto_named": {
+        "zh": '{0} 已验收，它的任务说明 #{1} 点了这一项',
+        "en": '{0} is accepted and its brief #{1} names this item',
+    },
+    "unverified_auto_fixed": {
+        "zh": '修复任务 {0} 已验收，它的任务说明 #{1} 写了「{2}」',
+        "en": 'fix task {0} is accepted and its brief #{1} quotes "{2}"',
+    },
+    "unverified_auto_line": {"zh": '{0} 关闭（{1}）：{2}', "en": '{0} closed ({1}): {2}'},
+    "unverified_replaced_note": {"zh": '由同类较新的 {0} 取代', "en": 'replaced by the newer {0} of the same kind'},
+    "unverified_replaced_line": {
+        "zh": '{0}（{1}）取代同类较旧的 {2} 项：{3}',
+        "en": '{0} ({1}) replaces {2} older item(s) of the same kind: {3}',
+    },
+    "unverified_settled_post": {
+        "zh": '[unverified] 留着的未验证项有变化：\n{0}\n关掉的项仍在 deliverable.json 的 closed_unverified 里，写明了原因。',
+        "en": '[unverified] Kept unverified items changed:\n{0}\nClosed items stay in closed_unverified in deliverable.json, each with why.',
+    },
+    "unverified_send_defect": {
+        "zh": '{0} 要指向本命令里用 --defect-task 或 --defect-send 处理的缺陷。',
+        "en": '{0} must name a defect this command sends to a task with --defect-task or --defect-send.',
+    },
+    "new_task_short": {
+        "zh": '--item-task 和 --defect-task 要写新任务做什么（至少 {0} 个字符），它会成为新任务的标题。',
+        "en": '--item-task and --defect-task need what the new task does (at least {0} characters); it becomes the task\u2019s title.',
+    },
+    "defect_task_created": {
+        "zh": '新建了 {0}：{1}。用 ens assign <成员> --task {0} 派出去。',
+        "en": 'Created {0}: {1}. Hand it out with ens assign <member> --task {0}.',
+    },
+    "defect_head": {"zh": '发现缺陷 {0} 项：', "en": 'Defects found, {0}:'},
+    "defect_member_only": {
+        "zh": '--defect 是成员报告自己看到的缺陷用的；指挥看到的缺陷直接建任务（ens task）。',
+        "en": '--defect is for a member reporting a defect it saw; a defect the conductor sees goes straight into a task (ens task).',
+    },
+    "defect_needs_task": {
+        "zh": '--defect 要写在某个任务下：加 --task E-n（审阅的就写你审阅的那个任务）。',
+        "en": '--defect needs a task: add --task E-n (a reviewer names the task it reviewed).',
+    },
+    "defect_post_help": {
+        "zh": '你看到的一个缺陷（报错、失败、不对的行为；可重复写），验收前指挥要给它一个修复任务',
+        "en": 'one defect you saw (an error, a failure, a wrong behaviour; repeatable); the conductor must give it a fix task before accepting',
+    },
+    "defect_no_such": {"zh": '没有缺陷 {0}：这个任务报了 {1} 个缺陷。', "en": 'There is no defect {0}: the task has {1} reported.'},
+    "defect_twice": {"zh": '缺陷 {0} 写了不止一个决定。', "en": 'Defect {0} has more than one decision.'},
+    "defect_bad_task": {
+        "zh": '--defect-send 要写一个存在、没作废、没验收、不是本任务的任务编号（E-n），收到 {0}。',
+        "en": '--defect-send needs the id of an existing task (E-n) that is not dropped, not accepted and not this one, got {0}.',
+    },
+    "defect_nothing_to_decide": {
+        "zh": '{0} 没有报告缺陷，不用 --defect-task、--defect-send、--defect-not。',
+        "en": '{0} has no reported defect; --defect-task, --defect-send and --defect-not do not apply.',
+    },
+    "defect_not_short": {
+        "zh": '--defect-not 要写为什么这不是缺陷（至少 {0} 个字符）。',
+        "en": '--defect-not needs why this is not a defect (at least {0} characters).',
+    },
+    "defect_head_refuse": {
+        "zh": '{0} 上有人报告了缺陷。发现的缺陷不是「没验证的事」，不能留给用户：验收前每个缺陷要交给一个修复任务，或写明为什么不是缺陷。',
+        "en": 'A defect was reported on {0}. A defect someone saw is not "something not verified" and cannot be left for the user: before accepting, send each defect to a fix task, or say why it is not a defect.',
+    },
+    "defect_source_declared": {"zh": '成员用 --defect 报的', "en": 'reported with --defect'},
+    "defect_source_text": {"zh": '从正文里找出来的', "en": 'found in the text'},
+    "defect_row": {"zh": 'D{0}. {1}（#{2}，{3}）', "en": 'D{0}. {1} (#{2}, {3})'},
+    "defect_ph_task": {"zh": '修复任务：修什么、怎么复测', "en": 'fix task: what to fix and how to re-test'},
+    "defect_ph_not": {"zh": '为什么这不是缺陷', "en": 'why this is not a defect'},
+    "defect_tail": {
+        "zh": '每个缺陷选一行：--defect-task 在同一条命令里新建修复任务，--defect-send 交给已有任务，--defect-not 写明不是缺陷（比如找错了句子）。几个缺陷一个任务修，写 --defect-task 1,2="…"。',
+        "en": 'Pick one line for each defect: --defect-task makes the fix task in the same command, --defect-send gives it to an existing task, --defect-not says it is not a defect (for example a sentence found by mistake). For several defects fixed by one task, write --defect-task 1,2="...".',
+    },
+    "defect_line_task": {"zh": '缺陷 {0}（{1}）：新建 {2} 修复', "en": 'Defect {0} ({1}): new task {2} fixes it'},
+    "defect_line_sent": {"zh": '缺陷 {0}（{1}）：交给 {2} 修复', "en": 'Defect {0} ({1}): sent to {2} to fix'},
+    "defect_line_not": {"zh": '缺陷 {0}（{1}）：指挥判断不是缺陷：{2}', "en": 'Defect {0} ({1}): not a defect, the conductor says: {2}'},
+    "item_task_help": {
+        "zh": '未验证项 N 交给本命令新建的任务：编号=新任务做什么（成为标题）',
+        "en": 'unverified item N sent to a task this command creates: N=what the new task does (its title)',
+    },
+    "defect_task_help": {
+        "zh": '缺陷 N 交给本命令新建的修复任务：编号=修什么（成为标题；1,2= 一个任务修几个）',
+        "en": 'defect N sent to a fix task this command creates: N=what to fix (its title; 1,2= for one task fixing several)',
+    },
+    "defect_send_help": {
+        "zh": '缺陷 N 交给已有的任务修：编号=任务编号（E-n）',
+        "en": 'defect N sent to an existing task to fix: N=task id (E-n)',
+    },
+    "defect_not_help": {
+        "zh": '缺陷 N 不是缺陷：编号=为什么',
+        "en": 'defect N is not a defect: N=why',
+    },
+    "unverified_task_help": {
+        "zh": '关掉这个任务留下的全部未验证项',
+        "en": 'close every open item this task left',
+    },
+    "unverified_close_no_task": {"zh": '{0} 没有留着的未验证项。', "en": '{0} has no open unverified item.'},
+    "unverified_close_none": {"zh": '要写关哪些项：U-n（可写几个），或 --task E-n。', "en": 'Name the items to close: U-n (several allowed), or --task E-n.'},
+    "unverified_close_usage": {
+        "zh": '写法：ens unverified U-1 U-4 "证据"，或 ens unverified --task E-n "证据"；证据只写一段，放在最后。',
+        "en": 'Usage: ens unverified U-1 U-4 "evidence", or ens unverified --task E-n "evidence"; one piece of evidence, last.',
+    },
+    "unverified_closed_many": {
+        "zh": '[unverified] 已验证 {0} 项：\n{1}\n证据：{2}',
+        "en": '[unverified] {0} item(s) verified:\n{1}\nEvidence: {2}',
+    },
+    "unverified_owner_user": {"zh": '等用户', "en": 'the user'},
+    "unverified_owner_conductor": {"zh": '指挥（原任务 {0} 已放弃）', "en": 'the conductor (task {0} was dropped)'},
+    "unverified_owner_nobody": {"zh": '没人负责', "en": 'nobody'},
+    "unverified_list_also": {"zh": '  之后又出现在：{0}', "en": '  reported again in: {0}'},
+    "unverified_line_left": {
+        "zh": '未验证项 {0}（{1}）：留给用户验证：{2}',
+        "en": 'Unverified item {0} ({1}): left for the user to check: {2}',
+    },
+    "unverified_undeclared": {
+        "zh": '提示：完成帖没有声明未验证项（没用 --unverified / --all-verified），正文里也没找到「未验证」之类的话。',
+        "en": 'Note: the done post did not declare unverified items (no --unverified or --all-verified) and its text has no phrase such as "not verified".',
+    },
+    "unverified_close_unknown": {
+        "zh": '没有 {0} 这一项。现在留着的：{1}',
+        "en": 'There is no item {0}. Open now: {1}',
+    },
+    "unverified_closed_post": {
+        "zh": '[unverified] {0} 已验证：{1}\n证据：{2}',
+        "en": '[unverified] {0} is verified: {1}\nEvidence: {2}',
+    },
+    "unverified_list_none": {"zh": '没有留着的未验证项。', "en": 'No unverified items are left open.'},
+    "unverified_list_head": {"zh": '留着的未验证项 {0} 项：', "en": 'Unverified items left open: {0}'},
+    "unverified_list_row": {
+        "zh": '- {0}（{1}，{4}）{2}。说明：{3}',
+        "en": '- {0} ({1}, {4}) {2}. Note: {3}',
+    },
+    "unverified_deliverable": {"zh": '未验证 {0} 项留着：{1}', "en": '{0} unverified left open: {1}'},
+    "unverified_help": {"zh": '列出或关掉留着的未验证项', "en": 'list or close unverified items left open'},
+    "unverified_post_help": {
+        "zh": '[done] 帖：一件没验证的事（可重复写）',
+        "en": 'on a [done] post: one thing you did not verify (repeatable)',
+    },
+    "all_verified_help": {
+        "zh": '[done] 帖：没有任何没验证的事',
+        "en": 'on a [done] post: there is nothing you did not verify',
+    },
+    "item_verified_help": {
+        "zh": '未验证项 N 已由指挥验证：编号=打开或运行了什么、看到了什么',
+        "en": 'unverified item N verified by the conductor: N=what you opened or ran and saw',
+    },
+    "item_send_help": {
+        "zh": '未验证项 N 交给已有任务验证：编号=任务编号（E-n），或 D1 表示本命令为缺陷 1 建或指定的任务',
+        "en": 'unverified item N sent to an existing task to verify: N=task id (E-n), or D1 for the task this command makes or names for defect 1',
+    },
+    "item_left_help": {
+        "zh": '未验证项 N 留给用户验证：编号=做什么；通过：看到什么算通过（可加 打开：网址或版本）',
+        "en": 'unverified item N left for the user to check: N=what to do; pass: what a pass looks like (optionally open: URL or build)',
+    },
+    "item_later_help": {
+        "zh": '未验证项 N 记成建议或以后的事，不算等用户处理：编号=说明',
+        "en": 'unverified item N kept as a suggestion or follow-up, not waiting for the user: N=text',
+    },
+    "unverified_user_help": {
+        "zh": '看板上的按钮用：以用户的名义关掉留给用户验证的项（看过，没问题）',
+        "en": 'for the board’s buttons: close checks left for the user in the user’s name (looked, fine)',
+    },
+    "unverified_problem_help": {
+        "zh": '和 --user 一起：用户发现有问题，这段话点名转给指挥',
+        "en": 'with --user: the user found something wrong; these words go to the conductor as a mention',
+    },
+    "unverified_all_help": {
+        "zh": '和 --user 一起：这些都不用验证了，关掉全部留给用户验证的项，记成用户的决定',
+        "en": 'with --user: none of these need checking; closes every check left for the user, recorded as the user’s decision',
+    },
+    "unverified_user_terminal": {
+        "zh": '--user 是看板上用户点的按钮用的，成员和指挥不能替用户点。指挥关项要写证据：ens unverified U-n "证据"；用户在对话里说看过了，就写 ens unverified U-n "用户在对话里说：…"。',
+        "en": '--user is for the buttons the user clicks on the board; members and the conductor cannot click them for the user. The conductor closes items with evidence: ens unverified U-n "evidence"; when the user says in the conversation that they checked it, write ens unverified U-n "the user said: ...".',
+    },
+    "unverified_user_usage": {
+        "zh": '写法：ens unverified U-n --user（看过，没问题）、ens unverified U-n --user --problem "用户的话"（有问题）、ens unverified --all --user（这些都不用验证了）。',
+        "en": 'Usage: ens unverified U-n --user (looked, fine), ens unverified U-n --user --problem "the user’s words" (something is wrong), ens unverified --all --user (none of these need checking).',
+    },
+    "unverified_user_unknown": {
+        "zh": '没有留给用户验证的 {0}。现在留给用户的：{1}',
+        "en": 'There is no check {0} left for the user. Left for the user now: {1}',
+    },
+    "unverified_user_problem_empty": {"zh": '「有问题」要写用户看到了什么。', "en": '"Something is wrong" needs what the user saw.'},
+    "unverified_user_ok_note": {"zh": '用户在看板上点了「看过，没问题」', "en": 'checked by the user: "Looked, fine" on the board'},
+    "unverified_user_problem_note": {"zh": '用户在看板上点了「有问题」：{0}', "en": 'the user clicked "Something is wrong" on the board: {0}'},
+    "unverified_user_none_note": {"zh": '用户在看板上决定这些都不用验证了', "en": 'the user decided on the board that none of these need checking'},
+    "unverified_user_ok_post": {
+        "zh": '[unverified] 用户看过，没问题，关掉 {0} 项：\n{1}',
+        "en": '[unverified] The user checked it and it is fine; {0} item(s) closed:\n{1}',
+    },
+    "unverified_user_problem_post": {
+        "zh": '@{3} [unverified] 用户验证时发现有问题，关掉 {0} 项：\n{1}\n用户说：{2}\n请给它建修复任务，修好后告诉用户。',
+        "en": '@{3} [unverified] The user found something wrong while checking; {0} item(s) closed:\n{1}\nThe user said: {2}\nGive it a fix task, and tell the user once it is fixed.',
+    },
+    "unverified_user_none_post": {
+        "zh": '[unverified] 用户决定这些都不用验证了，关掉 {0} 项：\n{1}',
+        "en": '[unverified] The user decided none of these need checking; {0} item(s) closed:\n{1}',
+    },
+    "unverified_user_none_said": {
+        "zh": '这些都不用验证了（在看板上关掉了 {0} 项：{1}）',
+        "en": 'None of these need checking (closed {0} item(s) on the board: {1})',
+    },
+    "unverified_checks_head": {
+        "zh": '留给用户验证的 {0} 项（用户在看板上点「看过，没问题」或「有问题」关掉）：',
+        "en": 'Checks left for the user, {0} (the user closes them on the board with "Looked, fine" or "Something is wrong"):',
+    },
+    "unverified_check_row": {"zh": '- {0}（{1}，没验证的：{3}）做：{2}', "en": '- {0} ({1}, not verified: {3}) do: {2}'},
+    "unverified_check_kinds": {"zh": '［{0}］', "en": ' [{0}]'},
+    "unverified_check_open": {"zh": '  打开：{0}', "en": '  open: {0}'},
+    "unverified_check_open_none": {"zh": '没写，成果里也没记打开方式', "en": 'not written, and no way to open the result is recorded'},
+    "unverified_check_pass": {"zh": '  通过：{0}', "en": '  pass: {0}'},
+    "unverified_check_pass_none": {
+        "zh": '没写（这一项留下时还不要求写通过标准）',
+        "en": 'not written (the item was kept before a pass had to be written)',
+    },
+    "unverified_ideas_head": {
+        "zh": '建议和以后可做的 {0} 条（不算等用户处理）：',
+        "en": 'Suggestions and follow-ups, {0} (not waiting for the user):',
+    },
+    "unverified_idea_row": {"zh": '- {0}（{1}）{2}', "en": '- {0} ({1}) {2}'},
+    "unverified_moved_line": {
+        "zh": '{0} 项读起来是建议或以后的事，挪进「建议」，不再算等用户验证：{1}',
+        "en": '{0} item(s) read like suggestions or follow-ups; moved to suggestions, no longer waiting for the user: {1}',
+    },
+    "item_arg": {"zh": '事项', "en": 'ITEM'},
+    "item_pair_arg": {"zh": '编号=说明', "en": 'N=TEXT'},
+    "unverified_close_arg": {"zh": 'U-n', "en": 'U-n'},
+    "unverified_evidence_arg": {"zh": '证据', "en": 'evidence'},
     "tickets_set_no_task": {"zh": '没有任务关联', "en": 'no task linked'},
     "tickets_set_line": {
         "zh": '{0}：{1} → {2}（指挥决定；关联任务 {3}）原因：{4}',
@@ -2336,10 +2933,10 @@ MESSAGES.update({
     "ticket_examples": {
         "zh": ('例子：\n'
                '  ens ticket 014=open 015=open --reason "用户说这两张先重开"\n'
-               '  ens ticket 014=done --reason "用户看过面板" --user-accepted "可以关"'),
+               '  ens ticket 014=done --reason "用户看过面板" --user-accepted Q-7'),
         "en": ('Examples:\n'
                '  ens ticket 014=open 015=open --reason "the user said reopen both"\n'
-               '  ens ticket 014=done --reason "the user checked the panel" --user-accepted "ok to close"')},
+               '  ens ticket 014=done --reason "the user checked the panel" --user-accepted Q-7')},
     "ticket_set_action": {"zh": '改工单状态', "en": 'set a ticket’s state'},
     "ticket_set_help": {"zh": '改一张或几张工单的状态并说明原因（只有指挥能用）',
                         "en": 'Set the state of one or more tickets, with one reason (conductor only)'},
@@ -2387,8 +2984,8 @@ MESSAGES.update({
                             "en": 'Link a ticket that unfinished prerequisites block, without starting it: TICKET=REASON (repeatable; no --ticket needed beside it; an unblocked ticket is linked and started as usual)'},
     "ticket_keep_help": {"zh": '关联工单保持原状，并说明原因：工单=原因（可重复）',
                          "en": 'Leave a linked ticket as it is, with the reason: TICKET=REASON (repeatable)'},
-    "user_accepted_help": {"zh": '用户验收工单时说的原话；写 done 这类要用户验收的状态时必须给',
-                           "en": 'The user’s words accepting the ticket; required for states such as done that need the user’s acceptance'},
+    "user_accepted_help": {"zh": '用户说验收的出处：said:N（ens said 条目号）、Q-N（用户回答过的看板问题）或 reply:ID（工单系统里的回复）；原话由 ens 引用，不收直接打的字，也不收「继续」「好」这类单个词。写 done 这类要用户验收的状态时必须给',
+                           "en": 'Where the user said it: said:N (an `ens said` entry), Q-N (a board question the user answered) or reply:ID (a reply in the ticket system); ens quotes the words, so typed words and one-word answers such as “continue” or “ok” are refused. Required for states such as done that need the user’s acceptance'},
     "ask_ticket_help": {"zh": '问题关于哪张工单的内容：问题放进工单系统的提问里，用户在那里回答；不写则在看板回答',
                         "en": 'The ticket whose content the question is about: it goes into the ticket system and the user answers there; without it the question is answered on the board'},
     "tickets_ask_where": {"zh": '这个问题在 {0} 等用户回答；用户答了，看板自动记下。',
@@ -2409,7 +3006,7 @@ MESSAGES.update({
     "ticket_arg": {"zh": '工单', "en": 'TICKET'},
     "ticket_pair_arg": {"zh": '工单=状态', "en": 'TICKET=STATE'},
     "ticket_keep_arg": {"zh": '工单=原因', "en": 'TICKET=REASON'},
-    "user_words_arg": {"zh": '用户原话', "en": 'WORDS'},
+    "user_words_arg": {"zh": '出处', "en": 'SOURCE'},
     "tickets_user_words_line": {"zh": '用户验收原话：「{0}」', "en": 'The user accepted with: “{0}”'},
     "tickets_ack_failed": {"zh": '{0} 的回答已记到看板，但没能在工单系统里声明已读：{1}',
                            "en": 'The answer to {0} is on the board, but its receipt could not be declared in the ticket system: {1}'},
@@ -2485,4 +3082,26 @@ AGENT_MESSAGES.update({
                                   "changed it)"),
     "tickets_member_row": "- {0} ({1}, {2}): {3}",
     "tickets_member_blocked": "  unfinished prerequisites: {0}",
+})
+
+
+MESSAGES.update({
+    "model_cause_dns": {"zh": "网络连不上模型服务（DNS 解析失败）", "en": "the network cannot reach the model service (DNS lookup failed)"},
+    "model_cause_timeout": {"zh": "连接模型服务超时", "en": "the connection to the model service timed out"},
+    "model_cause_reset": {"zh": "和模型服务的连接被断开", "en": "the connection to the model service was dropped"},
+    "model_cause_other": {"zh": "向模型服务发的请求失败了", "en": "the request to the model service failed"},
+    "model_cause_mixed": {"zh": "向模型服务发的请求失败了（原因不止一种）", "en": "requests to the model service failed (more than one cause)"},
+    "model_cause_stuck": {"zh": "一次请求超过 {0} 分钟没有任何进展（没有报错，终端还显示在工作）",
+                          "en": "one request has made no progress for over {0} minutes (no error, but the terminal still says working)"},
+    "model_short_dns": {"zh": "DNS 解析失败", "en": "DNS lookup failed"},
+    "model_short_timeout": {"zh": "连接超时", "en": "connection timed out"},
+    "model_short_reset": {"zh": "连接被断开", "en": "connection dropped"},
+    "model_short_other": {"zh": "请求失败", "en": "request failed"},
+    "model_short_stuck": {"zh": "超过 {0} 分钟没进展", "en": "no progress for {0} min"},
+    "model_failing_post": {
+        "zh": "{0} 位 agent 向模型服务发的请求没有成功：{1}，从 {2} 起，{3}。场记没有往它们的终端里打字；网络恢复后它们不一定自己接着干，请看看是否需要对话里说一声「继续」。",
+        "en": "{0} agent(s) cannot get answers from the model service: {1}, since {2}; {3}. The scribe typed nothing into their terminals. They may not resume by themselves once the network is back; you may need to tell them to continue.",
+    },
+    "model_network_back_post": {"zh": "网络在 {0} 恢复了，上面那条提醒撤掉。已经停下的 agent 会各收到一条点名，请它们接着干。", "en": "The network came back at {0}. The notice above is withdrawn. Each agent that stopped on the error gets one mention asking it to continue."},
+    "model_recovered_post": {"zh": "向模型服务发的请求恢复了，上面那条提醒撤掉。", "en": "Requests to the model service work again. The notice above is withdrawn."},
 })

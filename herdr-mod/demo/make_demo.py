@@ -110,11 +110,11 @@ EN_CTX1 = ("@conductor [context] parser’s conversation now holds about 412000 
            "It writes a handoff note first, and the new member starts from that note. 2. Let it continue and do nothing. "
            "No further reminder is sent until its conversation drops back under 400000. This line is 400000. Source: base value, from community experience. "
            + EN_BASIS_DEFAULT)
-CTX2 = ("@conductor [context] store 的对话已有约 345000 token（占窗口的 86%，97 次模型调用，压缩过 0 次），超过了 340000，到了窗口的 85%。"
-        "再往上这个程序会自动压缩，压缩会丢细节。建议现在就让它写交接说明换人：`ens rotate store`（它现在的任务 E-2）。"
+CTX2 = ("@conductor [context] store 的对话已有约 345000 token（占窗口的 86%，97 次模型调用，压缩过 0 次），超过了第二道线 340000。"
+        "窗口快用满时这个程序会自动压缩，压缩会丢细节。建议现在就让它写交接说明换人：`ens rotate store`（它现在的任务 E-2）。"
         "不换的话，它的对话回到 340000 以下之前这条提醒不会再发。这条线是 窗口的 85%，来源：基础值，来自社区经验。" + BASIS_DEFAULT)
-EN_CTX2 = ("@conductor [context] store’s conversation now holds about 345000 tokens (86% of its window, 97 model calls, compacted 0 times), over 340000, "
-           "85% of its window. Beyond this the program compacts the conversation by itself, and compaction loses detail. "
+EN_CTX2 = ("@conductor [context] store’s conversation now holds about 345000 tokens (86% of its window, 97 model calls, compacted 0 times), over the second line, 340000. "
+           "When the window is nearly full the program compacts the conversation by itself, and compaction loses detail. "
            "Replace it now: `ens rotate store` makes it write a handoff note first (its current task: E-2). "
            "If you do not, no further reminder is sent until its conversation drops back under 340000. "
            "This line is 85% of the window. Source: base value, from community experience. " + EN_BASIS_DEFAULT)

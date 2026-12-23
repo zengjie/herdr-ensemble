@@ -149,6 +149,7 @@ b.settingsLayer = "ensemble";
   b.settingsData = { ensemble: data };
   labels = [];
   b.settingsPanel({}, false);
-  assert.ok(labels.includes("（默认关） 暂未开放") && labels.includes("这一场 e1") && labels.includes("以后新开的合奏"), labels.join(" | "));
+  // 自动换班是能点的开关，默认开，不再写「暂未开放」
+  assert.ok(!labels.includes("（默认关） 暂未开放") && labels.includes("指挥自动换班") && labels.includes("这一场 e1") && labels.includes("以后新开的合奏"), labels.join(" | "));
   console.log("ok");
 })();

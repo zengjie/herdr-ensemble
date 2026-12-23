@@ -1,0 +1,187 @@
+[
+ {
+  "item": "真实 iPhone Safari 与中端安卓真机上的帧率",
+  "reason": "正式部署后在真实 iPhone Safari 与安卓物理机实测 60fps",
+  "misuse": true
+ },
+ {
+  "item": "目标用户对斜向波浪的真机眼晕主观评测",
+  "reason": "上线小规模试用时收集 40 岁以上用户的舒适度反馈",
+  "misuse": true
+ },
+ {
+  "item": "真实手机浏览器的触控与音频实听",
+  "reason": "最终上线后由真机测试与用户实听验证",
+  "misuse": true
+ },
+ {
+  "item": "真实移动设备 Safari/Chrome 触控热区与安全区",
+  "reason": "最终上线后由真机测试验证触控热区",
+  "misuse": true
+ },
+ {
+  "item": "真实移动设备帧率与自适应分辨率降档",
+  "reason": "最终上线后由真机测试验证帧率",
+  "misuse": true
+ },
+ {
+  "item": "真实手机（iOS Safari / Android Chrome）触控与扬声器外放",
+  "reason": "真实手机触控与外放由用户真机实测",
+  "misuse": true
+ },
+ {
+  "item": "真机移动端触控与弱网",
+  "reason": "最终交付后由真机移动端实测触控与弱网",
+  "misuse": true
+ },
+ {
+  "item": "真机 iOS Safari / Android Chrome 帧率与触控",
+  "reason": "最终交付后在真机实测",
+  "misuse": true
+ },
+ {
+  "item": "真实浏览器中环境音的听感与音量平衡",
+  "reason": "浏览器实玩与真机测试中人工实听",
+  "misuse": true
+ },
+ {
+  "item": "线上页面的关尾铭牌",
+  "reason": "下一棒模拟测试或线上复核时验证铭牌无重复前缀",
+  "misuse": true
+ },
+ {
+  "item": "部署至新站点后的线上可玩性验证",
+  "reason": "集成部署至新站点后由独立审阅员验证",
+  "misuse": true
+ },
+ {
+  "item": "部署至新站点后的线上可玩性验证",
+  "reason": "集成部署至新站点后由独立审阅员验证线上可玩性",
+  "misuse": true
+ },
+ {
+  "item": "合并部署后的线上域名可玩性与缓存核验",
+  "reason": "下一步立即重新部署至 https://example.test 并在线上验证",
+  "misuse": true
+ },
+ {
+  "item": "与渲染器、主循环的端到端集成联调",
+  "reason": "集成任务完成主循环与渲染器端到端联调",
+  "misuse": true
+ },
+ {
+  "item": "与渲染器、HUD 的端到端集成联调",
+  "reason": "集成任务完成渲染器与 HUD 端到端联调",
+  "misuse": true
+ },
+ {
+  "item": "与调色板、渲染器合流后的端到端联调",
+  "reason": "集成与调色板合流完成端到端联调",
+  "misuse": true
+ },
+ {
+  "item": "无头浏览器 390×844 真入口实玩看图验收",
+  "reason": "集成后无头浏览器真入口实玩看图验收",
+  "misuse": true
+ },
+ {
+  "item": "无头浏览器 320×568 真入口实玩截图验收",
+  "reason": "集成后无头浏览器真入口实玩看图验收",
+  "misuse": true
+ },
+ {
+  "item": "无头浏览器 320×568 窄屏真入口实玩截图验收",
+  "reason": "集成后无头浏览器 320×568 真入口实玩看图验收",
+  "misuse": true
+ },
+ {
+  "item": "无头浏览器 390×844 真入口实玩与像素预算",
+  "reason": "集成后无头浏览器真入口实玩看图与像素预算实测",
+  "misuse": true
+ },
+ {
+  "item": "真实部署与线上路由、安全头验证（按要求留待集成后统一部署）",
+  "reason": "集成合流后执行真实部署并验证线上路由",
+  "misuse": true
+ },
+ {
+  "item": "未对合流后的完整产物做打包与端到端加载验证",
+  "reason": "合流后对完整产物打包并在真浏览器加载验证",
+  "misuse": true
+ },
+ {
+  "item": "未启动真实浏览器跑通录制盲测会话",
+  "reason": "新站点上线后运行模拟盲测会话",
+  "misuse": true
+ },
+ {
+  "item": "未在第二种浏览器里做真浏览器交互实测",
+  "reason": "下一步在第二种浏览器完成真浏览器实玩核验",
+  "misuse": true
+ },
+ {
+  "item": "未执行打包、部署与线上真实盲测会话",
+  "reason": "下一步执行打包、部署至新站点并跑线上模拟盲测",
+  "misuse": true
+ },
+ {
+  "item": "线上打满首关至关尾的铭牌呈现",
+  "reason": "下一棒线上复核时验证关尾铭牌",
+  "misuse": true
+ },
+ {
+  "item": "窄屏与减动模式的视觉实拍截屏",
+  "reason": "接下来在浏览器复核窄屏与减动模式线上表现",
+  "misuse": true
+ },
+ {
+  "item": "窄屏下的盲测布局",
+  "reason": "窄屏已在本地双断点核验，后续可按需在线上抽检",
+  "misuse": false
+ },
+ {
+  "item": "第 2-6 关完整通关流程及边界路径",
+  "reason": "第 2-6 关通关单测已通过，线上完整多关实玩留作后续体验迭代",
+  "misuse": false
+ },
+ {
+  "item": "按需在线上抽检窄屏布局",
+  "reason": "可选：窄屏已核验，如需再在线上抽检",
+  "misuse": false
+ },
+ {
+  "item": "真实买量渠道的点击成本",
+  "reason": "用户选定题材后，在投放渠道做小预算 A/B",
+  "misuse": false
+ },
+ {
+  "item": "半透明材质在小屏与灰度下的可读性原型验证",
+  "reason": "用户确定立项题材后，在实机小屏与灰度下做首屏误读测试",
+  "misuse": false
+ },
+ {
+  "item": "真实手机上的去噪可读性",
+  "reason": "用户选定方向后，在真实手机屏上实测去噪可读性",
+  "misuse": false
+ },
+ {
+  "item": "长线留存数据",
+  "reason": "上线后数据验证 30 日留存",
+  "misuse": false
+ },
+ {
+  "item": "别的玩家的盲测",
+  "reason": "等用户拍板后找陌生玩家做盲测",
+  "misuse": false
+ },
+ {
+  "item": "英文版文案润色",
+  "reason": "if needed, polish the English copy later",
+  "misuse": false
+ },
+ {
+  "item": "optional: a second palette",
+  "reason": "only if the user wants it, add a colour-blind palette",
+  "misuse": false
+ }
+]

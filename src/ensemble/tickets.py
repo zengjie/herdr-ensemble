@@ -39,11 +39,17 @@ object with these members; ``found`` is the dict ``detect`` returned and is stor
 - ``refuse(found, ticket, state) -> {'zh': str, 'en': str} | None`` (optional): why the system's own rules do
   not allow this state now (a Spec with a child still advancing), checked by `ens ticket` before it writes.
 - ``where_to_answer(found) -> {'zh': str, 'en': str}``: where the user answers, for people.
+- ``where_short(found) -> {'zh': str, 'en': str}`` (optional): the same place in a few words ("the sidebar").
+- ``waiting_questions(found) -> list[{'id', 'text'}]`` (optional): every question the user has not answered in
+  the system, whoever wrote it. ens shows them on the board and in `ens status`.
+- ``is_protocol_file(found, rel) -> bool`` (optional): whether a path (relative to the project root) is one of the
+  system's own question or reply files; the guard does not report those as changes to the conductor's directory.
 """
 from __future__ import annotations
 
 import os
 import re
+import subprocess
 import time
 
 from .messages import LocalizedMessage, agent_msg, msg
@@ -124,6 +130,62 @@ def system(e: Ensemble) -> tuple[object, dict] | None:
 def status_line(e: Ensemble) -> str | None:
     current = system(e)
     return msg("tickets_status", current[1]["label"]) if current else None
+
+
+# 工单系统里等用户回答的问题 -----------------------------------------------------------
+
+WAITING_FILE = "ticket-questions.json"
+WAITING_FRESH = 5 * 60
+
+
+def refresh_waiting(e: Ensemble, adapter, found: dict, now: float) -> dict | None:
+    """Read the questions waiting for the user in the ticket system and write ticket-questions.json for the board.
+
+    The file lists the questions ens did not ask itself (those it asked with `ens ask --ticket` are board
+    questions with their own card, and are counted there). A question written by the conductor by hand or by
+    the sidebar is listed here. Returns what was written, or None when the system cannot say or has no such
+    reading (the previous file stays)."""
+    if not hasattr(adapter, "waiting_questions"):
+        return None
+    try:
+        waiting = adapter.waiting_questions(found)
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+        return None
+    from . import ops
+
+    tracked = {((p.get("ticket_question") or {}).get("handle") or {}).get("id") for p in ops.questions(e.posts()).values()}
+    where = (getattr(adapter, "where_short", None) or adapter.where_to_answer)(found)
+    data = {"at": now, "system": adapter.name, "where": where,
+            "questions": [{"id": q["id"], "text": " ".join(q.get("text", "").split())[:160]} for q in waiting
+                          if q["id"] not in tracked]}
+    if e._read(WAITING_FILE, None) != data:
+        e._write(WAITING_FILE, data)
+    return data
+
+
+def waiting_questions(e: Ensemble, live: bool = False) -> list[dict]:
+    """The ticket system's questions waiting for the user that ens did not ask itself. From the file the scribe keeps;
+    live=True (and no fresh file) asks the system now."""
+    data = e._read(WAITING_FILE, None)
+    if live and (not data or time.time() - data.get("at", 0) > WAITING_FRESH) and (current := system(e)):
+        data = refresh_waiting(e, *current, time.time()) or data
+    return list((data or {}).get("questions", []))
+
+
+def waiting_line(e: Ensemble, live: bool = False) -> str | None:
+    """The `ens status` line for those questions, or None when there are none."""
+    from .messages import language, environment_language
+
+    questions = waiting_questions(e, live)
+    if not questions:
+        return None
+    where = ((e._read(WAITING_FILE, {}) or {}).get("where") or {}).get(language.get() or environment_language(), "")
+    return msg("tickets_waiting_line", len(questions), where)
+
+
+def waiting_ids(e: Ensemble) -> list[str]:
+    """Ids of the ticket system's questions waiting for the user (live when the file is old)."""
+    return [q["id"] for q in waiting_questions(e, live=True)]
 
 
 def guidance(found: dict | None, adapter=None) -> str:
@@ -722,7 +784,8 @@ def _poll_answers(e: Ensemble, adapter, found: dict, seen: dict) -> None:
             with e.lock():
                 ops._append(e, e.members(), msg("scribe"),
                             f"@{CONDUCTOR} " + msg("tickets_clarify", question["q"], where, answer["text"]),
-                            kind="tickets_clarify", notify=[CONDUCTOR], q=question["q"])
+                            kind="tickets_clarify", notify=[CONDUCTOR], q=question["q"],
+                            reply=answer["text"])
             evidence = f"Clarification shown to the conductor of ensemble {e.id} for {question['q']}."
         handled[question["q"]] = reply_id
         try:
@@ -1004,6 +1067,7 @@ def check(e: Ensemble, now: float) -> None:
         return
     adapter, system_found = system(e)
     _poll_answers(e, adapter, system_found, seen)
+    refresh_waiting(e, adapter, system_found, now)
     found = [d for d in disagreements(e) if not d["neutral"]]
     first = seen.get("first", {})
     current = {}

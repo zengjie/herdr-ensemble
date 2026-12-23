@@ -473,19 +473,21 @@ def _conductor_entry(e: Ensemble, m: dict, info: dict | None, catalog: dict, *, 
     got = lines.resolve(agent, [entry.get("model")], entry["window"])
     entry["limit"], entry["limit2"] = got["first"], got["second"]
     entry["limit_source"], entry["limit_specs"] = got["source"], got["specs"]
-    entry["conductor_first"], entry["limit_hard"] = conductor_lines(entry)
+    entry["conductor_first"], entry["limit_hard"] = conductor_lines(entry, e)
     return entry
 
 
 # 指挥自己的两道线 ------------------------------------------------------------
 #
-# 成员越线时场记提醒指挥换人；指挥越线时没人能替它换，只有用户能点「换班」（自动换班要等手动换过一两次再开放）。
+# 成员越线时场记提醒指挥换人；指挥越线时没人能替它换：自动换班开着时场记到硬线自己安排换班（autoshift.py），
+# 关着时只有用户能点「换班」。
 # 指挥的线不用成员的 limit、limit2，按窗口的比例另算（依据：长度研究 length-study.md 第 8 节建议 60% 检查点、
 # 85% 硬线，Claude 因为约在 735k 自动压缩取 70%；用成员的线回放历史，agy 指挥在 49% 就会请用户换班，
 # Claude 1M 的 800k 永远到不了，因为 Claude Code 约在 735k 自动压缩）：
 #   第一道线（conductor_first） 窗口的 60%：场记给指挥发一条：现在就更新并登记交接说明，告诉用户该换班了
-#   硬线（limit_hard）          窗口的 85%（claude 70%）：看板「等你处理的事」出一行给用户（看板读 context.json
-#                              自己判断），场记再给指挥发最后一条
+#   硬线（limit_hard）          窗口的 85%（claude 70%）：自动换班开着时场记请指挥登记交接说明，在安全的时刻
+#                              自己换班（autoshift.py）；关着时看板「等你处理的事」出一行给用户（看板读
+#                              context.json 自己判断），场记再提醒指挥，之后隔 15、30、60… 分钟重复
 # 窗口读不到时退回成员的 limit 和 limit2。每道线每段对话只发一次；对话回到线以下（压缩）或换了对话（换班）后重新算。
 
 FIRST_SHARE = 0.6
@@ -502,13 +504,32 @@ def _share(name: str, default: float) -> float:
     return value if 0 < value <= 1 else default
 
 
-def conductor_lines(entry: dict) -> tuple[int | None, int | None]:
-    """指挥的（第一道线, 硬线），token 数。ENSEMBLE_CONDUCTOR_FIRST_SHARE、ENSEMBLE_CONDUCTOR_HARD_SHARE 可改（0.9 或 90）。"""
+def conductor_lines(entry: dict, e: Ensemble | None = None) -> tuple[int | None, int | None]:
+    """指挥的（第一道线, 硬线），token 数。
+
+    先看环境变量 ENSEMBLE_CONDUCTOR_FIRST_SHARE、ENSEMBLE_CONDUCTOR_HARD_SHARE（0.9 或 90），再看设置
+    option.shift_line、option.shift_hard_line（用户在这一场或默认里改过时才用；没改过时按程序取内置值，
+    claude 的硬线是 70%，其余 85%）。"""
     window = entry.get("window")
     if not window:
         return entry.get("limit"), entry.get("limit2")
-    hard = _share("ENSEMBLE_CONDUCTOR_HARD_SHARE", HARD_SHARE.get(entry.get("agent") or "", HARD_DEFAULT))
-    first = min(_share("ENSEMBLE_CONDUCTOR_FIRST_SHARE", FIRST_SHARE), hard)
+    hard_default = HARD_SHARE.get(entry.get("agent") or "", HARD_DEFAULT)
+    first_default = FIRST_SHARE
+    if e is not None:
+        from . import settings
+
+        for name, attr in (("shift_hard_line", "hard"), ("shift_line", "first")):
+            try:
+                value, source = settings.option_source(e, name)
+            except Exception:  # 设置文件坏了不该让量对话长度停下
+                continue
+            if source in ("ensemble", "default", "env"):
+                if attr == "hard":
+                    hard_default = float(value) / 100
+                else:
+                    first_default = float(value) / 100
+    hard = _share("ENSEMBLE_CONDUCTOR_HARD_SHARE", hard_default)
+    first = min(_share("ENSEMBLE_CONDUCTOR_FIRST_SHARE", first_default), hard)
     return round(window * first), round(window * hard)
 
 
@@ -535,7 +556,7 @@ def conductor_due(entry: dict | None) -> int | None:
     return due
 
 
-def conductor_text(entry: dict, which: int, note: dict | None, last_seq: int) -> str:
+def conductor_text(entry: dict, which: int, note: dict | None, last_seq: int, auto: bool = False) -> str:
     """给指挥的提醒，英文（只给 agent 看）。note 是 ensemble.json 的 handoff_note。"""
     from .messages import agent_msg
 
@@ -549,6 +570,8 @@ def conductor_text(entry: dict, which: int, note: dict | None, last_seq: int) ->
     if which == 2:
         return agent_msg("conductor_ctx_hard", kilo(tokens), share, kilo(entry["limit_hard"]), state)
     hard = entry.get("limit_hard")
+    if auto and hard:
+        return agent_msg("conductor_ctx_first_auto", kilo(tokens), share, kilo(entry["conductor_first"]), state, kilo(hard))
     later = agent_msg("conductor_ctx_next", kilo(hard)) if hard else ""
     return agent_msg("conductor_ctx_first", kilo(tokens), share, kilo(entry["conductor_first"]), state, later)
 
@@ -570,17 +593,34 @@ def measure(e: Ensemble, name: str, m: dict) -> dict | None:
         return None
 
 
-def due_reminders(data: dict, boundary: set[str] = frozenset()) -> list[tuple[str, dict, int]]:
+def finished_single_task(tasks: list[dict]) -> set[str]:
+    """只领过一项任务、这项已经交了（reported、accepted 或 dropped）的成员。
+
+    这样的成员交完就离场，换人已经改变不了什么：12-22 一场 agy 指挥的合奏在 6.5 小时里，场记给指挥发了 28 条
+    成员的 [context] 提醒，成员都只有一项任务、验收后立刻离场，指挥一次也没运行 ens rotate；其中 16 条第一道线
+    提醒发在成员刚交 [done] 之后，下一两条帖子就是验收和离场。这样的成员领到第二项任务时不再算在里面，提醒照发。"""
+    owned: dict[str, list[dict]] = {}
+    for task in tasks:
+        if task.get("owner"):
+            owned.setdefault(task["owner"], []).append(task)
+    return {name for name, mine in owned.items()
+            if len(mine) == 1 and mine[0]["state"] in ("reported", "accepted", "dropped")}
+
+
+def due_reminders(data: dict, boundary=frozenset(), quiet=frozenset(), only_task=frozenset()) -> list[tuple[str, dict, int]]:
     """该发的提醒：（名字，这位成员的记录，第几道线）。顺手更新 data 里的 reminded、reminded2。
 
     第二道线一越过就发。第一道线越过后要等任务边界：只有这位成员在 boundary 里（刚发过 [done] 或
-    [checkpoint]）才发。每道线每次越过只发一次，对话回到线以下后清掉标记，下次越线可以再发。
-    第二道线发过之后，第一道线的提醒就不用再发了。
+    [checkpoint]，或刚领到新任务）才发。每道线每次越过只发一次，对话回到线以下后清掉标记，下次越线可以再发。
+    第二道线发过之后，第一道线的提醒就不用再发了。quiet 里的成员（finished_single_task）这次什么都不发，
+    标记也不动：它领到下一项任务时，越过的线照常提醒。
+    only_task 里的成员只有一项任务、还在做：[checkpoint] 不算它的边界，第一道线不发（换人要重读一遍背景，
+    12-22 两条这样的提醒发出 8 分钟后成员就交了 [done]）；第二道线照发。
     """
     due = []
     for name, entry in data["members"].items():
         tokens, first, second = entry.get("tokens"), entry.get("limit"), entry.get("limit2")
-        if tokens is None:
+        if tokens is None or name in quiet:
             continue
         if second and tokens > second:
             if not entry.get("reminded2"):
@@ -589,7 +629,7 @@ def due_reminders(data: dict, boundary: set[str] = frozenset()) -> list[tuple[st
         else:
             entry["reminded2"] = False
         if first and tokens > first:
-            if not entry.get("reminded") and name in boundary:
+            if not entry.get("reminded") and name in boundary and name not in only_task:
                 entry["reminded"] = True
                 due.append((name, entry, 1))
         else:
@@ -636,12 +676,13 @@ def spec_line(spec) -> str:
     return lines.spec_text(spec)
 
 
-def reminder_text(name: str, entry: dict, task: str | None, which: int = 1) -> str:
+def reminder_text(name: str, entry: dict, task: str | None, which: int = 1, new_task: bool = False) -> str:
+    """new_task：第一道线的边界是这位成员刚领到新任务，而不是刚交了任务。"""
     tokens, window = entry["tokens"], entry.get("window")
     line = entry["limit2"] if which == 2 else entry["limit"]
     share = msg("ctx_share", round(tokens * 100 / window)) if window else ""
     if which == 2:
         return msg("ctx_reminder2", name, tokens, share, entry.get("calls") or 0, entry.get("compactions") or 0, line,
                    task or "-", _basis(entry, 2))
-    return msg("ctx_reminder", name, tokens, share, entry.get("calls") or 0, entry.get("compactions") or 0, line,
-               task or "-", _basis(entry, 1))
+    return msg("ctx_reminder_task" if new_task else "ctx_reminder", name, tokens, share, entry.get("calls") or 0,
+               entry.get("compactions") or 0, line, task or "-", _basis(entry, 1))

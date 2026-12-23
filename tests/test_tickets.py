@@ -98,6 +98,17 @@ class ToyTickets:
     def where_to_answer(self, found):
         return {"zh": "玩具面板", "en": "the toy panel"}
 
+    def where_short(self, found):
+        return {"zh": "玩具面板", "en": "the toy panel"}
+
+    waiting = []
+
+    def waiting_questions(self, found):
+        return list(self.waiting)
+
+    def is_protocol_file(self, found, rel):
+        return rel.startswith(".toy-questions/")
+
 
 @pytest.fixture
 def toy(w):
@@ -298,11 +309,12 @@ def test_closing_needs_the_users_words(w, toy):
     code, _, err = w.ens("accept", "E-1", "--ticket-state", "TK-101=closed")
     assert code and "--user-accepted" in err
     assert w.tasks()["E-1"]["state"] == "reported" and ticket(w, "TK-101")["state"] == "doing"
-    out = w.ok("accept", "E-1", "--ticket-state", "TK-101=closed", "--user-accepted", "可以，关掉吧")
+    out = w.ok("accept", "E-1", "--ticket-state", "TK-101=closed", "--user-accepted",
+               w.said("TK-101 做得可以，关掉吧"))
     assert "TK-101：doing → closed" in out and "plan-a" in out and "推进中 1" in out
     data = ticket(w, "TK-101")
-    assert data["state"] == "closed" and "可以，关掉吧" in data["notes"][0]
-    assert "可以，关掉吧" in w.board()[-1]["text"]
+    assert data["state"] == "closed" and "TK-101 做得可以，关掉吧" in data["notes"][0]
+    assert "TK-101 做得可以，关掉吧" in w.board()[-1]["text"]
 
 
 def test_keep_records_the_reason_and_silences_the_disagreement(w, toy):
@@ -324,7 +336,7 @@ def test_bad_options_are_refused_before_anything_changes(w, toy):
                         (["--ticket-state", "TK-101=nope"], "不能写成"),
                         (["--ticket-state", "TK-101"], "工单=值"),
                         (["--ticket-state", "TK-101=review", "--ticket-keep", "TK-101=x"], "二选一"),
-                        (["--user-accepted", "好"], "--user-accepted")):
+                        (["--user-accepted", "好"], "不是验收")):
         code, _, err = w.ens("accept", "E-1", *argv)
         assert code and words in err, (argv, err)
     assert w.tasks()["E-1"]["state"] == "reported" and ticket(w, "TK-101")["state"] == "doing"
@@ -550,7 +562,7 @@ def test_ens_ticket_validates_and_is_for_the_conductor(w, toy):
         assert code and words in err, (argv, err)
     code, _, err = w.ens("ticket", "TK-101=todo", "x", term=term)
     assert code and ticket(w, "TK-101")["state"] == "doing"
-    out = w.ok("ticket", "TK-101=closed", "用户验收了", "--user-accepted", "可以关")
+    out = w.ok("ticket", "TK-101=closed", "用户验收了", "--user-accepted", w.said("TK-101 可以关"))
     assert ticket(w, "TK-101")["state"] == "closed" and "可以关" in ticket(w, "TK-101")["notes"][0]
     assert "可以关" in out
 
@@ -563,7 +575,7 @@ def test_ens_ticket_takes_several_tickets_linked_or_not_with_one_reason(w, toy):
     assert "没有任务关联" in out and "用户批准一起交付" in out
     assert "ticket_set" in w.tasks()["E-1"] and "ticket_set" not in w.tasks().get("E-2", {})
     assert len([p for p in w.board() if p.get("kind") == "ticket_set"]) == 1  # one board line for the call
-    out = w.ok("ticket", "TK-101=closed", "TK-102=closed", "用户验收", "--user-accepted", "都可以关")
+    out = w.ok("ticket", "TK-101=closed", "TK-102=closed", "用户验收", "--user-accepted", w.said("两张都可以关"))
     assert [ticket(w, t)["state"] for t in ("TK-101", "TK-102")] == ["closed", "closed"]
     assert out.count("可以关") >= 1 and "可以关" in ticket(w, "TK-102")["notes"][0]
 
@@ -574,9 +586,9 @@ def test_ens_ticket_checks_every_pair_before_writing_any(w, toy):
     assert code and "TK-102" in err and ticket(w, "TK-101")["state"] == "todo"
     code, _, err = w.ens("ticket", "TK-101=review", "TK-102=closed", "x")  # one pair needs the user's words
     assert code and "--user-accepted" in err and ticket(w, "TK-101")["state"] == "todo"
-    out = w.ok("ticket", "TK-101=review", "TK-102=review", "x", "--user-accepted", "好")  # none needs them: written, not recorded
+    out = w.ok("ticket", "TK-101=review", "TK-102=review", "x", "--user-accepted", w.said("可以交付"))  # none needs them: written, not recorded
     assert [ticket(w, t)["state"] for t in ("TK-101", "TK-102")] == ["review", "review"]
-    assert "没有记下" in out and "好" not in out
+    assert "没有记下" in out and "可以交付" not in out
 
 
 def test_ens_ticket_takes_the_reason_as_a_flag_and_names_the_wrong_flags(w, toy):
@@ -868,3 +880,41 @@ def test_a_ticket_and_its_state_as_two_words_is_refused_with_the_corrected_form(
     code, _, err = w.ens("ticket", "TK-101", "closed")
     assert code and 'ens ticket TK-101=closed "<reason>"' in err
     assert tickets.two_word_form(["TK-101=closed", "原因"]) is None
+
+
+def test_questions_waiting_in_the_ticket_system_show_in_status_whoever_asked_them(w, toy):
+    import json as _json
+    w.start()
+    w.add("dev", ticket="TK-101")
+    e = tickets.Ensemble(w.dir)
+    toy.waiting = [{"id": "gate-2-q1", "text": "V4 通过吗？"}]
+    tickets.check(e, 5000.0)
+    assert "1 个问题在 玩具面板等你回答" in w.ok("status", "--read-only")
+    data = _json.loads((w.dir / "ticket-questions.json").read_text())
+    assert [q["id"] for q in data["questions"]] == ["gate-2-q1"]
+    # a question ens asked with --ticket has its own card on the board and is not counted twice
+    w.ok("ask", "--ticket", "TK-101", "门刷什么颜色？", "--option", "白", "--option", "绿")
+    toy.waiting = [{"id": "gate-2-q1", "text": "V4 通过吗？"}, {"id": "toy-1", "text": "门刷什么颜色？"}]
+    tickets.check(e, 5100.0)
+    data = _json.loads((w.dir / "ticket-questions.json").read_text())
+    assert [q["id"] for q in data["questions"]] == ["gate-2-q1"]
+    toy.waiting = []
+    tickets.check(e, 5200.0)
+    assert "等你回答" not in w.ok("status", "--read-only")
+
+
+def test_the_guard_does_not_report_the_ticket_systems_own_question_files(w, toy):
+    from ensemble import guard
+    from ensemble.store import Ensemble
+    git = _git_repo(w)
+    w.start()
+    w.add("dev", ticket="TK-101", workspace="worktree")
+    e = Ensemble(w.dir)
+    guard.check(e)
+    (w.workdir / ".toy-questions").mkdir()
+    (w.workdir / ".toy-questions" / "q-001.json").write_text("{}")
+    guard.check(e)
+    assert _guard_notes(w) == []
+    (w.workdir / "other.txt").write_text("x")
+    guard.check(e)
+    assert "other.txt" in _guard_notes(w)[-1] and "q-001" not in _guard_notes(w)[-1]

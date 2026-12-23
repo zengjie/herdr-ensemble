@@ -41,12 +41,13 @@ function texts(el, out = []) {
   return out;
 }
 const [file, members, mode] = [process.argv[2], JSON.parse(process.argv[3]), process.argv[4]];
+const extraMeta = process.argv[5] ? JSON.parse(process.argv[5]) : {};  // 例如 ensemble.json 的 auto_shift
 const context = JSON.parse(fs.readFileSync(file, "utf8"));
 const now = Date.parse(context.measured_at.replace(" ", "T")) + 60000;
 Date.now = () => now;
 const b = new Board();
 b.resetFor("/x");
-Object.assign(b, { context, members, tasks: [], posts: [], meta: { lang: "zh", cwd: "/m" }, stateOf: () => "working" });
+Object.assign(b, { context, members, tasks: [], posts: [], meta: { lang: "zh", cwd: "/m", ...extraMeta }, stateOf: () => "working" });
 b.useLang();
 const line = () => b.youItems().find((it) => it.id === "conductor-context");
 if (mode === "below") {

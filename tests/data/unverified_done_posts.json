@@ -1,0 +1,16 @@
+[
+ {"text": "@conductor [done] E-1 No merge needed, commit abc1234. The new layout was checked in a desktop browser only; real iPhone Safari address-bar behaviour is not verified. Handing the release to the conductor.", "hits": 1},
+ {"text": "@conductor [done] 本票已完成，提交 1a2b3c4。ego-browser 使用 Chromium，真实手机浏览器行为未验证。线上发布由指挥接手。", "hits": 1},
+ {"text": "@conductor [done] 可以合入。提交 5d6e7f8，单测 311 通过。未在浏览器通关实看线上谢幕。请在工单记录本行版本。", "hits": 1},
+ {"text": "@conductor [done] 提交 9a8b7c6。临时服务仅换了练习关数据。真机、真人、原速等价未验证，未推送部署。", "hits": 1},
+ {"text": "@conductor [done] 提交 0f1e2d3。\n- **未验证项与需注意项**：\n  - 真机专属项如实标为待真机：触摸延迟、弱网后台恢复。\n  - 隐藏队动态揭开瞬间的端到端实跑待补测。\n- **变更清单**：\n  - docs/report.md", "hits": 2},
+ {"text": "@conductor [done] 提交 4c5d6e7。看板没有在真窗口里看过：粗杠的对齐、悬停位置、窄窗口排布。命令行输出已核对。", "hits": 1},
+ {"text": "@conductor [done] 提交 8e9f0a1。只用假终端测了按键，未做真机、真人或浏览器测试。其余检查全部通过。", "hits": 1},
+ {"text": "@conductor [done] Commit 2b3c4d5. I could not verify the deploy because the staging site was down; the unit tests pass.", "hits": 1},
+ {"text": "@conductor [done] 提交 6a7b8c9。审阅报告已附。报告里逐项严格区分直接证据、推断与未验证/原作无，三类各占一节。", "hits": 0, "note": "false hit when the phrase is only a label of the report's method"},
+ {"text": "@conductor [done] 调查完成。第 2 条：#12 的完成帖写了「未验证线上」，#13 只用 curl 就验收，之后线上出现错误。", "hits": 0, "note": "false hit when a survey quotes another post"},
+ {"text": "@conductor [done] 提交 3d4e5f6。未验证项：无。所有检查在本机真窗口里跑过，截图已附。", "hits": 0},
+ {"text": "@conductor [done] 提交 7f8a9b0，测试 400 通过，在真机上打开、拖动、关闭三步都正常。", "hits": 0},
+ {"text": "@conductor [done] Commit 1c2d3e4. Ran the full suite (400 passed) and opened the page in a browser, both themes checked. Nothing left unchecked.", "hits": 0},
+ {"text": "@conductor [done] 提交 5a6b7c8。已用真实终端验证换班流程，前后截图在附件。Nothing not verified.", "hits": 0}
+]

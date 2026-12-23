@@ -40,6 +40,14 @@ COMMAND_HINTS = {
 # (command, unknown option) -> hint, for guesses seen in practice.
 OPTION_HINTS = {
     ("read", "--all"): "ens read --since 0 prints every post",
+    ("board", "--tail"): "ens board is the live view for the user and takes only --once; to read the latest posts run: ens read --since N (N is a post number)",
+    ("board", "-n"): "ens board is the live view for the user and takes only --once; to read the latest posts run: ens read --since N (N is a post number)",
+}
+
+# (command, option) -> a line printed when the option got a value it does not take.
+CHOICE_HINTS = {
+    ("said", "--kind"): 'Use instruction (a request or standing order), correction (the user said something was wrong), '
+                        'preference (a taste) or decision (an answer to a question), for example: ens said --kind correction "<quote>"',
 }
 
 

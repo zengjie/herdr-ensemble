@@ -209,11 +209,11 @@ def test_handoff_has_the_four_kinds_of_posts_in_order(demo, tmp_path, lang):
     assert rotate["member"] == "parser" and rotate["mentions"] == [] and rotate["text"].endswith(f"#{note['seq']}")
     # 看板 mod 用这几个格式读出成员名、对话长度、提醒线和新旧值（和 src/ensemble/messages.py 的 ctx_reminder、ctx_reminder2、
     # limits_changed、rotate_note 一致；逐字的核对在 test_demo_posts_match_the_messages）
-    pattern = (r"^@conductor \[context\] (\w+)’s conversation now holds about (\d+) tokens .*?over (\d+)" if lang == "en"
-               else r"^@conductor \[context\] (\w+) 的对话已有约 (\d+) token.*?超过了 (\d+)")
+    pattern = (r"^@conductor \[context\] (\w+)’s conversation now holds about (\d+) tokens .*?over (?:the second line, )?(\d+)" if lang == "en"
+               else r"^@conductor \[context\] (\w+) 的对话已有约 (\d+) token.*?超过了(?:第二道线)? (\d+)")
     assert [re.match(pattern, p["text"], re.S).groups() for p in reminders] == [("parser", "412000", "400000"), ("store", "345000", "340000")]
     # 第二条是第二道线的提醒；看板 mod 的 CTX_SECOND 也按这一句认
-    second = r"over \d+, \d+% of its window" if lang == "en" else r"超过了 \d+，到了窗口的"
+    second = r"over the second line, \d+" if lang == "en" else r"超过了第二道线 \d+"
     assert [bool(re.search(second, p["text"])) for p in reminders] == [False, True]
     changed = (r"^@conductor \[limits\] The reminder lines for (\S+) changed: first line (.+?) → (.+?), second line" if lang == "en"
                else r"^@conductor \[limits\] (\S+) 的提醒线变了：第一道线 (.+?) → (.+?)，第二道线")

@@ -195,3 +195,22 @@ def test_show_reads_a_big_zip_only_as_a_path_and_prints_no_text_of_a_big_file(w,
     seq = w.board()[-1]["seq"]
     out = w.ok("show", str(seq), "--attach")
     assert out.count("Q") == 12000
+
+
+def test_agy_scratch_folder_of_a_conversation_is_allowed_but_the_rest_of_gemini_is_not(w, no_temp, tmp_path, monkeypatch):
+    base = tmp_path / "brain"
+    monkeypatch.setattr(notes, "agent_scratch_base", lambda: base)
+    w.start()
+    shot = base / "0a1c05d7" / "scratch" / "deep" / "shot.png"
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(b"png")
+    code, out, _ = w.ens("post", "--attach", str(shot), "@conductor shot")
+    assert code == 0 and (w.dir / "notes").is_dir()
+    assert len(list((w.dir / "notes").iterdir())) == 1
+    # Other files of the conversation folder and of the agent's home stay refused, and the refusal says why
+    for bad in (base / "0a1c05d7" / "overview.txt", base / "0a1c05d7" / "scratch.png", tmp_path / "oauth_creds.json"):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("private")
+        code, _, err = w.ens("post", "--attach", str(bad), "x")
+        assert code == 1 and "不在可以附上的位置" in err and "私人" in err and "scratch" in err
+    assert len(list((w.dir / "notes").iterdir())) == 1

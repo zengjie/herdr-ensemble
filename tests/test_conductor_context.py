@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from ensemble import carryover, context, delivery, pace, store
+from ensemble import carryover, context, delivery, pace, settings, store
 from ensemble.hc import Hc
 
 from test_context import assistant, catalog, claude_session, home, write  # noqa: F401
@@ -23,10 +23,12 @@ def conductor_posts(w):
 
 @pytest.fixture
 def claude_conductor(w, home, monkeypatch):  # noqa: F811
-    """一位 claude 指挥（1M 窗口：第一道线 60% 即 600k，硬线 70% 即 700k），返回往它会话里加一次调用的函数。"""
+    """一位 claude 指挥（1M 窗口：第一道线 60% 即 600k，硬线 70% 即 700k），返回往它会话里加一次调用的函数。
+    这个文件测自动换班关着时的做法；开着时见 test_autoshift.py。"""
     for name in ("ENSEMBLE_CONTEXT_LIMIT", "ENSEMBLE_CONDUCTOR_FIRST_SHARE", "ENSEMBLE_CONDUCTOR_HARD_SHARE"):
         monkeypatch.delenv(name, raising=False)
     w.start()
+    settings.set_option(store.Ensemble(w.dir), settings.ENSEMBLE, "auto_shift", "false")
     cterm = w.members()["conductor"]["terminal"]
     sid = str(uuid.uuid4())
     catalog(home, {"claude-test": 1_000_000})

@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import time
 
-from . import ops
+from . import ops, unverified
 from .messages import agent_msg, msg
 from .store import CONDUCTOR, Ensemble, EnsembleError
 
@@ -56,6 +56,11 @@ def add_said(e: Ensemble, quote: str, kind: str, by: str, *, quiet: bool = False
         raise EnsembleError(msg("said_empty"))
     if kind not in KINDS:
         raise EnsembleError(msg("said_bad_kind", kind, ", ".join(KINDS)))
+    if kind == "decision" and by != "user":
+        from .acceptance import is_bare
+
+        if is_bare(quote):  # "继续" typed into an agent's terminal decides nothing; it once closed three tickets
+            raise EnsembleError(msg("said_bare_decision", quote))
     with e.lock():
         if e.meta().get("ended"):
             raise EnsembleError(msg("ensemble_ended", e.id))
@@ -254,14 +259,17 @@ def set_deliverable(e: Ensemble, where: str, open_: str, state: str, by: str) ->
         post = ops._append(e, e.members(), msg("scribe"), msg("deliverable_post", where, open_, state),
                            kind="deliverable", notify=[], deliverable=entry)
         entry["seq"] = post["seq"]
-        e._write("deliverable.json", {"current": entry, "history": history})
+        data.update(current=entry, history=history)  # keeps open_unverified and what is closed
+        e._write("deliverable.json", data)
         return entry
 
 
-def deliverable_text(d: dict | None) -> str:
-    if not d:
-        return msg("deliverable_none")
-    return msg("deliverable_text", d["where"], d["open"], d["state"], d["at"][5:16], d["by"])
+def deliverable_text(d: dict | None, open_items: list[dict] | None = None) -> str:
+    text = msg("deliverable_none") if not d else msg("deliverable_text", d["where"], d["open"], d["state"], d["at"][5:16], d["by"])
+    if open_items:
+        text += "\n" + msg("unverified_deliverable", len(open_items),
+                           "; ".join(f"{x['id']} {_one_line(x['item'])} ({x['task']})" for x in open_items))
+    return text
 
 
 def deliverable_stale(e: Ensemble) -> bool:
@@ -357,7 +365,7 @@ def status_lines(e: Ensemble) -> list[str]:
     out = [msg("said_status", len(entries))]
     out += ["  " + human_line(x, 100) for x in entries[-3:]]
     if d:
-        out.append(deliverable_text(d))
+        out.append(deliverable_text(d, unverified.open_items(e)))
     return out
 
 
@@ -367,6 +375,6 @@ def recap_lines(e: Ensemble, posts: list[dict]) -> list[str]:
     out += ["  " + human_line(x, 200) for x in entries[-CARRY_CAP:]] or [msg("recap_none")]
     if len(entries) > CARRY_CAP:
         out.append(msg("said_more_human", len(entries) - CARRY_CAP))
-    out.append(deliverable_text(deliverable(e)))
+    out.append(deliverable_text(deliverable(e), unverified.open_items(e)))
     return out
 

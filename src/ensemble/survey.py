@@ -58,6 +58,7 @@ def _startup(hc: Hc, roster: list, cutoff: float, now: float) -> list[dict]:
 def _failures(directories, cutoff: float, now: float, *, watching: str | None = None) -> tuple[list[dict], list[dict]]:
     groups = {}
     first = {}
+    times = defaultdict(list)
     retries = defaultdict(Counter)
     for directory in directories:
         for entry in usage.entries(directory):
@@ -89,6 +90,7 @@ def _failures(directories, cutoff: float, now: float, *, watching: str | None = 
             group = groups.setdefault(key, (line, Counter()))
             if watching:
                 first[key] = min(stamp, first.get(key, stamp))
+                times[key, ens_id, caller, role].append(stamp)
             group[1][ens_id, caller, role] += 1
             if not refusal and role in ("conductor", "member"):
                 retries[ens_id, caller, role, command, tuple(options)][error] += 1
@@ -96,7 +98,9 @@ def _failures(directories, cutoff: float, now: float, *, watching: str | None = 
         {"command": command, "error": error, "error_line": line, "count": sum(callers.values()),
          "attempted": attempted, "unknown_options": list(unknown),
          **({"age_seconds": _age(now, first[ens_id, command, error, refusal, attempted, unknown]), "refusal": refusal} if watching else {}),
-         "callers": [{"ensemble": ens, "caller": caller, "role": role, "count": count}
+         "callers": [{"ensemble": ens, "caller": caller, "role": role, "count": count,
+                      **({"times": times[(ens_id, command, error, refusal, attempted, unknown), ens, caller, role]}
+                         if watching else {})}
                      for (ens, caller, role), count in callers.most_common()]}
         for (ens_id, command, error, refusal, attempted, unknown), (line, callers) in groups.items()
     ]
@@ -220,7 +224,7 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     with_statement = sum(1 for entry in fast if entry.get("opened"))
     report = {"fast_accepts": len(fast), "fast_accepts_opened": with_statement, "without_conductor": [], "failures": failures, "repeated_failures": repeated, "startup_dialogs": [],
               "returned_tasks": [], "unread_mentions": [], "unacted_done": [],
-              "nearby_openings": [], "missing_scope": [], "terminal_checks": "ok"}
+              "nearby_openings": [], "missing_scope": [], "conductor_hands_on": [], "terminal_checks": "ok"}
     openings = defaultdict(list)
     roster = []
     for e in ensembles:
@@ -256,15 +260,22 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                    if not meta.get("ended") and task["state"] == "reported" and task.get("result_seq")}
         active = {task["id"]: task.get("owner") for task in tasks if task["state"] not in ("accepted", "dropped")}
         returns = Counter()
-        returned_at = {}
+        returned_at = defaultdict(list)
+        # 场记提醒指挥「把调查交给成员」的次数：读了很多项目文件（conductor_research）或很久没跑 ens（conductor_work）
+        hands_on = Counter()
+        hands_on_times, hands_on_kinds = [], []
         for post in posts:
             stamp = _timestamp(post.get("time"))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
+            if post.get("kind") in ("conductor_research", "conductor_work"):
+                hands_on[post["kind"]] += 1
+                hands_on_times.append(stamp)
+                hands_on_kinds.append(post["kind"])
             if post.get("kind") == "return" and (task := post.get("task")):
                 returns[task] += 1
                 if watching:
-                    returned_at.setdefault(task, stamp)
+                    returned_at[task].append(stamp)
             age = int(now - stamp)
             if age < STALE_SECONDS:
                 continue
@@ -276,16 +287,22 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                 if (name in members and members[name].get("last_read_seq", 0) < post["seq"]
                         and post["seq"] not in (members[name].get("read_mentions") or ())):
                     report["unread_mentions"].append({"ensemble": e.id, "member": name,
-                                                      "post": post["seq"], "age_seconds": age})
+                                                      "post": post["seq"], "age_seconds": age,
+                                                      **({"terminal": members[name].get("terminal")} if watching else {})})
             if post["seq"] in pending and ops.leading_tag_is_done(post, post["agent"]):
                 report["unacted_done"].append({"ensemble": e.id, "task": post["task"], "post": post["seq"],
                                                "member": post["agent"], "age_seconds": age})
+        if hands_on:
+            report["conductor_hands_on"].append({
+                "ensemble": e.id, "research": hands_on["conductor_research"], "work": hands_on["conductor_work"],
+                "count": sum(hands_on.values()), "age_seconds": _age(now, hands_on_times[-1]),
+                **({"times": hands_on_times, "kinds": hands_on_kinds} if watching else {})})
         for task, count in returns.most_common():
             if count < 2 or (watching and task not in active):
                 continue
             row = {"ensemble": e.id, "task": task, "count": count}
             if watching:
-                row.update(member=active[task], age_seconds=_age(now, returned_at[task]))
+                row.update(member=active[task], times=returned_at[task])
             report["returned_tasks"].append(row)
 
     # With -e, compare that ensemble with its neighbors in the same folder.
@@ -315,6 +332,8 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
                 "last_started": datetime.fromtimestamp(nearby[-1][0]).isoformat(sep=" ", timespec="seconds"),
                 **({"age_seconds": _age(now, nearby[0][0])} if watching else {}),
             })
+    if watching:
+        report["unread_mentions"] = _not_working(hc, report["unread_mentions"], report)
     if not watching:
         report["pace"] = _pace(ensembles, selected, cutoff, now)
         report["posts"] = _posts(ensembles, selected, cutoff, now)
@@ -325,6 +344,29 @@ def collect(selected: store.Ensemble | None, since: int | None, *, hc: Hc, now: 
     except HcError:
         report["terminal_checks"] = "unavailable"
     return report
+
+
+def _not_working(hc, rows: list[dict], report: dict) -> list[dict]:
+    """场记巡查只报回合已经结束的成员没读的点名。
+
+    成员按规矩只在发 [done] 前读一次看板，指挥不急的点名也要等它这一轮结束才送进终端；终端还报 working 时
+    没读是正常的（12-22 的 #2313 和 12-21 的 #2129，两次都是在干活的成员，没有一次真卡住）。指挥的点名照旧报。
+    hc 读不到时照旧报，并记下终端检查不可用。"""
+    states: dict[str, str | None] = {}
+    kept = []
+    for row in rows:
+        terminal = row.pop("terminal", None)
+        if row["member"] != store.CONDUCTOR and terminal:
+            if terminal not in states:
+                try:
+                    states[terminal] = ((hc.get(terminal) or {}).get("status") or {}).get("state")
+                except HcError:
+                    report["terminal_checks"] = "unavailable"
+                    states[terminal] = None
+            if states[terminal] == "working":
+                continue
+        kept.append(row)
+    return kept
 
 
 def _pace(ensembles, selected, cutoff: float, now: float) -> list[dict]:

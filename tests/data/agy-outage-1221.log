@@ -1,0 +1,10 @@
+I1221 08:45:15.674263 2601351 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xa8e549ce25d180cc ResponseID: iXYoa4DmEdmo4t4PrLjIoAc
+I1221 08:46:30.089156 2601351 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x4473b0fd151fa580 ResponseID: 3nYoa5G8Bean694P-5es-Ao
+I1221 08:51:33.809550 2601351 machine_generate.go:598] Run: attempt 1 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 4s
+I1221 08:51:56.435362 2601351 machine_generate.go:598] Run: attempt 2 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": dial tcp [2001:4860:4842:400::]:443: connect: no route to host), retrying in 7.869661279s
+I1221 08:52:34.469950 2601351 machine_generate.go:598] Run: attempt 3 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": dial tcp: lookup daily-cloudcode-pa.googleapis.com: i/o timeout), retrying in 10.357076955s
+I1221 08:53:04.469320 2601351 machine_generate.go:598] Run: attempt 4 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host), retrying in 21.124263472s
+I1221 08:53:44.667902 2601351 machine_generate.go:598] Run: attempt 5 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": net/http: TLS handshake timeout), retrying in 25.08411699s
+I1221 08:55:28.875551 2611949 browser.go:414] token refreshed, new expiry=2026-12-21 09:55:27.875506 +0800 +08 m=+313871.545144667
+I1221 08:59:09.940539 2601351 machine_generate.go:598] Run: attempt 6 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 18.402927712s
+I1221 08:59:52.179464 2601351 http_helpers.go:844] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x431f1c9659a29b7f ResponseID: _Hkoa7KMEqWi4t4P-5ffkA4

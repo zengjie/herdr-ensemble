@@ -284,3 +284,50 @@ def test_delivery_restart_does_not_push_the_same_unread_mention(w, monkeypatch):
     assert restarted.deliver_once() == 0
     clock[0] += restarted.wait_grace
     assert restarted.deliver_once() == 0
+
+
+def test_answer_reaches_claude_conductor_whose_follow_wait_runs_in_the_background(w, monkeypatch):
+    # 12-23 一场合奏：Claude Code 指挥把 ens wait --follow 放在后台后结束回合，hc 一直报 working、
+    # msg「1 shell still running」。用户回答 Q-1 后，后台输出没唤醒它，投递进程又只等 idle，回答一直没送到。
+    w.start()
+    w.ok("ask", "二代仓库怎么组织？", "--option", "Ensemble", "--option", "单独派票")
+
+    def background_shell(st):
+        st["terminals"]["t1"]["status"] = {"app": "claude-code", "state": "working", "msg": "1 shell still running"}
+        st["terminals"]["t1"]["turn"] = 126
+    w.hc_edit(background_shell)
+    members = ens(w).members()
+    members["conductor"]["waiter"] = os.getpid()
+    ens(w).save_members(members)
+    w.ok("answer", "Q-1", "Ensemble", "--user", "-e", w.dir.name, term=None)
+    answer = w.board()[-1]
+    assert answer["kind"] == "answer" and answer["mentions"] == ["conductor"]
+    wait._bump_nudged(ens(w), "conductor", answer["seq"])  # 后台的 ens wait --follow 打印通知时记成了已通知
+
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    d = delivery.Delivery(ens(w), Hc(), recheck=0)
+    assert d.deliver_once() == 0  # 宽限时间里先让后台的等待去叫
+    clock[0] += d.wait_grace
+    assert d.deliver_once() == 1
+    terminal, notice = w.calls("send")[-1]["argv"][-2:]
+    assert terminal == "t1" and f"#{answer['seq']}" in notice
+    assert d.wait_grace <= 60
+
+
+def test_claude_conductor_mid_turn_still_waits_for_the_turn_to_end(w, monkeypatch):
+    # 回合进行中 msg 是 claude 正在做的事，不是后台任务汇总：不打断。
+    w.start()
+    w.ok("ask", "颜色？")
+
+    def busy(st):
+        st["terminals"]["t1"]["status"] = {"app": "claude-code", "state": "working", "msg": "Running ens status"}
+        st["terminals"]["t1"]["turn"] = 3
+    w.hc_edit(busy)
+    w.ok("answer", "Q-1", "蓝", "--user", "-e", w.dir.name, term=None)
+    clock = [1000.0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    d = delivery.Delivery(ens(w), Hc(), recheck=0)
+    clock[0] += d.wait_grace
+    assert d.deliver_once() == 0
+    assert not w.calls("send")

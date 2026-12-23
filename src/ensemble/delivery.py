@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import build, conductor_activity, context, limits, memory, ops, pace, refresh, rules, settings, stall, stopped, survey, tickets, unread, wait, watch
+from . import agyswarm, autoshift, build, conductor_activity, conductor_reads, context, limits, memory, model_check, ops, pace, refresh, rules, settings, stall, stopped, survey, tickets, unread, unverified, wait, watch
 from .messages import agent_msg, msg, using_language
 from .hc import CONDUCTOR_LABEL, SEND_TIMEOUT, Hc, HcError, matches_member
 from .store import CONDUCTOR, Ensemble, EnsembleError, creation_lock, leading_tag
@@ -80,6 +80,10 @@ class Delivery:
         return float(settings.option(self.ens, "conductor_work_after"))
 
     @property
+    def _conductor_research_reads(self) -> int:
+        return int(settings.option(self.ens, "conductor_research_reads"))
+
+    @property
     def _user_question_after(self) -> float:
         return float(settings.option(self.ens, "user_question_after"))
 
@@ -107,11 +111,19 @@ class Delivery:
         self._next_guard = 0
         self._next_stopped = 0.0
         self._next_context = None
-        self._boundary: set[str] = set()  # 自上次量对话长度以来发过 [done] 或 [checkpoint] 的成员
+        # 自上次量对话长度以来可能到了任务边界的成员：值里有 "report"（发过 [done] 或 [checkpoint]）、
+        # "task"（看板上有给它的任务说明；入场时的第一份不算，check_context 按它名下的任务数分辨）
+        self._boundary: dict[str, set[str]] = {}
         self._working_since: float | None = None
         self._conductor_turn: int | None = None
         self._reminded_activity: int | None = None
+        self._research_reminded: int | None = None  # 为哪一次 ens 命令之后的读文件提醒过
+        self._research_last = 0.0                     # 上次提醒的时间（纪元秒）
+        self._next_research = 0.0
+        self._next_followup = 0.0
+        self._research_seen: tuple | None = None      # 上次数过的（调用时间, 对话文件大小）
         self._next_unread = 0.0
+        self._next_model_check = 0.0
         self._scope_board_size = None
         self._scope_recheck_at: float | None = None
         self._user_question_board_size = None
@@ -299,10 +311,10 @@ class Delivery:
             for post in posts:
                 kind = post.get("kind")
                 # The scribe sees contact with the user only through the board: an explicit ens ask, an answer from
-                # the user, and a scope update by the conductor (request, goal, confirm), which is how this user's
+                # the user, words of the user recorded with ens said, and a scope update by the conductor (request, goal, confirm), which is how this user's
                 # chat answers get recorded. Scope proposals also open questions, but those are not explicit asks.
                 contact = ((kind == "question" and post["agent"] == CONDUCTOR and "left_out" not in post)
-                           or kind == "answer" or (kind == "scope" and post["agent"] == CONDUCTOR))
+                           or kind == "answer" or kind == "said" or (kind == "scope" and post["agent"] == CONDUCTOR))
                 if contact or kind == "user_question_reminder":
                     stamp = survey._timestamp(post.get("reminded_at", post["time"]))
                     if stamp is not None:
@@ -333,9 +345,16 @@ class Delivery:
         status = (info or {}).get("status") or {}
         # Claude Code 的后台任务会让根状态留在 working。只有回合已经结束时，
         # 根状态的 msg 才写 "1 monitor still running" 或类似的后台任务汇总。
-        claude_waiting = (status.get("app") == "claude-code"
-                          and (status.get("msg") or "").endswith(" still running"))
+        claude_waiting = status.get("app") == "claude-code" and refresh.background_only(status.get("msg"))
         if not info or info.get("state") != "live" or status.get("state") != "working" or claude_waiting:
+            self._working_since = None
+            return
+        if agyswarm.running(self.ens):  # 指挥在带 agy swarm：它在协调，不是在亲自干活
+            self._working_since = None
+            return
+        terminal = (self.ens.members().get(CONDUCTOR) or {}).get("terminal")
+        if model_check.failing_now(self.ens, CONDUCTOR, terminal):
+            # 终端显示 working 是在重试失败的模型请求，不是在干活；恢复后从头计时
             self._working_since = None
             return
         turn = info.get("turn")
@@ -371,6 +390,64 @@ class Delivery:
                         kind="conductor_work", activity=activity)
             self._reminded_activity = activity
 
+    def check_conductor_research(self, now: float) -> None:
+        """指挥在上一次 ens 命令之后读了很多项目文件时，提醒一次：这类问题交给成员（conductor_reads.py 说明依据）。"""
+        if now < self._next_research:
+            return
+        self._next_research = now + 30
+        snapshot = conductor_activity.snapshot(self.ens)
+        if not snapshot or not snapshot[0] or snapshot[1] or snapshot[0] == self._research_reminded:
+            return
+        activity = snapshot[0]
+        if agyswarm.running(self.ens):  # swarm 成员读文件时，指挥自己不读
+            return
+        conductor = self.ens.members().get(CONDUCTOR) or {}
+        entry = context.load(self.ens).get("conductor") or {}
+        if not entry.get("path") or entry.get("terminal") != conductor.get("terminal"):
+            return
+        try:
+            size = os.path.getsize(entry["path"]) if entry.get("agent") != "agy" else time.time() // 30
+        except OSError:
+            return
+        if self._research_seen == (activity, size):
+            return
+        self._research_seen = (activity, size)
+        if self._research_last == 0.0:
+            # 投递进程重启后从看板接上：上次提醒的时间和对应的调用
+            for p in reversed(self.ens.posts()):
+                if p.get("kind") == "conductor_research":
+                    self._research_last = float(p.get("reminded_at") or 0) or 1.0
+                    if p.get("activity") == activity:
+                        self._research_reminded = activity
+                        return
+                    break
+        if now - self._research_last < conductor_reads.COOLDOWN:
+            return
+        workspace = conductor.get("workspace") or self.ens.meta().get("cwd") or ""
+        meta = self.ens.meta()
+        skip = [str(self.ens.path.parent), (meta.get("tickets") or {}).get("root") or "",
+                str((meta.get("handoff_note") or {}).get("path") or "")]
+        reads = conductor_reads.reads_since(entry.get("agent"), entry["path"], activity / 1e9,
+                                            conductor_reads.Scope(workspace, skip))
+        if len(reads) < self._conductor_research_reads:
+            return
+        with self.ens.lock():
+            if self.ens.meta().get("ended") or conductor_activity.snapshot(self.ens) != (activity, False):
+                return
+            ops._append(self.ens, self.ens.members(), msg("scribe"),
+                        conductor_reads.notice(len(reads), reads, workspace),
+                        kind="conductor_research", activity=activity, reads=len(reads), reminded_at=now)
+        self._research_reminded, self._research_last = activity, now
+
+    def check_followups(self, now: float) -> None:
+        """Kept unverified items: close those whose follow-up or fix task is accepted and fold repeats of a kind
+        (unverified.check_followups), looked at every 10 minutes."""
+        if now < self._next_followup:
+            return
+        self._next_followup = now + 600
+        with using_language(self.lang):
+            unverified.check_followups(self.ens, now)
+
     def check_conductor_unread(self, now: float, info: dict | None) -> None:
         """点名指挥的帖子很久没读，指挥的终端也没动静：先唤醒一次，还不动再让用户在看板上看到。"""
         if not info or info.get("state") != "live" or any(
@@ -397,7 +474,8 @@ class Delivery:
             since = time.strftime("%H:%M", time.localtime(unread.post_time(pending[0]))) if pending else ""
             if action == "wake":
                 status = (info.get("status") or {}).get("state") or msg("silent")
-                ops._append(self.ens, members, msg("scribe"), msg("unread_wake", len(pending), seqs, since, status),
+                key = "unread_wake_swarm" if agyswarm.running(self.ens) else "unread_wake"
+                ops._append(self.ens, members, msg("scribe"), msg(key, len(pending), seqs, since, status),
                             kind="conductor_unread", wake=True, since=since)
             elif action == "user":
                 woke = time.strftime("%H:%M", time.localtime(state["wake_at"]))
@@ -406,6 +484,14 @@ class Delivery:
                             unread_last=pending[-1]["seq"], unread_since=pending[0]["time"], woke_at=woke)
             if state != self.ens._read(unread.FILE, {}):
                 self.ens._write(unread.FILE, state)
+
+    def check_model_requests(self, now: float, info: dict | None) -> None:
+        """agent 的模型请求连续失败或卡住：在看板上说一次，不往它们的终端里打字。条件见 model_check.py。"""
+        if now < self._next_model_check:
+            return
+        self._next_model_check = now + model_check.interval()
+        snapshot = conductor_activity.snapshot(self.ens)
+        model_check.check(self.ens, self.hc, now, info, waiting=bool(snapshot and snapshot[1]))
 
     def check_guard(self, now: float) -> None:
         if now >= self._next_guard:
@@ -526,12 +612,13 @@ class Delivery:
     def check_context(self, now: float) -> None:
         """每个场记周期量一次每位成员的对话有多长，结果写进 context.json。
 
-        两道线，各自每次越线只提醒一次，点指挥的名。第二道线（窗口的 85%）越过就发；第一道线越过后
-        等这位成员发 [done] 或 [checkpoint]（任务边界）再发，所以成员发这两种帖子时马上量一次，不等周期。
+        两道线，各自每次越线只提醒一次，点指挥的名。第二道线越过就发；第一道线越过后等任务边界再发：
+        这位成员发 [done] 或 [checkpoint]，或领到新任务。到了边界时马上量一次，不等周期。
+        只领过一项任务、这项已经交了的成员不提醒（context.finished_single_task），领到第二项时再说。
         只提醒，不让任何人离场。
         """
-        boundary, self._boundary = self._boundary, set()
-        if self._next_context is not None and now < self._next_context and not boundary:
+        marks, self._boundary = self._boundary, {}
+        if self._next_context is not None and now < self._next_context and not marks:
             return
         self._next_context = now + self._stall_after
         if self.ens.meta().get("ended"):
@@ -561,24 +648,38 @@ class Delivery:
             members = self.ens.members()
             for note in changes:  # 生效的线变了：让用户知道，ens 不悄悄改
                 ops._append(self.ens, members, msg("scribe"), f"@{CONDUCTOR} [limits] {note}", kind="limits")
-            for name, entry, which in context.due_reminders(data, boundary):
+            tasks = self.ens.tasks()["tasks"]
+            quiet = context.finished_single_task(tasks)
+            new_task = {name for name, kinds in marks.items()
+                        if "task" in kinds and sum(t.get("owner") == name for t in tasks) > 1}
+            only_task = {t["owner"] for t in tasks if t.get("owner")
+                         and sum(u.get("owner") == t["owner"] for u in tasks) == 1}
+            boundary = {name for name, kinds in marks.items() if "report" in kinds} | new_task
+            for name, entry, which in context.due_reminders(data, boundary, quiet, only_task):
                 if name in members and not members[name]["dismissed"]:
-                    text = f"@{CONDUCTOR} [context] " + context.reminder_text(name, entry, members[name]["task"], which)
+                    text = f"@{CONDUCTOR} [context] " + context.reminder_text(
+                        name, entry, members[name]["task"], which, new_task=name in new_task)
                     ops._append(self.ens, members, msg("scribe"), text)
-            self._conductor_context(members, data.get("conductor"), time.time())
+            self._conductor_context(members, data.get("conductor"), time.time(), infos.get(CONDUCTOR))
             context.save(self.ens, data)
 
-    def _conductor_context(self, members: dict, entry: dict | None, now: float) -> None:
-        """指挥自己越线：第一道线提醒它更新交接说明、告诉用户该换班；硬线再提醒一次（看板同时给用户一行）。
-
-        不换班：换班由用户点（自动换班要等手动换过一两次）。调用者拿着锁。"""
+    def _conductor_context(self, members: dict, entry: dict | None, now: float, info: dict | None = None) -> None:
+        """指挥自己越线：第一道线提醒它更新交接说明、告诉用户该换班；到了硬线，自动换班开着时交给 autoshift
+        （请指挥登记交接说明，场记在安全的时刻自己换班），关着时再提醒一次，之后隔 15、30、60… 分钟重复，
+        看板同时给用户一行。调用者拿着锁。"""
         which = context.conductor_due(entry)
         boss = members.get(CONDUCTOR)
-        if not which or not boss or boss["dismissed"]:
+        if not boss or boss["dismissed"]:
+            return
+        if not which:
+            autoshift.repeat_due(self.ens, members, entry, info, now)
             return
         if which == 1 and pace.long_run_recent(self.ens, now):  # 长跑提醒刚说过同样的话，记作提醒过
             return
-        text = context.conductor_text(entry, which, self.ens.meta().get("handoff_note"), self.ens.last_seq())
+        if which == 2 and autoshift.arm(self.ens, members, entry, info, now):
+            return
+        text = context.conductor_text(entry, which, self.ens.meta().get("handoff_note"), self.ens.last_seq(),
+                                      auto=autoshift.enabled(self.ens))
         share = context.percent(entry["tokens"], entry["window"]) if entry.get("window") else None
         ops._append(self.ens, members, msg("scribe"), text, kind="conductor_context", which=which,
                     tokens=entry["tokens"], share=share)
@@ -606,7 +707,10 @@ class Delivery:
                 self._next_check.clear()
                 return self._read_new_posts()
             if p.get("agent") != CONDUCTOR and leading_tag(p.get("text", "")) in ("done", "checkpoint"):
-                self._boundary.add(p["agent"])
+                self._boundary.setdefault(p["agent"], set()).add("report")
+            if p.get("kind") == "brief":  # 成员领到新任务，也是任务边界
+                for name in p.get("mentions") or ():
+                    self._boundary.setdefault(name, set()).add("task")
             if p.get("mentions"):
                 urgent = p.get("urgent", False)
                 if urgent:
@@ -748,7 +852,7 @@ class Delivery:
             return False
         if self._model_rejected(name, m, info):
             return False
-        state = (info.get("status") or {}).get("state")
+        state = _turn_state(info)
         turn = info.get("turn")
         with self.ens.lock():
             members = self.ens.members()
@@ -909,7 +1013,7 @@ class Delivery:
             return False
         if any(rec.get("state") == "blocked" for rec in (info.get("records") or {}).values()):
             return False
-        state = (info.get("status") or {}).get("state")
+        state = _turn_state(info)
         if state == "working":
             return stopping or wake or (urgent and m["agent"] in ops.URGENT_AGENTS)
         if state not in AVAILABLE:
@@ -918,6 +1022,19 @@ class Delivery:
             return True
         # agy 的信任框答得晚时，首轮答完仍可能是 idle、turn 0。启动时也会报 idle。
         return m.get("agent") == "agy" and _agy_answered(m, info)
+
+
+def _turn_state(info: dict) -> str | None:
+    """hc 报的状态；Claude Code 回合已结束、只剩后台 shell 或 Monitor 时算 idle。
+
+    这时 hc 一直报 working，msg 是「1 shell still running」之类的汇总（见 refresh.background_only），
+    输入框是空的，打进去的通知会开始新回合。12-23 一场合奏的指挥把 ens wait --follow 放在后台后结束回合，
+    后台输出没唤醒它，投递进程又只等 idle，用户对 Q-1 的回答一直没送到。"""
+    status = info.get("status") or {}
+    state = status.get("state")
+    if state == "working" and status.get("app") == "claude-code" and refresh.background_only(status.get("msg")):
+        return "idle"
+    return state
 
 
 def _watch_events(hc: Hc, args: list[str], wake: queue.Queue, stop: threading.Event,
@@ -1099,8 +1216,14 @@ def run(ens: Ensemble) -> int:
                         d.check_labels(conductor, info)
                         if done := refresh.step(ens, hc, conductor, info):
                             log(msg("refresh_log", conductor, done))
+                        if done := autoshift.step(ens, hc, conductor, info):
+                            log(msg("autoshift_log", conductor, done))
+                    agyswarm.refresh(ens)
                     d.check_conductor_work(time.monotonic(), info)
+                    d.check_conductor_research(time.time())
+                    d.check_followups(time.time())
                     d.check_conductor_unread(time.time(), info)
+                    d.check_model_requests(time.time(), info)
                     d.check_user_questions(conductor, info)
                     d.check_stopped(time.time(), info)
                     pace.check_long_run(ens, time.time())
